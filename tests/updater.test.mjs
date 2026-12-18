@@ -124,7 +124,7 @@ test('selectManifestRelease enforces host allowlist, optional Ed25519 signature,
     size:zipBytes.length,
     sha256:zipHash,
     urls:[
-     {region:'cn',url:'https://dl-cn.wantongwang-elec.com/releases/v0.5.0/Drumaio.Studio-0.5.0-mac-arm64.zip'},
+     {region:'cn',url:'https://dl.wantongwang-elec.com/releases/v0.5.0/Drumaio.Studio-0.5.0-mac-arm64.zip'},
      {region:'global',url:`https://github.com/${REPO}/releases/download/v0.5.0/Drumaio.Studio-0.5.0-mac-arm64.zip`},
     ],
    },
@@ -142,7 +142,7 @@ test('selectManifestRelease enforces host allowlist, optional Ed25519 signature,
  // CN region puts Aliyun CDN URL first; global puts GitHub first
  const cnAsset=selectManifestRelease(signedManifest,'0.4.0','arm64','mac-zip',{repo:REPO,region:'cn',publicKeyPem:publicPem});
  assert.equal(cnAsset.version,'0.5.0');
- assert.equal(cnAsset.urls[0],'https://dl-cn.wantongwang-elec.com/releases/v0.5.0/Drumaio.Studio-0.5.0-mac-arm64.zip');
+ assert.equal(cnAsset.urls[0],'https://dl.wantongwang-elec.com/releases/v0.5.0/Drumaio.Studio-0.5.0-mac-arm64.zip');
  assert.equal(cnAsset.urls[1],`https://github.com/${REPO}/releases/download/v0.5.0/Drumaio.Studio-0.5.0-mac-arm64.zip`);
 
  const globalAsset=selectManifestRelease(signedManifest,'0.4.0','arm64','mac-zip',{repo:REPO,region:'global',publicKeyPem:publicPem});
@@ -184,7 +184,7 @@ test('Updater checks regional manifest mirrors and transparently falls back on m
      size:zipBytes.length,
      sha256:zipHash,
      urls:[
-      {region:'cn',url:'https://dl-cn.wantongwang-elec.com/releases/v0.6.0/Drumaio.Studio-0.6.0-mac-arm64.zip'},
+      {region:'cn',url:'https://dl.wantongwang-elec.com/releases/v0.6.0/Drumaio.Studio-0.6.0-mac-arm64.zip'},
       {region:'global',url:`https://github.com/${REPO}/releases/download/v0.6.0/Drumaio.Studio-0.6.0-mac-arm64.zip`},
      ],
     },
@@ -201,18 +201,18 @@ test('Updater checks regional manifest mirrors and transparently falls back on m
    mirror:'cn',
    manifestPublicKeyPem:'',
    manifestUrls:[
-    'https://dl-cn.wantongwang-elec.com/releases/latest.json',
+    'https://dl.wantongwang-elec.com/releases/latest.json',
     'https://wantongwang-elec.com/drummer/download/studio/latest.json',
     `https://github.com/${REPO}/releases/latest/download/latest.json`,
    ],
    fetcher:async(url)=>{
     const href=String(url);
     fetchedUrls.push(href);
-    // Simulate primary CN CDN manifest 503 -> falls back to official website manifest
-    if(href==='https://dl-cn.wantongwang-elec.com/releases/latest.json')return new Response('unavailable',{status:503});
+    // Simulate primary R2 mirror manifest 503 -> falls back to official website manifest
+    if(href==='https://dl.wantongwang-elec.com/releases/latest.json')return new Response('unavailable',{status:503});
     if(href==='https://wantongwang-elec.com/drummer/download/studio/latest.json')return new Response(JSON.stringify(manifest));
-    // Simulate primary CN binary failing -> automatically falls back to GitHub binary
-    if(href.startsWith('https://dl-cn.wantongwang-elec.com/releases/v0.6.0/'))return new Response('corrupt-mirror',{status:502});
+    // Simulate primary R2 binary failing -> automatically falls back to GitHub binary
+    if(href.startsWith('https://dl.wantongwang-elec.com/releases/v0.6.0/'))return new Response('corrupt-mirror',{status:502});
     if(href.startsWith(`https://github.com/${REPO}/releases/download/v0.6.0/`))return new Response(zipBytes);
     return new Response('not found',{status:404});
    },
@@ -221,9 +221,9 @@ test('Updater checks regional manifest mirrors and transparently falls back on m
   await updater.check('',true);
   assert.equal(updater.state.status,'ready');
   assert.equal(updater.state.availableVersion,'0.6.0');
-  assert.equal(fetchedUrls[0],'https://dl-cn.wantongwang-elec.com/releases/latest.json');
+  assert.equal(fetchedUrls[0],'https://dl.wantongwang-elec.com/releases/latest.json');
   assert.equal(fetchedUrls[1],'https://wantongwang-elec.com/drummer/download/studio/latest.json');
-  assert.equal(fetchedUrls[2],'https://dl-cn.wantongwang-elec.com/releases/v0.6.0/Drumaio.Studio-0.6.0-mac-arm64.zip');
+  assert.equal(fetchedUrls[2],'https://dl.wantongwang-elec.com/releases/v0.6.0/Drumaio.Studio-0.6.0-mac-arm64.zip');
   assert.equal(fetchedUrls[3],`https://github.com/${REPO}/releases/download/v0.6.0/Drumaio.Studio-0.6.0-mac-arm64.zip`);
  }finally{await rm(dir,{recursive:true,force:true});}
 });

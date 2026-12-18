@@ -2,7 +2,7 @@
 // Generate (and optionally Ed25519-sign / verify) a dual-channel Drumaio Studio release manifest (`latest.json`).
 // Usage:
 //   node tools/generate-release-manifest.mjs --version 0.4.0 --artifacts artifacts --out artifacts/latest.json \
-//     --repo wantongwangelec-source/drumaio-studio --cn-base-url https://dl-cn.wantongwang-elec.com
+//     --repo wantongwangelec-source/drumaio-studio --cn-base-url https://dl.wantongwang-elec.com
 //   node tools/generate-release-manifest.mjs --keygen --out manifest-signing-keys
 import { createHash, generateKeyPairSync, sign, verify } from "node:crypto";
 import {

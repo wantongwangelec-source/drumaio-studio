@@ -14,12 +14,12 @@
   "drumaioUpdate": {
     "repo": "wantongwangelec-source/drumaio-studio",
     "manifestUrls": [
-      "https://dl-cn.wantongwang-elec.com/releases/latest.json",
+      "https://dl.wantongwang-elec.com/releases/latest.json",
       "https://wantongwang-elec.com/drummer/download/studio/latest.json",
       "https://github.com/wantongwangelec-source/drumaio-studio/releases/latest/download/latest.json"
     ],
     "allowedDownloadHosts": [
-      "dl-cn.wantongwang-elec.com",
+      "dl.wantongwang-elec.com",
       "wantongwang-elec.com",
       "api.github.com",
       "github.com",

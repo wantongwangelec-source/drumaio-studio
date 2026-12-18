@@ -179,10 +179,11 @@ jobs:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO }}
           MAC_CERTIFICATE_P12_BASE64: ${{ secrets.MAC_CERTIFICATE_P12_BASE64 }}
-          ALIYUN_OSS_ACCESS_KEY_ID: ${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}
-          ALIYUN_OSS_ACCESS_KEY_SECRET: ${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}
-          ALIYUN_OSS_BUCKET: ${{ vars.ALIYUN_OSS_BUCKET }}
-          ALIYUN_OSS_ENDPOINT: ${{ vars.ALIYUN_OSS_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
         run: |
           if [ -n "$SIGNPATH_API_TOKEN" ] && [ -n "$SIGNPATH_ORGANIZATION_ID" ]; then
             echo "signpath=true" >> "$GITHUB_OUTPUT"
@@ -199,10 +200,10 @@ jobs:
           else
             echo "mac_signed=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ -n "$ALIYUN_OSS_ACCESS_KEY_ID" ] && [ -n "$ALIYUN_OSS_ACCESS_KEY_SECRET" ] && [ -n "$ALIYUN_OSS_BUCKET" ] && [ -n "$ALIYUN_OSS_ENDPOINT" ]; then
-            echo "oss=true" >> "$GITHUB_OUTPUT"
+          if [ -n "$R2_ACCESS_KEY_ID" ] && [ -n "$R2_SECRET_ACCESS_KEY" ] && [ -n "$R2_BUCKET" ] && { [ -n "$R2_ACCOUNT_ID" ] || [ -n "$R2_ENDPOINT" ]; }; then
+            echo "r2=true" >> "$GITHUB_OUTPUT"
           else
-            echo "oss=false" >> "$GITHUB_OUTPUT"
+            echo "r2=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Locate Windows artifact for SignPath
         id: win_artifact
@@ -251,7 +252,7 @@ jobs:
       - name: Generate dual-channel release manifest (latest.json)
         env:
           UPDATE_MANIFEST_SIGNING_KEY_PEM: ${{ secrets.UPDATE_MANIFEST_SIGNING_KEY_PEM }}
-          CN_MIRROR_BASE_URL: ${{ vars.CN_MIRROR_BASE_URL || (steps.gates.outputs.oss == 'true' && 'https://dl-cn.wantongwang-elec.com' || '') }}
+          CN_MIRROR_BASE_URL: ${{ vars.R2_PUBLIC_BASE_URL || (steps.gates.outputs.r2 == 'true' && 'https://dl.wantongwang-elec.com' || '') }}
         run: |
           EXTRA_FLAGS=""
           if [ "${{ steps.gates.outputs.mac_signed }}" = "true" ]; then
@@ -291,15 +292,15 @@ jobs:
           TARGET_SHA: ${{ github.sha }}
           MAC_SIGNED: ${{ steps.gates.outputs.mac_signed }}
           WIN_SIGNED: ${{ steps.gates.outputs.signpath }}
-          OSS_ENABLED: ${{ steps.gates.outputs.oss }}
-          CN_MIRROR_BASE_URL: ${{ vars.CN_MIRROR_BASE_URL || 'https://dl-cn.wantongwang-elec.com' }}
+          R2_ENABLED: ${{ steps.gates.outputs.r2 }}
+          R2_PUBLIC_BASE_URL: ${{ vars.R2_PUBLIC_BASE_URL || 'https://dl.wantongwang-elec.com' }}
         run: |
           {
             echo "Drumaio Studio drum score workstation (\`$TAG\`). On first launch, Studio automatically prepares a private Python environment for its local backend (with automatic Mainland China mirror acceleration & upstream fallback)."
             echo ""
-            echo "- **Official Download Page (Global & China CDN)**: https://wantongwang-elec.com/drummer/download/studio/"
-            if [ "$OSS_ENABLED" = "true" ]; then
-              echo "- **Mainland China High-Speed Mirror**: \`${CN_MIRROR_BASE_URL}/releases/${TAG}/\`"
+            echo "- **Official Download Page**: https://wantongwang-elec.com/drummer/download/studio/"
+            if [ "$R2_ENABLED" = "true" ]; then
+              echo "- **Cloudflare R2 Mirror**: \`${R2_PUBLIC_BASE_URL}/releases/${TAG}/\`"
             fi
             echo ""
             echo "**Downloads & Code Signing notes**:"
@@ -326,18 +327,17 @@ jobs:
           else
             gh release create "$TAG" artifacts/* --repo "$REPO" --verify-tag --title "Drumaio Studio $TAG" --notes-file release-notes.md
           fi
-      - name: Sync release artifacts to Aliyun OSS (Mainland China CDN)
-        if: steps.gates.outputs.oss == 'true'
+      - name: Sync release artifacts to Cloudflare R2 (Zero-Egress Mirror)
+        if: steps.gates.outputs.r2 == 'true'
         env:
-          ALIYUN_OSS_ACCESS_KEY_ID: ${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}
-          ALIYUN_OSS_ACCESS_KEY_SECRET: ${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}
-          ALIYUN_OSS_BUCKET: ${{ vars.ALIYUN_OSS_BUCKET }}
-          ALIYUN_OSS_ENDPOINT: ${{ vars.ALIYUN_OSS_ENDPOINT }}
-          ALIYUN_OSS_PREFIX: ${{ vars.ALIYUN_OSS_PREFIX || 'releases' }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          R2_PREFIX: ${{ vars.R2_PREFIX || 'releases' }}
           TAG: ${{ needs.ci.outputs.tag }}
-        run: |
-          python3 -m pip install --quiet oss2
-          python3 tools/sync-aliyun-oss.py --artifacts artifacts --tag "$TAG"
+        run: node tools/sync-r2.mjs --artifacts artifacts --tag "$TAG"
       - name: Update Homebrew Tap cask
         if: steps.gates.outputs.tap == 'true'
         env:

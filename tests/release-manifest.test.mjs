@@ -48,7 +48,7 @@ test("generateManifestFromArtifacts emits dual CN + GitHub URLs, exact SHA-256, 
       repo: "wantongwangelec-source/drumaio-studio",
       artifactsDir: dir,
       outPath,
-      cnBaseUrl: "https://dl-cn.wantongwang-elec.com",
+      cnBaseUrl: "https://dl.wantongwang-elec.com",
       downloadPageUrl: "https://wantongwang-elec.com/drummer/download/studio/",
       privateKeyPem: privatePem,
     });
@@ -68,7 +68,7 @@ test("generateManifestFromArtifacts emits dual CN + GitHub URLs, exact SHA-256, 
     assert.deepEqual(macEntry.urls, [
       {
         region: "cn",
-        url: "https://dl-cn.wantongwang-elec.com/releases/v0.4.0/Drumaio.Studio-0.4.0-mac-arm64.zip",
+        url: "https://dl.wantongwang-elec.com/releases/v0.4.0/Drumaio.Studio-0.4.0-mac-arm64.zip",
       },
       {
         region: "global",

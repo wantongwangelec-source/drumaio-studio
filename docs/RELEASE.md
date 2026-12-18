@@ -62,17 +62,17 @@ Windows/Linux 保持未签名。发布说明里如实标注未签名状态。
   brew install --cask wantongwangelec-source/tap/drumaio-studio
   ```
 
-### 双轨分发：阿里云 OSS/CDN（国内高速）+ GitHub Releases（海外）与清单签名
+### 双轨分发：Cloudflare R2（0 流量费加速镜像）+ GitHub Releases 与清单签名
 
-- 发布工作流会自动通过 `tools/generate-release-manifest.mjs` 生成 `latest.json`（含全平台 SHA-256、文件大小与国内外双线路 URL），并上传至 GitHub Releases 与阿里云 OSS（当仓库配置了以下 Secrets / Variables 时自动开启）：
+- 发布工作流会自动通过 `tools/generate-release-manifest.mjs` 生成 `latest.json`（含全平台 SHA-256、文件大小与 R2 / GitHub 双线路 URL），并上传至 GitHub Releases 与 Cloudflare R2（当仓库配置了以下 Secrets / Variables 时自动开启，通过零外部依赖的 `tools/sync-r2.mjs` 上传）：
   - **Secrets**：
-    - `ALIYUN_OSS_ACCESS_KEY_ID`、`ALIYUN_OSS_ACCESS_KEY_SECRET`（建议仅授予目标 Bucket 写权限的 RAM 子账号）
-    - `UPDATE_MANIFEST_SIGNING_KEY_PEM`（可选：Ed25519 私钥 PEM，通过 `node tools/generate-release-manifest.mjs --keygen` 本地生成，私钥仅放 GitHub Secret、绝不入库；对应公钥写入 `package.json -> drumaioUpdate.manifestPublicKeyPem`）
+    - `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`（Cloudflare R2 API Token，仅授予目标 Bucket 的 Object Read & Write 权限）
+    - `UPDATE_MANIFEST_SIGNING_KEY_PEM`（Ed25519 私钥 PEM，通过 `node tools/generate-release-manifest.mjs --keygen` 本地生成，私钥仅放 GitHub Secret、绝不入库；对应公钥已写入 `package.json -> drumaioUpdate.manifestPublicKeyPem`）
   - **Variables**：
-    - `ALIYUN_OSS_BUCKET`（OSS 存储桶名称）
-    - `ALIYUN_OSS_ENDPOINT`（如 `oss-cn-shanghai.aliyuncs.com`）
-    - `CN_MIRROR_BASE_URL`（默认 `https://dl-cn.wantongwang-elec.com`，Cloudflare DNS 指向阿里云 CDN 时务必设为 **灰云/仅 DNS**）
-- **首次启动国内加速**：`desktop/runtime.cjs` 自动检测中国大陆时区/语言并注入阿里云 PyPI 镜像、npmmirror Python 镜像与 `hf-mirror.com`；若镜像异常自动回退官方源，也可通过 `DRUMAIO_RUNTIME_MIRROR=cn|official` 强制覆盖。
+    - `R2_BUCKET`（R2 存储桶名称，例如 `drumaio-releases`）
+    - `R2_ACCOUNT_ID`（Cloudflare 32 位 Account ID，用于构造 `https://<account-id>.r2.cloudflarestorage.com`；也可直接填 `R2_ENDPOINT`）
+    - `R2_PUBLIC_BASE_URL`（默认 `https://dl.wantongwang-elec.com`，在 R2 Bucket Settings → Custom Domains 一键绑定并启用 CORS `GET`/`HEAD`）
+- **首次启动国内加速**：`desktop/runtime.cjs` 自动检测中国大陆时区/语言并注入免费公共加速镜像（阿里云 PyPI、npmmirror Python 与 `hf-mirror.com`）；若镜像异常自动回退官方源，也可通过 `DRUMAIO_RUNTIME_MIRROR=cn|official` 强制覆盖。
 
 ### 公开仓库上线前检查清单
 

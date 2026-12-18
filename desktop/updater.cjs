@@ -7,7 +7,7 @@ const {join}=require('node:path');
 
 const FALLBACK_REPO='wantongwangelec-source/drumaio-studio';
 const DEFAULT_ALLOWED_HOSTS=[
- 'dl-cn.wantongwang-elec.com',
+ 'dl.wantongwang-elec.com',
  'wantongwang-elec.com',
  'api.github.com',
  'github.com',
@@ -31,7 +31,7 @@ function readUpdateConfig(){
   const manifestUrls=Array.isArray(cfg.manifestUrls)
    ?cfg.manifestUrls.map(u=>String(u||'').trim()).filter(Boolean)
    :[
-     'https://dl-cn.wantongwang-elec.com/releases/latest.json',
+     'https://dl.wantongwang-elec.com/releases/latest.json',
      'https://wantongwang-elec.com/drummer/download/studio/latest.json',
      `https://github.com/${repo}/releases/latest/download/latest.json`,
     ];
@@ -42,7 +42,7 @@ function readUpdateConfig(){
    repo:FALLBACK_REPO,
    allowedDownloadHosts:[...DEFAULT_ALLOWED_HOSTS],
    manifestUrls:[
-    'https://dl-cn.wantongwang-elec.com/releases/latest.json',
+    'https://dl.wantongwang-elec.com/releases/latest.json',
     'https://wantongwang-elec.com/drummer/download/studio/latest.json',
     `https://github.com/${FALLBACK_REPO}/releases/latest/download/latest.json`,
    ],
@@ -141,7 +141,7 @@ function isTrustedUrl(rawUrl,allowedHosts=UPDATE_CONFIG.allowedDownloadHosts){
 function isCnMirrorUrl(rawUrl){
  try{
   const host=new URL(rawUrl).hostname.toLowerCase();
-  return host==='dl-cn.wantongwang-elec.com'||host==='wantongwang-elec.com';
+  return host==='dl.wantongwang-elec.com'||host==='wantongwang-elec.com';
  }catch{
   return false;
  }

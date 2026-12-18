@@ -1474,7 +1474,7 @@ export const SettingsModal: React.FC<{
                   value={mirror}
                   options={[
                     { value: "auto", label: tPair(lang, "自动选择（推荐）", "Auto (Recommended)") },
-                    { value: "cn", label: tPair(lang, "中国大陆高速（阿里云 CDN）", "Mainland China CDN") },
+                    { value: "cn", label: tPair(lang, "官方加速镜像（Cloudflare R2）", "Official Mirror (Cloudflare R2)") },
                     { value: "global", label: tPair(lang, "国际直连（GitHub）", "Global (GitHub)") },
                   ]}
                   onChange={(v) => {
