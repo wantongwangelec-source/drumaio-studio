@@ -1,0 +1,25 @@
+node_modules/
+build/
+dist/
+runtime/
+.venv/
+__pycache__/
+.pytest_cache/
+.cache/
+music/
+*.log
+*.pending
+coverage/
+.coverage
+.coverage.*
+htmlcov/
+assets/tools/
+assets/licenses/
+license-keys/
+license-test-keys/
+manifest-signing-keys/
+# Library, caches and preferences of browser-only dev mode (`npm run dev:web`); never source.
+.dev-web-data/
+# Coverage reports produced by `npm run coverage`; never source.
+.coverage-probe/
+.coverage-baseline.json

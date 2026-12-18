@@ -1,0 +1,80 @@
+{
+  "schema": "drumaio.performance",
+  "version": 1,
+  "mode": "overlay",
+  "instruments": [
+    {
+      "id": "crash-3",
+      "family": "cymbal",
+      "name": "Crash 3",
+      "vendor": {
+        "size": 19
+      }
+    },
+    {
+      "id": "ride-main",
+      "family": "cymbal",
+      "name": "Ride"
+    },
+    {
+      "id": "snare-main",
+      "family": "drum",
+      "name": "Snare"
+    }
+  ],
+  "techniques": [
+    {
+      "id": "drumaio:bell",
+      "name": "Bell"
+    },
+    {
+      "id": "drumaio:rimshot",
+      "name": "Rimshot"
+    },
+    {
+      "id": "vendor:future-technique",
+      "attributes": {
+        "future": true
+      }
+    }
+  ],
+  "events": [
+    {
+      "id": "e1",
+      "bar": 0,
+      "q": "1/3",
+      "instrumentId": "ride-main",
+      "techniqueId": "drumaio:bell",
+      "velocity": 110,
+      "attributes": {
+        "hand": "R",
+        "stick": "tip"
+      }
+    },
+    {
+      "id": "e2",
+      "bar": 0,
+      "q": "15/8",
+      "instrumentId": "snare-main",
+      "techniqueId": "drumaio:rimshot"
+    },
+    {
+      "id": "e3",
+      "bar": 0,
+      "q": "3/1",
+      "instrumentId": "crash-3",
+      "techniqueId": "vendor:future-technique",
+      "attributes": {
+        "chokeAfterQ": "1/4"
+      }
+    }
+  ],
+  "extensions": {
+    "vendor:custom": {
+      "untouched": [
+        1,
+        2
+      ]
+    }
+  }
+}

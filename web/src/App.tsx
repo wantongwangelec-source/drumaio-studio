@@ -1,0 +1,4201 @@
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, ChevronLeft, ChevronRight, Loader2, Radio } from "lucide-react";
+import {
+  CELL_ACCENT,
+  CELL_DOUBLE_32,
+  CELL_FIRST_32,
+  CELL_GHOST,
+  CELL_GRACE,
+  CELL_NORMAL,
+  CELL_OFF,
+  CELL_ROLL,
+  CELL_SECOND_32,
+  isDrumKitId,
+  type CellState,
+  type DrumKitId,
+  type DynamicsMode,
+  type PatternDynamics,
+  type PatternTuplet,
+  type TimeSignature,
+  type TupletHitKind,
+} from "./drummer-shared/types/pattern";
+import type { CursorStepMode } from "./drummer-shared/utils/cursor";
+import { drumTechniques, parseTechniqueKey, TECHNIQUE_MARKS, techniqueKey, type CellTechniques, type DrumTechnique } from "./drummer-shared/domain/techniques";
+import { editCellTechnique, pruneCellTechniques } from "./workbench/editor/techniques";
+import { resolveEditedHiHats } from "./workbench/editor/hiHatEditing";
+import { applyTheme, getThemeByName } from "./drummer-shared/styles/themes";
+import {
+  cycleDynamicsList,
+  findCoveringTuplet,
+  hasLossyTupletSourceStates,
+  migrateRangeGridToTuplet,
+  tupletRangeOf,
+} from "./drummer-shared/utils/specialNotes";
+import type { MarqueeRange } from "./drummer-shared/components/DrumGrid/DrumGrid";
+import {
+  getDesktopBridge,
+  isValidPdfImportMode,
+  isValidVideoImportMode,
+  loadInitialPreferences,
+  persistDesktopPreferences,
+  type AISettings,
+  type DesktopPreferences,
+  type PdfImportMode,
+  type UpdateState,
+  type VideoImportMode,
+} from "./workbench/api/desktopBridge";
+import {
+  buildSavePayload,
+  studioApi,
+  type GrooveFeel,
+  type LanBroadcastStatus,
+  type LanReceiveStatus,
+  type LibrarySongItem,
+  type SongPayload,
+} from "./workbench/api/client";
+import { barCellCounts, playbackPosition, WorkbenchAudioEngine, type PlaybackState, type PracticeOptions } from "./workbench/audio/engine";
+import { backingTimeline } from "./workbench/audio/sourceTimeline";
+import { PracticeModal } from "./workbench/components/modals/PracticeModal";
+import { DraftModal } from "./workbench/components/modals/DraftModal";
+import { BackingOffsetModal } from "./workbench/components/modals/BackingOffsetModal";
+import { LibraryBackupModal } from "./workbench/components/modals/LibraryBackupModal";
+import {
+  BoundedHistory,
+  clearBarAt,
+  cloneSnapshot,
+  computeBarStarts,
+  deleteBarAt,
+  duplicateBarAfter,
+  fillDrumRowInBar,
+  insertBarAfter,
+  insertBarBefore,
+  transformDrumRowInBar,
+  type EditorSnapshot,
+} from "./workbench/editor/history";
+import {
+  applyBatchStateToMarquee,
+  extendMarqueeFromKeyboard,
+  moveCellCursor,
+  toggleAccentPreserving32,
+  toggleGhostPreserving32,
+} from "./workbench/editor/keyboard";
+import {
+  DRUMMER_LANGUAGE_OPTIONS,
+  isValidLanguagePreference,
+  languageTag,
+  normalizeLanguagePreference,
+  resolveUiLang,
+  tPair,
+  tr,
+  type Lang,
+  type LanguagePreference,
+} from "./workbench/i18n";
+import { meterLabel } from "./workbench/components/MeterPopover";
+import { sameMeter } from "./drummer-shared/domain/meter";
+import { reflowSongMeter, setBarMeter } from "./drummer-shared/domain/meterReflow";
+import { themes } from "./drummer-shared/styles/themes";
+import { TopBar } from "./workbench/components/TopBar";
+import { ImportHub, type ImportJobBanner } from "./workbench/components/ImportHub";
+import { LibrarySidebar } from "./workbench/components/LibrarySidebar";
+import { EditorToolbar, type BarsPerRowMode } from "./workbench/components/EditorToolbar";
+import { BarCard } from "./workbench/components/BarCard";
+import { AgentDock } from "./workbench/components/AgentDock";
+import { ApprovalModal } from "./workbench/components/ApprovalModal";
+import { ContextMenu, type ContextMenuItem } from "./workbench/components/ContextMenu";
+import { CommandPalette, type CommandPaletteAction } from "./workbench/components/CommandPalette";
+import { ShortcutsModal } from "./workbench/components/ShortcutsModal";
+import { OnboardingTour } from "./workbench/components/OnboardingTour";
+import { ONBOARDING_STEPS, createStarterGrooveSong, isTutorialDemoSong } from "./workbench/onboarding/steps";
+import {
+  Badge,
+  Button,
+  Input,
+  Kbd,
+  ModalDialog,
+  PortalContainerProvider,
+  TooltipProvider,
+} from "./workbench/ui";
+import { executeWorkbenchCommand, type WorkbenchCommandContext } from "./workbench/agent/commandBus";
+import {
+  applyOverlayThemeTokens,
+  OverlaySlot,
+} from "./workbench/ui-overlay/OverlayRenderer";
+import type {
+  AgentApprovalDecision,
+  AgentApprovalRequest,
+  WorkspaceUIState,
+} from "./workbench/ui-overlay/types";
+import {
+  AIImportModal,
+  FullScoreModal,
+  PerformanceModal,
+  ScoreInfoModal,
+  SettingsModal,
+  type SettingsTab,
+} from "./workbench/components/modals/WorkbenchModals";
+import {
+  TranscriptionChoiceModal,
+  type TranscriptionChoiceKind,
+  type TranscriptionEngineChoice,
+} from "./workbench/components/modals/TranscriptionChoiceModal";
+
+const EMPTY_DYNAMICS: PatternDynamics[] = [];
+const EMPTY_BAR_GRID: CellState[][] = [];
+const EMPTY_PALETTE_ACTIONS: CommandPaletteAction[] = [];
+
+const DEFAULT_WORKSPACE_UI_STATE: WorkspaceUIState = {
+  revision: 0,
+  safeMode: false,
+  history: [],
+  spec: {
+    schemaVersion: 1,
+    density: "default",
+    themeTokens: {},
+    slots: {
+      "topbar.extra": { nodeIds: [], hiddenControls: [] },
+      "toolbar.extra": { nodeIds: [], hiddenControls: [] },
+      "workspace.top": { nodeIds: [], hiddenControls: [] },
+      "rightDock.widgets": { nodeIds: [], hiddenControls: [] },
+    },
+    nodes: {},
+    state: {},
+    computed: {},
+    shortcuts: {},
+    macros: {},
+    widgets: {},
+  },
+};
+
+function formatShortcutCombo(e: KeyboardEvent): string {
+  const parts: string[] = [];
+  if (e.ctrlKey || e.metaKey) parts.push("ctrl");
+  if (e.altKey) parts.push("alt");
+  if (e.shiftKey) parts.push("shift");
+  const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  parts.push(key);
+  return parts.join("+");
+}
+
+const SCORE_EXTS = new Set([
+  "mid", "midi", "musicxml", "xml", "mxl",
+  "gp3", "gp4", "gp5", "gpx", "gp", "gp6", "gp7", "gp8", "gtp",
+  "zip", "dmo", "json",
+]);
+
+function isScoreFile(filename: string): boolean {
+  const ext = filename.split(".").pop()?.toLowerCase() || "";
+  return SCORE_EXTS.has(ext);
+}
+
+const VIDEO_CHOICE_EXTS = new Set(["mp4", "mov", "mkv", "webm", "avi"]);
+
+function getMediaChoiceKind(filename: string): TranscriptionChoiceKind | null {
+  const ext = filename.split(".").pop()?.toLowerCase() || "";
+  if (ext === "pdf") return "pdf";
+  if (VIDEO_CHOICE_EXTS.has(ext)) return "video";
+  return null;
+}
+
+function mapChoiceToLocalRoute(engine: Exclude<TranscriptionEngineChoice, "ai-vision">): "auto" | "omr" | "adt" {
+  if (engine === "local-omr") return "omr";
+  if (engine === "local-adt") return "adt";
+  return "auto";
+}
+
+function renderWarningWithBarJumps(
+  text: string,
+  totalBars: number,
+  onJump: (barIdx: number) => void,
+): React.ReactNode {
+  const regex = /\[(\s*\d+(?:\s*,\s*\d+)*\s*)\]/g;
+  const nodes: React.ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(text.slice(lastIndex, match.index));
+    }
+    const nums = match[1]
+      .split(",")
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n >= 1 && n <= totalBars);
+    if (nums.length === 0) {
+      nodes.push(match[0]);
+    } else {
+      nodes.push("[");
+      nums.forEach((n, idx) => {
+        if (idx > 0) nodes.push(" ");
+        nodes.push(
+          <button
+            key={`${match!.index}-${n}-${idx}`}
+            type="button"
+            className="wb-jump-chip"
+            onClick={() => onJump(n - 1)}
+          >
+            #{n}
+          </button>,
+        );
+      });
+      nodes.push("]");
+    }
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex));
+  }
+  return nodes;
+}
+
+function makeSnapshot(song: SongPayload): EditorSnapshot {
+  return cloneSnapshot({
+    grid: song.grid,
+    total: song.total,
+    bpm: song.bpm,
+    offsetMs: song.offsetMs,
+    sourceTempo: song.sourceTempo,
+    grooveFeel: song.grooveFeel,
+    meter: song.meter,
+    cellsPerBar: song.cellsPerBar,
+    barBpm: song.barBpm || {},
+    bars: song.bars,
+    dynamics: song.dynamics || [],
+    systemBreaks: song.systemBreaks || [],
+    loopRange: song.loopRange,
+  });
+}
+
+interface CopiedBarClipboard {
+  drums: string[];
+  cellsPerBar: number;
+  gridByDrum: Record<string, CellState[]>;
+  tuplets?: PatternTuplet[];
+  cellTechniques?: CellTechniques;
+  meter: TimeSignature;
+}
+
+export const App: React.FC = () => {
+  const [languagePref, setLanguagePref] = useState<LanguagePreference>(() => {
+    const saved = typeof localStorage !== "undefined" ? localStorage.getItem("drumaio.language") : null;
+    return isValidLanguagePreference(saved) ? saved : "system";
+  });
+  const [lang, setLang] = useState<Lang>(() => {
+    const saved = typeof localStorage !== "undefined" ? localStorage.getItem("drumaio.language") : null;
+    const pref = isValidLanguagePreference(saved) ? saved : "system";
+    return resolveUiLang(pref);
+  });
+
+  const [themeName, setThemeName] = useState<string>(
+    () => (typeof localStorage !== "undefined" && localStorage.getItem("drumaio.theme")) || "Light",
+  );
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    const raw = typeof localStorage !== "undefined" ? Number(localStorage.getItem("drumaio.sidebarWidth")) : NaN;
+    return Number.isFinite(raw) && raw >= 200 && raw <= 440 ? raw : 248;
+  });
+  const [importStep, setImportStep] = useState(8);
+  const [drumKit, setDrumKit] = useState<DrumKitId>(() => {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem("drumaio.drumKit") : null;
+    return isDrumKitId(raw) ? raw : "rock";
+  });
+  const [drumVariants, setDrumVariants] = useState<Record<string, string>>(() => {
+    try {
+      const raw = typeof localStorage !== "undefined" ? localStorage.getItem("drumaio.drumVariants") : null;
+      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [songs, setSongs] = useState<LibrarySongItem[]>([]);
+  const [song, setSong] = useState<SongPayload | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [statusText, setStatusTextRaw] = useState("");
+  /** `error` only while the current message reports a failure; any later message resets it. */
+  const [statusError, setStatusError] = useState(false);
+  const [busyCount, setBusyCount] = useState(0);
+  const [submittingImport, setSubmittingImport] = useState<{ name: string; stage: string } | null>(null);
+  const [trackedImportName, setTrackedImportName] = useState<string | null>(null);
+  const importLockedRef = useRef(false);
+  // Every ordinary status update (progress, result, save state) is informational; errors opt in
+  // explicitly via `reportError` so the status bar can colour and persist them.
+  const setStatusText = useCallback((text: string) => {
+    setStatusError(false);
+    setStatusTextRaw(text);
+  }, []);
+  /** Put a failure in the status bar (in addition to any modal alert the flow already shows). */
+  const reportError = useCallback((err: unknown) => {
+    setStatusError(true);
+    setStatusTextRaw(err instanceof Error ? err.message : String(err));
+  }, []);
+
+  const [showNotation, setShowNotation] = useState(true);
+  const [naturalSpacing, setNaturalSpacing] = useState<boolean>(
+    () => typeof localStorage !== "undefined" && localStorage.getItem("drumaio.naturalSpacing") === "1",
+  );
+  const [defaultRoute, setDefaultRoute] = useState<"auto" | "omr" | "adt">(() => {
+    const saved = typeof localStorage !== "undefined" ? localStorage.getItem("drumaio.defaultRoute") : null;
+    return saved === "omr" || saved === "adt" || saved === "auto" ? saved : "adt";
+  });
+  const [pdfImportMode, setPdfImportMode] = useState<PdfImportMode>(() => {
+    const saved = typeof localStorage !== "undefined" ? localStorage.getItem("drumaio.pdfImportMode") : null;
+    return isValidPdfImportMode(saved) ? saved : "ask";
+  });
+  const [videoImportMode, setVideoImportMode] = useState<VideoImportMode>(() => {
+    const saved = typeof localStorage !== "undefined" ? localStorage.getItem("drumaio.videoImportMode") : null;
+    return isValidVideoImportMode(saved) ? saved : "ask";
+  });
+  const [pendingMediaChoice, setPendingMediaChoice] = useState<{
+    file: File;
+    kind: TranscriptionChoiceKind;
+    step: number;
+  } | null>(null);
+  const [aiImportInitialFile, setAiImportInitialFile] = useState<File | null>(null);
+  const [showSource, setShowSource] = useState(false);
+  const [followPlayback, setFollowPlayback] = useState(true);
+  const [barsPerRow, setBarsPerRow] = useState<BarsPerRowMode>(() => {
+    const saved =
+      typeof localStorage !== "undefined"
+        ? localStorage.getItem("drumaio.barsPerRow") || localStorage.getItem("drumaio_bars_per_row")
+        : null;
+    return saved === "1" || saved === "2" || saved === "3" || saved === "4" || saved === "auto" ? saved : "auto";
+  });
+  const [showDrumLabels, setShowDrumLabels] = useState<boolean>(
+    () => typeof localStorage !== "undefined" && localStorage.getItem("drumaio.showDrumLabels") === "1",
+  );
+  const [cursorStep, setCursorStep] = useState<CursorStepMode>(() => {
+    const saved = typeof localStorage !== "undefined" ? localStorage.getItem("drumaio.cursorStep") : null;
+    return saved === "beat" ? "beat" : "sixteenth";
+  });
+  const [noticesExpanded, setNoticesExpanded] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
+  const [barJumpDraft, setBarJumpDraft] = useState("");
+  const [portalRoot, setPortalRoot] = useState<HTMLDivElement | null>(null);
+
+  const [playRate, setPlayRate] = useState(1);
+  const [drumVol, setDrumVol] = useState(0.85);
+  const [bgmVol, setBgmVol] = useState(0.7);
+  const [playback, setPlayback] = useState<PlaybackState>({
+    playing: false,
+    barIndex: 0,
+    cellIndex: 0,
+    auditionBar: null,
+  });
+
+  const [selectedCell, setSelectedCell] = useState<{ bar: number; drum: number; cell: number } | null>(null);
+  const [cursorPos, setCursorPos] = useState<{ bar: number; cell: number } | null>(null);
+  const [marquee, setMarquee] = useState<MarqueeRange | null>(null);
+  const [copiedBar, setCopiedBar] = useState<CopiedBarClipboard | null>(null);
+
+  const [aiSettings, setAISettings] = useState<AISettings>({ endpoint: "", model: "", key: "" });
+  const [updateState, setUpdateState] = useState<UpdateState>({
+    status: "idle",
+    currentVersion: "",
+    canInstall: false,
+    loaded: false,
+  });
+
+  const [modal, setModal] = useState<
+    null | "aiImport" | "fullScore" | "scoreInfo" | "performance" | "practice" | "draft" | "offset" | "libraryBackup"
+  >(null);
+  const [practice, setPractice] = useState<PracticeOptions>({});
+  const practiceRun = useRef(0);
+  const [lanShare, setLanShare] = useState<{ kind: "receive" } | { kind: "send"; songName: string } | null>(null);
+  const [lanReceiveError, setLanReceiveError] = useState("");
+  const [lanReceiveStatus, setLanReceiveStatus] = useState<LanReceiveStatus | null>(null);
+  const [lanResponding, setLanResponding] = useState(false);
+  const [lanSendError, setLanSendError] = useState("");
+  const [lanBroadcast, setLanBroadcast] = useState<LanBroadcastStatus | null>(null);
+  const lanReceiverQueue = useRef(Promise.resolve());
+  const lanBroadcasterQueue = useRef(Promise.resolve());
+  const handledLanImportsRef = useRef<Set<string>>(new Set());
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
+  const [agentDockOpen, setAgentDockOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboardingStep, setOnboardingStep] = useState(0);
+  const tutorialDemoActiveRef = useRef(false);
+  const [renameTarget, setRenameTarget] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    items: ContextMenuItem[];
+  } | null>(null);
+  const [uiState, setUIState] = useState<WorkspaceUIState>(DEFAULT_WORKSPACE_UI_STATE);
+  const [approvalQueue, setApprovalQueue] = useState<AgentApprovalRequest[]>([]);
+
+  const audioRef = useRef<WorkbenchAudioEngine | null>(null);
+  if (!audioRef.current) audioRef.current = new WorkbenchAudioEngine();
+  const historyRef = useRef(new BoundedHistory<EditorSnapshot>(80));
+  const songRef = useRef<SongPayload | null>(null);
+  const songsRef = useRef<LibrarySongItem[]>([]);
+  const busyRef = useRef(0);
+  const selectedCellRef = useRef<{ bar: number; drum: number; cell: number } | null>(null);
+  const cursorPosRef = useRef<{ bar: number; cell: number } | null>(null);
+  const marqueeRef = useRef<MarqueeRange | null>(null);
+  const copiedBarRef = useRef<CopiedBarClipboard | null>(null);
+  const playbackRef = useRef<PlaybackState>(playback);
+  const autoOpenedImportRef = useRef<string | null>(null);
+  const barGridsCacheRef = useRef<{ key: string; cpb: number; grid: CellState[][] | null; bars: CellState[][][] }>({
+    key: "",
+    cpb: 0,
+    grid: null,
+    bars: [],
+  });
+  const langRef = useRef<Lang>(lang);
+  const themeNameRef = useRef<string>(themeName);
+  const naturalSpacingRef = useRef<boolean>(naturalSpacing);
+  const appliedTokensRef = useRef<string[]>([]);
+  const docRevRef = useRef(0);
+  const savedRevRef = useRef(0);
+  const editorSessionRef = useRef(0);
+  const loadSeqRef = useRef(0);
+  const restartLockedRef = useRef(false);
+  const saveChainRef = useRef<Promise<boolean>>(Promise.resolve(true));
+  const dragDepthRef = useRef(0);
+  /** Set after render so earlier-declared effects (agent command bus) can trigger "back to home". */
+  const goHomeRef = useRef<() => void>(() => {});
+
+  const setCurrentSong = useCallback((next: SongPayload | null) => {
+    songRef.current = next;
+    setSong(next);
+  }, []);
+  const replaceCurrentSong = useCallback((next: SongPayload | null) => {
+    editorSessionRef.current += 1;
+    historyRef.current.clear();
+    docRevRef.current = 0;
+    savedRevRef.current = 0;
+    setCurrentSong(next);
+    setLanShare(null);
+    setDirty(false);
+  }, [setCurrentSong]);
+  songsRef.current = songs;
+  busyRef.current = busyCount;
+  selectedCellRef.current = selectedCell;
+  cursorPosRef.current = cursorPos;
+  marqueeRef.current = marquee;
+  copiedBarRef.current = copiedBar;
+  playbackRef.current = playback;
+  langRef.current = lang;
+  themeNameRef.current = themeName;
+  naturalSpacingRef.current = naturalSpacing;
+
+  // Load persisted desktop preferences from DRUMAIO_DATA_DIR/preferences.json on startup
+  useEffect(() => {
+    let cancelled = false;
+    void loadInitialPreferences().then(({
+      language,
+      languagePref: pref,
+      theme,
+      naturalSpacing: nat,
+      defaultRoute: route,
+      showDrumLabels: labels,
+      barsPerRow: bpr,
+      cursorStep: step,
+      onboardingCompleted,
+      pdfImportMode: savedPdfMode,
+      videoImportMode: savedVideoMode,
+    }) => {
+      if (cancelled) return;
+      setLanguagePref(pref);
+      setLang(language);
+      setThemeName(theme);
+      setNaturalSpacing(nat);
+      setDefaultRoute(route);
+      setShowDrumLabels(labels);
+      setBarsPerRow(bpr);
+      setCursorStep(step);
+      setPdfImportMode(savedPdfMode);
+      setVideoImportMode(savedVideoMode);
+      if (!onboardingCompleted) {
+        setOnboardingStep(0);
+        setOnboardingOpen(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Apply Drummer theme CSS variables + AffrescoUI L1 overlay tokens
+  useEffect(() => {
+    const theme = getThemeByName(themeName);
+    applyTheme(theme);
+    appliedTokensRef.current = applyOverlayThemeTokens(
+      uiState.safeMode ? {} : uiState.spec.themeTokens || {},
+      appliedTokensRef.current,
+    );
+  }, [themeName, uiState.safeMode, uiState.spec.themeTokens]);
+
+  useEffect(() => {
+    document.documentElement.lang = languageTag(lang);
+    document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+    document.title = tr(lang, "brandTitle");
+  }, [lang]);
+
+  useEffect(() => {
+    audioRef.current?.setDrumKit(drumKit, false);
+  }, [drumKit]);
+
+  useEffect(() => {
+    audioRef.current?.setVariants(drumVariants);
+  }, [drumVariants]);
+
+  const handleSelectDrumKit = useCallback((nextKit: DrumKitId) => {
+    setDrumKit(nextKit);
+    try {
+      localStorage.setItem("drumaio.drumKit", nextKit);
+    } catch {
+      // ignore storage quota errors
+    }
+    setDrumVariants((prev) => {
+      const cleaned: Record<string, string> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (v && !v.startsWith("kit:")) cleaned[k] = v;
+      }
+      try {
+        localStorage.setItem("drumaio.drumVariants", JSON.stringify(cleaned));
+      } catch {
+        // ignore
+      }
+      return cleaned;
+    });
+    audioRef.current?.setDrumKit(nextKit, true);
+  }, []);
+
+  const handleResetKitVariants = useCallback(() => {
+    setDrumVariants({});
+    try {
+      localStorage.removeItem("drumaio.drumVariants");
+    } catch {
+      // ignore
+    }
+    audioRef.current?.setVariants({});
+    audioRef.current?.setDrumKit(drumKit, true);
+  }, [drumKit]);
+
+  const handleSelectDrumVariant = useCallback((drum: string, variant: string) => {
+    setDrumVariants((prev) => {
+      const next = { ...prev };
+      if (!variant) delete next[drum];
+      else next[drum] = variant;
+      try {
+        localStorage.setItem("drumaio.drumVariants", JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    audioRef.current?.setSoundVariant(drum, variant);
+  }, []);
+
+  const startSidebarResize = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sidebarWidth;
+    let latestW = startW;
+    const onMove = (ev: PointerEvent) => {
+      latestW = Math.max(200, Math.min(440, Math.round(startW + (ev.clientX - startX))));
+      setSidebarWidth(latestW);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      try {
+        localStorage.setItem("drumaio.sidebarWidth", String(latestW));
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }, [sidebarWidth]);
+
+  const handleChangeTheme = useCallback((nextTheme: string) => {
+    setThemeName(nextTheme);
+    persistDesktopPreferences({ theme: nextTheme });
+  }, []);
+
+  const handleChangeLanguagePref = useCallback((nextPref: LanguagePreference) => {
+    setLanguagePref(nextPref);
+    persistDesktopPreferences({ language: nextPref });
+    const bridge = getDesktopBridge();
+    if (nextPref === "system" && bridge?.getSystemLanguage) {
+      void bridge
+        .getSystemLanguage()
+        .then((sys) => setLang(resolveUiLang("system", sys)))
+        .catch(() => setLang(resolveUiLang("system")));
+    } else {
+      setLang(resolveUiLang(nextPref));
+    }
+  }, []);
+
+  const handleChangeLang = useCallback(
+    (nextLang: Lang) => {
+      handleChangeLanguagePref(nextLang === "zh" ? "zh-CN" : "en");
+    },
+    [handleChangeLanguagePref],
+  );
+
+  const handleToggleNaturalSpacing = useCallback(() => {
+    if (showNotation && naturalSpacing && !showSource) return;
+    setShowSource(false);
+    setShowNotation(true);
+    setNaturalSpacing(true);
+    persistDesktopPreferences({ naturalSpacing: true });
+  }, [naturalSpacing, showNotation, showSource]);
+
+  const handleChangeRoute = useCallback((nextRoute: "auto" | "omr" | "adt") => {
+    setDefaultRoute(nextRoute);
+    persistDesktopPreferences({ defaultRoute: nextRoute });
+  }, []);
+
+  const handleChangeShowDrumLabels = useCallback((next: boolean) => {
+    setShowDrumLabels(next);
+    persistDesktopPreferences({ showDrumLabels: next });
+  }, []);
+
+  const handleChangeBarsPerRow = useCallback((next: BarsPerRowMode) => {
+    setBarsPerRow(next);
+    persistDesktopPreferences({ barsPerRow: next });
+  }, []);
+
+  const handleChangeCursorStep = useCallback((next: CursorStepMode) => {
+    setCursorStep(next);
+    persistDesktopPreferences({ cursorStep: next });
+  }, []);
+
+  const handleChangePdfImportMode = useCallback((next: PdfImportMode) => {
+    setPdfImportMode(next);
+    persistDesktopPreferences({ pdfImportMode: next });
+  }, []);
+
+  const handleChangeVideoImportMode = useCallback((next: VideoImportMode) => {
+    setVideoImportMode(next);
+    persistDesktopPreferences({ videoImportMode: next });
+  }, []);
+
+  const refreshLibrary = useCallback(async () => {
+    try {
+      const list = await studioApi.listVideos();
+      setSongs(list);
+      return list;
+    } catch {
+      return [];
+    }
+  }, []);
+
+  const applyLibraryPreferences = useCallback((raw: Record<string, unknown>) => {
+    const preferences: DesktopPreferences = {};
+    if (typeof raw.language === "string" && isValidLanguagePreference(raw.language)) {
+      preferences.language = raw.language;
+      setLanguagePref(raw.language);
+      setLang(resolveUiLang(raw.language));
+    }
+    if (typeof raw.theme === "string" && getThemeByName(raw.theme)) {
+      preferences.theme = raw.theme;
+      setThemeName(raw.theme);
+    }
+    if (typeof raw.naturalSpacing === "boolean") {
+      preferences.naturalSpacing = raw.naturalSpacing;
+      setNaturalSpacing(raw.naturalSpacing);
+    }
+    if (typeof raw.showDrumLabels === "boolean") {
+      preferences.showDrumLabels = raw.showDrumLabels;
+      setShowDrumLabels(raw.showDrumLabels);
+    }
+    const bars = raw.barsPerRow;
+    if (bars === "auto" || bars === "1" || bars === "2" || bars === "3" || bars === "4") {
+      preferences.barsPerRow = bars;
+      setBarsPerRow(bars);
+    }
+    if (raw.cursorStep === "beat" || raw.cursorStep === "sixteenth") {
+      preferences.cursorStep = raw.cursorStep;
+      setCursorStep(raw.cursorStep);
+    }
+    if (raw.defaultRoute === "auto" || raw.defaultRoute === "omr" || raw.defaultRoute === "adt") {
+      preferences.defaultRoute = raw.defaultRoute;
+      setDefaultRoute(raw.defaultRoute);
+    }
+    if (isValidPdfImportMode(raw.pdfImportMode)) {
+      preferences.pdfImportMode = raw.pdfImportMode;
+      setPdfImportMode(raw.pdfImportMode);
+    }
+    if (isValidVideoImportMode(raw.videoImportMode)) {
+      preferences.videoImportMode = raw.videoImportMode;
+      setVideoImportMode(raw.videoImportMode);
+    }
+    if (typeof raw.drumKit === "string" && isDrumKitId(raw.drumKit)) {
+      setDrumKit(raw.drumKit);
+      localStorage.setItem("drumaio.drumKit", raw.drumKit);
+    }
+    if (raw.drumVariants && typeof raw.drumVariants === "object" && !Array.isArray(raw.drumVariants)) {
+      const variants = Object.fromEntries(Object.entries(raw.drumVariants)
+        .filter((entry): entry is [string, string] => typeof entry[1] === "string" && /^[\w:-]{1,80}$/.test(entry[1])));
+      setDrumVariants(variants);
+      localStorage.setItem("drumaio.drumVariants", JSON.stringify(variants));
+    }
+    if (Object.keys(preferences).length) persistDesktopPreferences(preferences);
+  }, []);
+
+  // Desktop IPC bridge: AI settings, active updater, native .dmo open notifications, live UI overlay, approvals
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    if (bridge.readAISettings) {
+      void bridge.readAISettings().then(setAISettings).catch(() => {});
+    }
+    if (bridge.readWorkspaceUI) {
+      void bridge.readWorkspaceUI().then(setUIState).catch(() => {});
+    }
+    let unsubUpdate: (() => void) | undefined;
+    let unsubLibrary: (() => void) | undefined;
+    let unsubUI: (() => void) | undefined;
+    let unsubApproval: (() => void) | undefined;
+    if (bridge.readUpdateState) {
+      void bridge
+        .readUpdateState()
+        .then((s) => setUpdateState({ ...s, loaded: true }))
+        .catch(() => {});
+    }
+    if (bridge.onUpdateState) {
+      unsubUpdate = bridge.onUpdateState((next) => setUpdateState({ ...next, loaded: true }));
+    }
+    if (bridge.onLibraryChanged) {
+      unsubLibrary = bridge.onLibraryChanged((info) => {
+        void refreshLibrary();
+        if (info?.importedName) {
+          setStatusText(`${tPair(lang, "已导入文档", "Imported")}: ${info.importedName}`);
+        }
+      });
+    }
+    if (bridge.onWorkspaceUIChanged) {
+      unsubUI = bridge.onWorkspaceUIChanged((next) => setUIState(next));
+    }
+    if (bridge.onAgentApprovalRequest) {
+      unsubApproval = bridge.onAgentApprovalRequest((req) => {
+        setApprovalQueue((prev) => [...prev, req]);
+      });
+    }
+    return () => {
+      unsubUpdate?.();
+      unsubLibrary?.();
+      unsubUI?.();
+      unsubApproval?.();
+    };
+  }, [lang, refreshLibrary]);
+
+  useEffect(() => {
+    audioRef.current?.setVolumes(drumVol, bgmVol);
+  }, [drumVol, bgmVol]);
+
+  useEffect(() => {
+    audioRef.current?.setRate(playRate);
+  }, [playRate]);
+
+  useEffect(() => {
+    audioRef.current?.setSong(song);
+  }, [song]);
+
+  useEffect(() => {
+    void refreshLibrary();
+  }, [refreshLibrary]);
+
+  const runningSongJob = useMemo(
+    () =>
+      (trackedImportName &&
+        songs.find(
+          (item) => item.name === trackedImportName && item.job && item.job.pct < 100 && !item.job.error,
+        )) ||
+      songs.find((item) => item.job && item.job.pct < 100 && !item.job.error) ||
+      null,
+    [songs, trackedImportName],
+  );
+
+  const trackedSong = useMemo(
+    () => (trackedImportName ? songs.find((item) => item.name === trackedImportName) || null : null),
+    [songs, trackedImportName],
+  );
+
+  const trackedSongSettled = Boolean(
+    trackedSong &&
+      (trackedSong.job?.error ||
+        (trackedSong.processed && (!trackedSong.job || trackedSong.job.pct >= 100))),
+  );
+
+  const hasActiveJob = Boolean(runningSongJob);
+  const importLocked = busyCount > 0 || Boolean(submittingImport) || hasActiveJob;
+  importLockedRef.current = importLocked;
+
+  const activeImportJob = useMemo<ImportJobBanner | null>(() => {
+    if (submittingImport) {
+      return {
+        name: submittingImport.name,
+        stage: submittingImport.stage,
+        pct: 4,
+        error: null,
+        status: "running",
+      };
+    }
+    if (runningSongJob?.job) {
+      return {
+        name: runningSongJob.name,
+        stage: runningSongJob.job.stage,
+        pct: runningSongJob.job.pct,
+        error: runningSongJob.job.error,
+        status: "running",
+      };
+    }
+    if (trackedSong?.job?.error) {
+      return {
+        name: trackedSong.name,
+        stage: trackedSong.job.stage || tPair(lang, "导入失败", "Import failed"),
+        pct: trackedSong.job.pct,
+        error: trackedSong.job.error,
+        status: "error",
+      };
+    }
+    if (trackedSong && (trackedSong.processed || trackedSong.bars)) {
+      return {
+        name: trackedSong.name,
+        stage: tPair(lang, "识别完成，可直接打开编辑", "Ready to edit"),
+        pct: 100,
+        error: null,
+        status: "done",
+      };
+    }
+    return null;
+  }, [lang, runningSongJob, submittingImport, trackedSong]);
+
+  useEffect(() => {
+    if (!hasActiveJob && !submittingImport && (!trackedImportName || trackedSongSettled)) return;
+    const id = window.setInterval(() => {
+      void refreshLibrary();
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [hasActiveJob, refreshLibrary, submittingImport, trackedImportName, trackedSongSettled]);
+
+  useEffect(() => {
+    if (submittingImport || !activeImportJob) return;
+    if (activeImportJob.status === "running") {
+      setStatusText(
+        `${activeImportJob.name}: ${activeImportJob.stage} (${Math.round(activeImportJob.pct)}%)`,
+      );
+    } else if (activeImportJob.status === "done") {
+      setStatusText(`${activeImportJob.name}: ${tPair(lang, "识别完成", "Ready")}`);
+    } else if (activeImportJob.status === "error") {
+      reportError(activeImportJob.error || activeImportJob.stage);
+    }
+  }, [
+    activeImportJob?.error,
+    activeImportJob?.name,
+    activeImportJob?.pct,
+    activeImportJob?.stage,
+    activeImportJob?.status,
+    lang,
+    reportError,
+    setStatusText,
+    submittingImport,
+  ]);
+
+  // Revision-safe serialized save: never clears dirty if newer edits arrived while saving!
+  const persistCurrentSong = useCallback((): Promise<boolean> => {
+    const session = editorSessionRef.current;
+    const run = saveChainRef.current.then(async () => {
+      if (session !== editorSessionRef.current) return false;
+      const cur = songRef.current;
+      if (!cur || isTutorialDemoSong(cur)) return true;
+      const targetRev = docRevRef.current;
+      const payload = buildSavePayload(cur);
+      setSaving(true);
+      setStatusText(tr(lang, "saving"));
+      try {
+        await studioApi.saveSong(payload);
+        const stillOpen = session === editorSessionRef.current;
+        if (stillOpen) {
+          savedRevRef.current = Math.max(savedRevRef.current, targetRev);
+          const stillDirty = docRevRef.current !== savedRevRef.current;
+          setDirty(stillDirty);
+          setStatusText(stillDirty ? tr(lang, "unsaved") : tr(lang, "saved"));
+        }
+        void refreshLibrary();
+        return stillOpen;
+      } catch (e) {
+        reportError(e);
+        return false;
+      } finally {
+        setSaving(false);
+      }
+    });
+    saveChainRef.current = run;
+    return run;
+  }, [lang, refreshLibrary, reportError, setStatusText]);
+
+  // Portable-updater safety hook checked by desktop/update-manager.cjs
+  useEffect(() => {
+    window.drumaioPrepareRestart = async () => {
+      if (busyRef.current > 0) return false;
+      restartLockedRef.current = true;
+      try {
+        // Wait for any in-flight save and flush latest revision
+        await saveChainRef.current;
+        if (songRef.current && docRevRef.current !== savedRevRef.current) {
+          const ok = await persistCurrentSong();
+          if (!ok) return false;
+        }
+        // Authoritative backend check for any active background OMR/ADT/stem job
+        const freshList = await studioApi.listVideos();
+        const anyRunning = freshList.some((s) => s.job && s.job.pct < 100 && !s.job.error);
+        if (anyRunning) return false;
+        return docRevRef.current === savedRevRef.current && busyRef.current === 0;
+      } catch {
+        return false;
+      } finally {
+        restartLockedRef.current = false;
+      }
+    };
+    return () => {
+      delete window.drumaioPrepareRestart;
+    };
+  }, [persistCurrentSong]);
+
+  const confirmDiscardIfDirty = useCallback(async (): Promise<boolean> => {
+    if (!songRef.current || isTutorialDemoSong(songRef.current) || docRevRef.current === savedRevRef.current) return true;
+    const wantSave = window.confirm(
+      tPair(
+        lang,
+        "当前鼓谱有未保存修改。点击「确定」先保存并切换，点击「取消」丢弃修改？",
+        "Current score has unsaved changes. Press OK to save before switching, or Cancel to discard.",
+      ),
+    );
+    if (wantSave) {
+      return await persistCurrentSong() && docRevRef.current === savedRevRef.current;
+    }
+    return true;
+  }, [lang, persistCurrentSong]);
+
+  const loadSongByName = useCallback(
+    async (name: string, skipDirtyPrompt = false, canOpen?: () => boolean) => {
+      const seq = ++loadSeqRef.current;
+      const session = editorSessionRef.current;
+      if (!skipDirtyPrompt && songRef.current) {
+        if (songRef.current.name === name) return;
+        const ok = await confirmDiscardIfDirty();
+        if (!ok || seq !== loadSeqRef.current || session !== editorSessionRef.current) return;
+      }
+      const revision = docRevRef.current;
+      audioRef.current?.stop();
+      setBusyCount((c) => c + 1);
+      setStatusText(`${tPair(lang, "加载中", "Loading")}: ${name}`);
+      try {
+        const hint = songsRef.current.find((s) => s.name === name) || null;
+        const loaded = await studioApi.loadSong(name, hint);
+        if (seq !== loadSeqRef.current || session !== editorSessionRef.current || (canOpen && !canOpen()) ||
+            revision !== docRevRef.current) return;
+        setTrackedImportName((cur) => (cur === name ? null : cur));
+        tutorialDemoActiveRef.current = false;
+        replaceCurrentSong(loaded);
+        setNoticesExpanded(false);
+        setSelectedCell(null);
+        setCursorPos(null);
+        setMarquee(null);
+        setStatusText("");
+      } catch (e) {
+        if (seq === loadSeqRef.current) {
+          reportError(e);
+        }
+      } finally {
+        setBusyCount((c) => Math.max(0, c - 1));
+      }
+    },
+    [confirmDiscardIfDirty, lang, replaceCurrentSong, reportError, setStatusText],
+  );
+
+  useEffect(() => {
+    if (submittingImport || !activeImportJob || activeImportJob.status !== "done") return;
+    if (autoOpenedImportRef.current === activeImportJob.name) return;
+    autoOpenedImportRef.current = activeImportJob.name;
+    void loadSongByName(activeImportJob.name);
+  }, [activeImportJob, loadSongByName, submittingImport]);
+
+  const showLanReceive = !song && lanShare?.kind === "receive";
+  const lanSendSong = song && lanShare?.kind === "send" ? lanShare.songName : null;
+  const lanOffer = lanReceiveStatus?.offer;
+  const lanReceiving = lanResponding || lanReceiveStatus?.state === "receiving";
+  const lanBroadcastActive = lanBroadcast
+    ? lanBroadcast.state === "searching" || lanBroadcast.state === "sending"
+    : !lanSendError;
+
+  const receiveCallbacks = useRef({ loadSongByName, refreshLibrary, setStatusText });
+  receiveCallbacks.current = { loadSongByName, refreshLibrary, setStatusText };
+  // Bind the socket to the receive dialog. Serialize stop/start when it is quickly reopened.
+  useEffect(() => {
+    if (!showLanReceive) return;
+    setLanReceiveError("");
+    let cancelled = false;
+    let started = false;
+    let pollTimer: number | null = null;
+    let polling = false;
+
+    const pollStatus = async () => {
+      if (cancelled || polling) return;
+      polling = true;
+      try {
+        const st = await studioApi.lanReceiveStatus();
+        if (cancelled) return;
+        if (!st.listening) {
+          setLanReceiveStatus((prev) => (prev === null ? prev : null));
+          setLanReceiveError(st.error || tPair(langRef.current, "局域网接收已停止。", "LAN listening stopped."));
+          if (pollTimer !== null) window.clearInterval(pollTimer);
+          return;
+        }
+        setLanReceiveStatus((prev) => {
+          if (
+            prev &&
+            prev.listening === st.listening &&
+            prev.deviceName === st.deviceName &&
+            prev.state === st.state &&
+            prev.error === st.error &&
+            prev.offer?.id === st.offer?.id &&
+            prev.imported?.offerId === st.imported?.offerId
+          ) {
+            return prev;
+          }
+          return st;
+        });
+        if (st.imported && !handledLanImportsRef.current.has(st.imported.offerId)) {
+          handledLanImportsRef.current.add(st.imported.offerId);
+          const callbacks = receiveCallbacks.current;
+          await callbacks.refreshLibrary();
+          if (cancelled) return;
+          await callbacks.loadSongByName(st.imported.name);
+          callbacks.setStatusText(`${tPair(langRef.current, "已接收局域网鼓谱", "Received LAN score")}: ${st.imported.name}`);
+        }
+      } catch {
+        // Ignore transient LAN poll errors when backend is busy/unavailable
+      } finally {
+        polling = false;
+      }
+    };
+
+    const start = lanReceiverQueue.current.then(async () => {
+      if (cancelled) return;
+      try {
+        const res = await studioApi.lanReceiveStart();
+        started = res.listening === true;
+        if (cancelled) return;
+        if (!started) {
+          setLanReceiveError(res.error || tPair(langRef.current, "无法启动局域网接收。", "Could not start LAN receive."));
+          return;
+        }
+        setLanReceiveStatus(res);
+        void pollStatus();
+        pollTimer = window.setInterval(() => {
+          void pollStatus();
+        }, 900);
+      } catch (error) {
+        if (!cancelled) {
+          setLanReceiveError(error instanceof Error ? error.message : String(error));
+        }
+      }
+    });
+    lanReceiverQueue.current = start;
+
+    const stopListening = () => {
+      cancelled = true;
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+      lanReceiverQueue.current = start.then(async () => {
+        if (!started) return;
+        started = false;
+        await studioApi.lanReceiveStop().catch(() => {});
+      });
+    };
+    const onPageHide = () => { stopListening(); setLanShare(null); };
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      if (!cancelled) stopListening();
+      setLanReceiveStatus(null);
+      setLanResponding(false);
+    };
+  }, [showLanReceive]);
+
+  useEffect(() => {
+    if (!lanSendSong) return;
+    setLanSendError("");
+    let cancelled = false;
+    let polling = false;
+    let jobId: string | null = null;
+    let timer: number | null = null;
+
+    const pollBroadcast = async () => {
+      if (cancelled || polling || !jobId) return;
+      polling = true;
+      try {
+        const st = await studioApi.lanBroadcastStatus(jobId);
+        if (cancelled || !st?.jobId) return;
+        setLanBroadcast(st);
+        if (st.state !== "searching" && st.state !== "sending") {
+          jobId = null;
+          if (timer !== null) window.clearInterval(timer);
+        }
+      } catch {
+        // Ignore transient poll errors
+      } finally {
+        polling = false;
+      }
+    };
+
+    const start = lanBroadcasterQueue.current.then(async () => {
+      if (cancelled) return;
+      try {
+        const st = await studioApi.lanBroadcastStart(lanSendSong);
+        if (st.state === "searching" || st.state === "sending") jobId = st.jobId;
+        if (cancelled) return;
+        setLanBroadcast(st);
+        if (jobId) {
+          void pollBroadcast();
+          timer = window.setInterval(() => void pollBroadcast(), 500);
+        }
+      } catch (error) {
+        if (!cancelled) setLanSendError(error instanceof Error ? error.message : String(error));
+      }
+    });
+    lanBroadcasterQueue.current = start;
+
+    const stopBroadcast = () => {
+      cancelled = true;
+      if (timer !== null) window.clearInterval(timer);
+      lanBroadcasterQueue.current = start.then(async () => {
+        if (!jobId) return;
+        await studioApi.lanBroadcastCancel(jobId).catch(() => {});
+      });
+    };
+    const onPageHide = () => { stopBroadcast(); setLanShare(null); };
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      if (!cancelled) stopBroadcast();
+      setLanBroadcast(null);
+    };
+  }, [lanSendSong]);
+
+  const mutateSong = useCallback(
+    (updater: (prev: SongPayload) => SongPayload, pushHistory = true) => {
+      if (restartLockedRef.current) return;
+      const prev = songRef.current;
+      if (!prev) return;
+      const next = pruneCellTechniques(resolveEditedHiHats(prev, updater(prev)));
+      if (next === prev) return;
+      if (pushHistory) historyRef.current.push(makeSnapshot(prev));
+      docRevRef.current += 1;
+      setCurrentSong(next);
+      setDirty(true);
+      setStatusText(tr(lang, "unsaved"));
+    },
+    [lang, setCurrentSong, setStatusText],
+  );
+
+  const handleUndo = useCallback(() => {
+    const song = songRef.current;
+    if (!song || restartLockedRef.current) return;
+    const prevSnap = historyRef.current.undo(makeSnapshot(song));
+    if (!prevSnap) return;
+    docRevRef.current += 1;
+    // `ts` is the numerator of `meter`, so both come back together with the grid they belong to.
+    setCurrentSong({ ...song, ...prevSnap, ts: prevSnap.meter[0] });
+    setDirty(true);
+    setStatusText(tr(lang, "unsaved"));
+  }, [lang, setCurrentSong, setStatusText]);
+
+  const handleRedo = useCallback(() => {
+    const song = songRef.current;
+    if (!song || restartLockedRef.current) return;
+    const nextSnap = historyRef.current.redo(makeSnapshot(song));
+    if (!nextSnap) return;
+    docRevRef.current += 1;
+    setCurrentSong({ ...song, ...nextSnap, ts: nextSnap.meter[0] });
+    setDirty(true);
+    setStatusText(tr(lang, "unsaved"));
+  }, [lang, setCurrentSong, setStatusText]);
+
+  const handleCellChange = useCallback(
+    (barIdx: number, drumIdx: number, cellIdx: number, nextState: CellState) => {
+      const cur = songRef.current;
+      if (!cur) return;
+      const drumName = cur.drums[drumIdx];
+      // Enforce invariant: never write straight hits into tuplet-covered rows (mouse or keyboard)
+      if (findCoveringTuplet(cur.bars[barIdx]?.tuplets, cellIdx, drumName, cur.cellsPerBar)) {
+        setStatusText(
+          tPair(
+            lang,
+            "该格已被连音覆盖，请在连音槽内点击编辑",
+            "Cell is covered by a tuplet overlay; edit inside the tuplet slots",
+          ),
+        );
+        return;
+      }
+      mutateSong((prev) => {
+        const nextGrid = prev.grid.map((row, di) => {
+          if (di !== drumIdx) return row;
+          const copy = [...row];
+          copy[barIdx * prev.cellsPerBar + cellIdx] = nextState;
+          return copy;
+        });
+        return { ...prev, grid: nextGrid };
+      });
+      if (nextState !== CELL_OFF && drumName) {
+        audioRef.current?.previewDrum(drumName);
+      }
+    },
+    [lang, mutateSong],
+  );
+
+  const handleTupletSlotChange = useCallback(
+    (barIdx: number, tupletIdx: number, slot: number, drum: string, nextKind: TupletHitKind | 0) => {
+      mutateSong((prev) => {
+        const nextBars = prev.bars.map((b, bi) => {
+          if (bi !== barIdx) return b;
+          const nextTuplets = (b.tuplets || []).map((t, ti) => {
+            if (ti !== tupletIdx) return t;
+            const hitsMap = new Map<number, Record<string, TupletHitKind>>();
+            for (const h of t.hits || []) hitsMap.set(h.slot, { ...h.drums });
+            const cur = hitsMap.get(slot) || {};
+            if (nextKind === 0) delete cur[drum];
+            else cur[drum] = nextKind;
+            if (Object.keys(cur).length === 0) hitsMap.delete(slot);
+            else hitsMap.set(slot, cur);
+            const hits = Array.from(hitsMap.entries())
+              .sort((a, b2) => a[0] - b2[0])
+              .map(([s, d]) => ({ slot: s, drums: d }));
+            return { ...t, hits };
+          });
+          return { ...b, tuplets: nextTuplets };
+        });
+        return { ...prev, bars: nextBars };
+      });
+      if (nextKind !== 0) audioRef.current?.previewDrum(drum);
+    },
+    [mutateSong],
+  );
+
+  const applyTupletSelection = useCallback(
+    (requestedCount?: number) => {
+      const cur = songRef.current;
+      if (!cur) return;
+      const curMarquee = marqueeRef.current;
+      const curSel = selectedCellRef.current;
+      const barIdx = curMarquee ? curMarquee.barIndex : curSel ? curSel.bar : -1;
+      if (barIdx < 0) return;
+      const start = curMarquee ? curMarquee.startCell : Math.floor(curSel!.cell / 4) * 4;
+      const len = curMarquee
+        ? curMarquee.endCell - curMarquee.startCell + 1
+        : Math.min(4, cur.cellsPerBar - start);
+      const rows = curMarquee ? cur.drums.slice(curMarquee.startDrum, curMarquee.endDrum + 1) : undefined;
+
+      const existing = cur.bars[barIdx]?.tuplets || [];
+      const overlapping = existing.filter((t) => {
+        const r = tupletRangeOf(t, cur.cellsPerBar);
+        return Boolean(r && r.start < start + len && start < r.start + r.len);
+      });
+
+      const hasPopulatedExisting = overlapping.some((t) => (t.hits?.length || 0) > 0);
+      if (hasPopulatedExisting) {
+        const ok = window.confirm(
+          tPair(
+            lang,
+            "当前范围已有含音符的连音，移除/切换会清空其连音音符。确定继续？",
+            "This range already has a populated tuplet. Switching or removing it will clear those tuplet notes. Continue?",
+          ),
+        );
+        if (!ok) return;
+      }
+
+      const exact = overlapping.find((t) => {
+        const r = tupletRangeOf(t, cur.cellsPerBar);
+        return Boolean(r && r.start === start && r.len === len);
+      });
+      const cycleOrder = [3, 5, 6, 0];
+      const curCount = exact ? exact.count : 0;
+      const nextCount =
+        typeof requestedCount === "number"
+          ? curCount === requestedCount
+            ? 0
+            : requestedCount
+          : cycleOrder[(cycleOrder.indexOf(curCount) + 1) % cycleOrder.length];
+
+      if (
+        nextCount > 0 &&
+        !exact &&
+        hasLossyTupletSourceStates(cur.grid, cur.drums, barIdx, start, len, rows, cur.cellsPerBar)
+      ) {
+        setStatusText(
+          tPair(
+            lang,
+            "范围内包含 32 分/倚音/滚奏，无法无损转为连音，请先清理后再创建",
+            "Range contains 32nd/flam/roll notes that cannot losslessly convert to a tuplet; clear them first",
+          ),
+        );
+        return;
+      }
+
+      if (nextCount > 0 && Object.keys(cur.bars[barIdx]?.cellTechniques ?? {}).some((key) => {
+        const [drum, cell] = parseTechniqueKey(key);
+        return cell >= start && cell < start + len && (!rows?.length || rows.includes(drum));
+      })) {
+        setStatusText(tPair(lang, "请先移除选区中的鼓件技法，再转换成连音", "Clear drum techniques in the selection before converting to tuplets"));
+        return;
+      }
+      mutateSong((prev) => {
+        const nextGrid = prev.grid.map((r) => [...r]);
+        const filtered = (prev.bars[barIdx]?.tuplets || []).filter((t) => {
+          const r = tupletRangeOf(t, prev.cellsPerBar);
+          return !(r && r.start < start + len && start < r.start + r.len);
+        });
+
+        if (nextCount > 0) {
+          const migrated = migrateRangeGridToTuplet(
+            prev.grid,
+            prev.drums,
+            barIdx,
+            start,
+            len,
+            nextCount,
+            rows,
+            prev.cellsPerBar,
+          );
+          prev.drums.forEach((drum, di) => {
+            if (rows?.length && !rows.includes(drum)) return;
+            for (let c = start; c < start + len; c++) {
+              nextGrid[di][barIdx * prev.cellsPerBar + c] = CELL_OFF;
+            }
+          });
+          filtered.push(migrated);
+        }
+        filtered.sort((a, b) => a.start - b.start);
+        const nextBars = prev.bars.map((b, bi) => (bi === barIdx ? { ...b, tuplets: filtered } : b));
+        return { ...prev, grid: nextGrid, bars: nextBars };
+      });
+    },
+    [lang, mutateSong, setStatusText],
+  );
+
+  const handleCycleTuplet = useCallback(() => applyTupletSelection(), [applyTupletSelection]);
+
+  const applyDynamicsSelection = useCallback(
+    (requestedMode?: DynamicsMode) => {
+      const cur = songRef.current;
+      if (!cur) return;
+      const curMarquee = marqueeRef.current;
+      const curSel = selectedCellRef.current;
+      const barIdx = curMarquee ? curMarquee.barIndex : curSel ? curSel.bar : -1;
+      if (barIdx < 0) return;
+      const localStart = curMarquee ? curMarquee.startCell : Math.floor(curSel!.cell / 4) * 4;
+      const len = curMarquee
+        ? curMarquee.endCell - curMarquee.startCell + 1
+        : Math.min(4, cur.cellsPerBar - localStart);
+      const rows = curMarquee ? cur.drums.slice(curMarquee.startDrum, curMarquee.endDrum + 1) : undefined;
+      const globalStart = barIdx * cur.cellsPerBar + localStart;
+      if (!requestedMode) {
+        mutateSong((prev) => ({
+          ...prev,
+          dynamics: cycleDynamicsList(prev.dynamics || [], { start: globalStart, len, rows }),
+        }));
+        return;
+      }
+      mutateSong((prev) => {
+        const list = prev.dynamics || [];
+        const sameRows = (a?: string[]) => {
+          const rA = a?.length ? a : prev.drums;
+          const rB = rows?.length ? rows : prev.drums;
+          return rA.length === rB.length && rA.every((d) => rB.includes(d));
+        };
+        const exactMatch = list.some(
+          (d) => d.start === globalStart && d.len === len && d.mode === requestedMode && sameRows(d.rows),
+        );
+        const remaining = list.filter((d) => {
+          const overlapsRange = d.start < globalStart + len && globalStart < d.start + d.len;
+          if (!overlapsRange) return true;
+          const overlapRows = !d.rows?.length || !rows?.length || d.rows.some((r) => rows.includes(r));
+          return !overlapRows;
+        });
+        if (!exactMatch) {
+          remaining.push({ start: globalStart, len, mode: requestedMode, ...(rows?.length ? { rows } : {}) });
+        }
+        return { ...prev, dynamics: remaining };
+      });
+    },
+    [mutateSong],
+  );
+
+  const handleCycleDynamics = useCallback(() => applyDynamicsSelection(), [applyDynamicsSelection]);
+
+  const readPlaybackTime = useCallback(() => audioRef.current?.getGridTime(), []);
+  const stopDraftPreview = useCallback(() => audioRef.current?.stop(), []);
+  const loadBackingWaveform = useCallback(() => {
+    const name = songRef.current?.name;
+    return name ? audioRef.current?.loadBgm(name) ?? Promise.resolve(null) : Promise.resolve(null);
+  }, []);
+  const barSourceKind = song?.source === "omr" || song?.source === "omr_studio"
+    ? "image"
+    : song?.hasVideo ? "video" : undefined;
+  const songBarTiming = useMemo(() => {
+    if (!song) return null;
+    const cells = barCellCounts(song);
+    const starts = computeBarStarts(song.total, song.bpm, song.barBpm, song.ts, cells);
+    const source = backingTimeline(starts, cells, song.sourceTempo, song.offsetMs);
+    return { cells, starts, source, feel: song.grooveFeel ?? "straight" as GrooveFeel };
+  }, [
+    song?.total,
+    song?.bpm,
+    song?.barBpm,
+    song?.ts,
+    song?.meter,
+    song?.bars,
+    song?.sourceTempo,
+    song?.offsetMs,
+    song?.grooveFeel,
+  ]);
+  const readSourceTime = useCallback(() => {
+    const gridTime = readPlaybackTime();
+    return gridTime === undefined ? undefined : songBarTiming?.source.timeAt(gridTime);
+  }, [readPlaybackTime, songBarTiming]);
+
+  const controlPlayback = useCallback(
+    (action: "play" | "pause" | "stop", barIndex?: number, cellIndex?: number, stem?: string) => {
+      const cur = songRef.current;
+      const run = ++practiceRun.current;
+      if (action === "stop" || action === "pause") {
+        const position = playbackRef.current;
+        audioRef.current?.stop();
+        if (action === "stop" && cur) {
+          const start = cur.loopRange?.[0] ?? 0;
+          setCursorPos({ bar: start, cell: 0 });
+          if (followPlayback) {
+            document.querySelector(`.wb-bar-card[data-bar="${start + 1}"]`)?.scrollIntoView?.({ block: "start" });
+          }
+        } else if (action === "pause" && position.playing) {
+          setCursorPos({ bar: position.barIndex, cell: position.cellIndex });
+        }
+        return;
+      }
+      if (!cur) return;
+      const startBar =
+        typeof barIndex === "number"
+          ? barIndex
+          : (cursorPosRef.current?.bar ?? selectedCellRef.current?.bar ?? 0);
+      const startCell =
+        typeof cellIndex === "number"
+          ? cellIndex
+          : (cursorPosRef.current?.cell ?? selectedCellRef.current?.cell ?? 0);
+      if (stem !== undefined) {
+        void audioRef.current?.start(cur, startBar, startCell, setPlayback, null, {
+          backingStem: stem, requireBacking: true,
+        }).catch(reportError);
+        return;
+      }
+      const settings = { ...practice, loopRange: cur.loopRange };
+      if (barIndex === undefined && cursorPosRef.current?.cell) settings.countIn = 0;
+      const queue = practice.queue?.filter((name) => songsRef.current.some((item) => item.name === name)) ?? [];
+      const startNext = async (name: string) => {
+        if (practiceRun.current !== run || songRef.current?.name !== name || !queue.length) return;
+        const target = queue[queue.indexOf(name) + 1] ?? (practice.repeatQueue ? queue[0] : undefined);
+        if (!target) return;
+        if (target !== name) await loadSongByName(target, false, () => practiceRun.current === run);
+        const next = songRef.current;
+        if (practiceRun.current !== run || !next || next.name !== target) return;
+        await audioRef.current?.start(next, 0, 0, setPlayback, null, {
+          ...practice, onEnd: () => void startNext(next.name),
+        });
+      };
+      settings.onEnd = () => void startNext(cur.name);
+      void audioRef.current?.start(cur, startBar, startCell, setPlayback, null, settings);
+    },
+    [followPlayback, loadSongByName, practice, reportError],
+  );
+
+  const buildCommandContext = useCallback((): WorkbenchCommandContext => ({
+    getSong: () => songRef.current,
+    getDirty: () => docRevRef.current !== savedRevRef.current,
+    getSelectedCell: () => selectedCellRef.current,
+    getMarquee: () => marqueeRef.current,
+    getPlayback: () => playbackRef.current,
+    getLang: () => langRef.current,
+    getThemeName: () => themeNameRef.current,
+    getNaturalSpacing: () => naturalSpacingRef.current,
+    loadSongByName,
+    mutateSong,
+    controlPlayback,
+    persistCurrentSong,
+    undo: handleUndo,
+    redo: handleRedo,
+  }), [controlPlayback, handleRedo, handleUndo, loadSongByName, mutateSong, persistCurrentSong]);
+
+  // Subscribe to Workbench Command Bus from Main Process (MCP tools & Chat Agent)
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge?.onWorkbenchCommand || !bridge?.sendWorkbenchCommandResult) return;
+    return bridge.onWorkbenchCommand((cmd) => {
+      void executeWorkbenchCommand(cmd, buildCommandContext())
+        .then((result) => {
+          bridge.sendWorkbenchCommandResult?.({ requestId: cmd.requestId, ok: true, result });
+        })
+        .catch((err) => {
+          bridge.sendWorkbenchCommandResult?.({
+            requestId: cmd.requestId,
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+    });
+  }, [buildCommandContext]);
+
+  const dispatchOverlayAction = useCallback(
+    (action: string, args?: Record<string, unknown>) => {
+      switch (action) {
+        case "play":
+          controlPlayback("play", typeof args?.barIndex === "number" ? args.barIndex : undefined, typeof args?.cellIndex === "number" ? args.cellIndex : undefined);
+          return;
+        case "pause":
+        case "stop":
+          controlPlayback("stop");
+          return;
+        case "togglePlay":
+          controlPlayback(playbackRef.current.playing ? "pause" : "play");
+          return;
+        case "undo":
+          handleUndo();
+          return;
+        case "redo":
+          handleRedo();
+          return;
+        case "save":
+          void persistCurrentSong();
+          return;
+        case "toggleNotation":
+          setShowNotation((v) => !v);
+          return;
+        case "toggleNaturalSpacing":
+          handleToggleNaturalSpacing();
+          return;
+        case "toggleSource":
+          setShowSource((v) => !v);
+          return;
+        case "toggleSidebar":
+          setSidebarOpen((v) => !v);
+          return;
+        case "toggleAgent":
+          setAgentDockOpen((v) => !v);
+          return;
+        case "setPlayRate": {
+          const val = Number(args?.rate ?? args?.value);
+          if (Number.isFinite(val) && val > 0 && val <= 4) setPlayRate(val);
+          return;
+        }
+        case "setTempo": {
+          const bpm = args?.bpm !== undefined ? Number(args.bpm) : Number(args?.value);
+          if (Number.isFinite(bpm) && bpm >= 20 && bpm <= 360) {
+            mutateSong((p) => ({ ...p, bpm }));
+          }
+          return;
+        }
+        case "openModal": {
+          const m = args?.modal;
+          if (m === "aiSettings") setSettingsTab("ai");
+          else if (m === "updates") setSettingsTab("updates");
+          else if (m === "sounds") setSettingsTab("sounds");
+          // The standalone import dialog was removed; importing now lives on the home hub, so this
+          // command takes the user there instead of opening a dialog that no longer exists.
+          else if (m === "import") goHomeRef.current();
+          else if (
+            m === "aiImport" ||
+            m === "fullScore" ||
+            m === "scoreInfo" ||
+            m === "performance"
+          ) {
+            setModal(m);
+          }
+          return;
+        }
+        default: {
+          void executeWorkbenchCommand(
+            { ...(args || {}), requestId: `overlay-${Date.now()}`, type: action } as Parameters<typeof executeWorkbenchCommand>[0],
+            buildCommandContext(),
+          ).catch((err) => {
+            reportError(err);
+          });
+        }
+      }
+    },
+    [buildCommandContext, controlPlayback, handleRedo, handleUndo, mutateSong, persistCurrentSong],
+  );
+
+  const runOverlayMacro = useCallback(
+    (macroId: string) => {
+      const macro = uiState.spec.macros?.[macroId];
+      if (!macro) return;
+      void (async () => {
+        for (const step of macro.steps) {
+          dispatchOverlayAction(step.command, step.args);
+        }
+      })();
+    },
+    [dispatchOverlayAction, uiState.spec.macros],
+  );
+
+  const updateOverlayState = useCallback((key: string, value: unknown) => {
+    const bridge = getDesktopBridge();
+    if (bridge?.patchWorkspaceUI) {
+      void bridge
+        .patchWorkspaceUI([{ op: "setState", key, value }], { source: "overlay-ui" })
+        .then(setUIState)
+        .catch(() => {});
+      return;
+    }
+    setUIState((prev) => ({
+      ...prev,
+      spec: {
+        ...prev.spec,
+        state: { ...prev.spec.state, [key]: value },
+      },
+    }));
+  }, []);
+
+  const handleRollbackLastOverlay = useCallback(() => {
+    const bridge = getDesktopBridge();
+    const targetRev = uiState.history.find((h) => h.revision < uiState.revision)?.revision;
+    if (bridge?.rollbackWorkspaceUI && targetRev) {
+      void bridge.rollbackWorkspaceUI(targetRev).then(setUIState).catch(() => {});
+    } else if (bridge?.resetWorkspaceUI) {
+      void bridge.resetWorkspaceUI().then(setUIState).catch(() => {});
+    }
+  }, [uiState.history, uiState.revision]);
+
+  const handleResetSafeOverlay = useCallback(() => {
+    const bridge = getDesktopBridge();
+    if (bridge?.resetWorkspaceUI) {
+      void bridge.resetWorkspaceUI().then(setUIState).catch(() => {});
+    } else {
+      setUIState(DEFAULT_WORKSPACE_UI_STATE);
+    }
+  }, []);
+
+  const auditionBarAt = useCallback(
+    (bi: number) => {
+      const cur = songRef.current;
+      if (!cur) return;
+      if (playbackRef.current.playing && playbackRef.current.auditionBar === bi) {
+        audioRef.current?.stop();
+      } else {
+        void audioRef.current?.start(cur, bi, 0, setPlayback, bi);
+      }
+    },
+    [],
+  );
+
+  const copyBarAt = useCallback((bi: number) => {
+    const cur = songRef.current;
+    if (!cur) return;
+    const cpb = cur.cellsPerBar;
+    const barMeta = cur.bars[bi];
+    const gridByDrum: Record<string, CellState[]> = {};
+    cur.drums.forEach((d, di) => {
+      gridByDrum[d] = cur.grid[di]?.slice(bi * cpb, (bi + 1) * cpb) || [];
+    });
+    setCopiedBar({
+      drums: [...cur.drums],
+      cellsPerBar: cpb,
+      gridByDrum,
+      tuplets: barMeta?.tuplets ? JSON.parse(JSON.stringify(barMeta.tuplets)) : undefined,
+      cellTechniques: { ...barMeta?.cellTechniques },
+      meter: barMeta?.meter ?? cur.meter,
+    });
+  }, []);
+
+  const pasteBarAt = useCallback(
+    (bi: number) => {
+      const clip = copiedBarRef.current;
+      if (!clip) return;
+      const cur = songRef.current;
+      if (!cur) return;
+      const meter = cur.bars[bi]?.meter ?? cur.meter;
+      if (clip.meter[0] !== meter[0] || clip.meter[1] !== meter[1]) {
+        setStatusText(tPair(lang, "拍号不同，无法粘贴小节", "Cannot paste bar with different meter"));
+        return;
+      }
+      mutateSong((p) => {
+        const cpb = p.cellsPerBar;
+        const nextGrid = p.grid.map((row, di) => {
+          const copy = [...row];
+          const src = clip.gridByDrum[p.drums[di]] || [];
+          for (let c = 0; c < cpb; c++) copy[bi * cpb + c] = src[c] ?? CELL_OFF;
+          return copy;
+        });
+        const nextBars = p.bars.map((b, i) =>
+          i === bi
+            ? { ...b, tuplets: clip.tuplets ? JSON.parse(JSON.stringify(clip.tuplets)) : [],
+                cellTechniques: { ...clip.cellTechniques } }
+            : b,
+        );
+        return { ...p, grid: nextGrid, bars: nextBars };
+      });
+    },
+    [lang, mutateSong, setStatusText],
+  );
+
+  const insertBarAtOffset = useCallback(
+    (bi: number, position: "before" | "after") => {
+      const shiftFrom = position === "before" ? bi : bi + 1;
+      setMarquee(null);
+      setSelectedCell((sel) => (sel && sel.bar >= shiftFrom ? { ...sel, bar: sel.bar + 1 } : sel));
+      mutateSong((p) => (position === "before" ? insertBarBefore(p, bi) : insertBarAfter(p, bi)));
+    },
+    [mutateSong],
+  );
+
+  const duplicateBarIndex = useCallback(
+    (bi: number) => {
+      setMarquee(null);
+      setSelectedCell((sel) => (sel && sel.bar > bi ? { ...sel, bar: sel.bar + 1 } : sel));
+      mutateSong((p) => duplicateBarAfter(p, bi));
+    },
+    [mutateSong],
+  );
+
+  const deleteBarIndex = useCallback(
+    (bi: number) => {
+      const cur = songRef.current;
+      if (!cur || cur.total <= 1) return;
+      setMarquee(null);
+      setSelectedCell((sel) => {
+        if (!sel) return null;
+        if (sel.bar === bi) return null;
+        if (sel.bar > bi) return { ...sel, bar: sel.bar - 1 };
+        return sel;
+      });
+      mutateSong((p) => deleteBarAt(p, bi));
+    },
+    [mutateSong],
+  );
+
+  const toggleSystemBreakAt = useCallback(
+    (bi: number, enabled?: boolean) => {
+      const oneBased = bi + 1;
+      mutateSong((p) => {
+        if (oneBased <= 1 || oneBased > p.total) return p;
+        const curBreaks = p.systemBreaks || [];
+        const hasBreak = curBreaks.includes(oneBased);
+        const next = enabled ?? !hasBreak;
+        if (hasBreak === next) return p;
+        const nextBreaks = next
+          ? [...curBreaks, oneBased].sort((a, b) => a - b)
+          : curBreaks.filter((b) => b !== oneBased);
+        return { ...p, systemBreaks: nextBreaks };
+      });
+    },
+    [mutateSong],
+  );
+
+  const jumpToBar = useCallback((bi: number) => {
+    const cur = songRef.current;
+    if (!cur || cur.total <= 0) return;
+    const clamped = Math.max(0, Math.min(cur.total - 1, bi));
+    setMarquee(null);
+    setSelectedCell((prev) => ({ bar: clamped, drum: prev?.drum ?? 0, cell: 0 }));
+  }, []);
+
+  const handleBarMeterChange = useCallback(
+    (bi: number, nextMeter: TimeSignature | null) => {
+      mutateSong((p) => setBarMeter(p, bi, nextMeter), true);
+    },
+    [mutateSong],
+  );
+
+  const handleBarBpmChange = useCallback(
+    (bi: number, val: number | undefined) => {
+      const oneBasedKey = String(bi + 1);
+      mutateSong((p) => {
+        const next = { ...(p.barBpm || {}) };
+        if (val === undefined) delete next[oneBasedKey];
+        else next[oneBasedKey] = val;
+        return { ...p, barBpm: next };
+      });
+    },
+    [mutateSong],
+  );
+
+  const handleInsertBarAfter = useCallback(
+    (bi: number) => insertBarAtOffset(bi, "after"),
+    [insertBarAtOffset],
+  );
+
+  const handleSelectCell = useCallback((bi: number, di: number, ci: number) => {
+    setSelectedCell({ bar: bi, drum: di, cell: ci });
+  }, []);
+
+  const handlePreviewDrum = useCallback((d: string) => {
+    audioRef.current?.previewDrum(d);
+  }, []);
+
+  const handleSeekCell = useCallback((bi: number, ci: number) => {
+    setCursorPos({ bar: bi, cell: ci });
+    setSelectedCell((prev) => ({ bar: bi, drum: prev?.drum ?? 0, cell: ci }));
+    const cur = songRef.current;
+    if (playbackRef.current.playing && cur) {
+      void audioRef.current?.start(cur, bi, ci, setPlayback);
+    }
+  }, []);
+
+  const handleFocusBar = useCallback((bi: number) => {
+    setSelectedCell((prev) => ({
+      bar: bi,
+      drum: prev?.drum ?? 0,
+      cell: prev?.cell ?? 0,
+    }));
+  }, []);
+
+  useEffect(() => {
+    if (!selectedCell) return;
+    document
+      .querySelector(`[data-bar="${selectedCell.bar + 1}"]`)
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [selectedCell?.bar]);
+
+  useEffect(() => {
+    if (!followPlayback || !playback.playing) return;
+    document
+      .querySelector(`.wb-bar-card[data-bar="${playback.barIndex + 1}"]`)
+      ?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+  }, [followPlayback, playback.barIndex, playback.playing]);
+
+  const applyOnboardingStepEffects = useCallback(
+    (nextIndex: number) => {
+      const clamped = Math.max(0, Math.min(ONBOARDING_STEPS.length - 1, nextIndex));
+      const stepDef = ONBOARDING_STEPS[clamped];
+      if (!stepDef) return;
+      if (stepDef.needsSidebar) {
+        setSidebarOpen(true);
+      }
+      if (stepDef.preferHomeWhenDemo && tutorialDemoActiveRef.current && isTutorialDemoSong(songRef.current)) {
+        audioRef.current?.stop();
+        replaceCurrentSong(null);
+        tutorialDemoActiveRef.current = false;
+        setSelectedCell(null);
+        setMarquee(null);
+        setCursorPos(null);
+      } else if (stepDef.needsScore && !songRef.current) {
+        tutorialDemoActiveRef.current = true;
+        replaceCurrentSong(createStarterGrooveSong(langRef.current));
+        setSelectedCell(null);
+        setMarquee(null);
+        setCursorPos(null);
+      }
+      setOnboardingStep(clamped);
+    },
+    [replaceCurrentSong],
+  );
+
+  const handleStartOnboardingTour = useCallback(() => {
+    setContextMenu(null);
+    setCommandPaletteOpen(false);
+    setShortcutsOpen(false);
+    setSettingsTab(null);
+    setModal(null);
+    applyOnboardingStepEffects(0);
+    setOnboardingOpen(true);
+  }, [applyOnboardingStepEffects]);
+
+  const handleCloseOnboardingTour = useCallback(() => {
+    setOnboardingOpen(false);
+    persistDesktopPreferences({ onboardingCompleted: true });
+    if (tutorialDemoActiveRef.current && isTutorialDemoSong(songRef.current)) {
+      audioRef.current?.stop();
+      replaceCurrentSong(null);
+      tutorialDemoActiveRef.current = false;
+      setSelectedCell(null);
+      setMarquee(null);
+      setCursorPos(null);
+      setStatusText("");
+    }
+  }, [replaceCurrentSong, setStatusText]);
+
+  const handleToggleSidebar = useCallback(() => setSidebarOpen((v) => !v), []);
+  const handleCollapseSidebar = useCallback(() => setSidebarOpen(false), []);
+  const handleToggleAgent = useCallback(() => setAgentDockOpen((v) => !v), []);
+  const handleOpenSettingsGeneral = useCallback(() => setSettingsTab("general"), []);
+  const handleOpenShortcuts = useCallback(() => setShortcutsOpen(true), []);
+  const handleClearRenameTarget = useCallback(() => setRenameTarget(null), []);
+  const handleSelectSongFromSidebar = useCallback((n: string) => void loadSongByName(n), [loadSongByName]);
+  const handleRenameSongFromSidebar = useCallback(
+    async (oldName: string, newName: string) => {
+      try {
+        const res = await studioApi.renameSong(oldName, newName);
+        await refreshLibrary();
+        if (songRef.current?.name === oldName) {
+          await loadSongByName(res.new || newName, true);
+        }
+      } catch (e) {
+        window.alert(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [loadSongByName, refreshLibrary],
+  );
+  const handleDeleteSongFromSidebar = useCallback(
+    async (name: string) => {
+      try {
+        await studioApi.deleteSong(name);
+        if (songRef.current?.name === name) {
+          audioRef.current?.stop();
+          replaceCurrentSong(null);
+          setStatusText("");
+        }
+        await refreshLibrary();
+      } catch (e) {
+        window.alert(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [refreshLibrary, replaceCurrentSong, setStatusText],
+  );
+  const handleRestoreOriginalFromSidebar = useCallback(
+    async (name: string) => {
+      try {
+        await studioApi.restoreOriginal(name);
+        await refreshLibrary();
+        await loadSongByName(name, true);
+      } catch (e) {
+        window.alert(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [loadSongByName, refreshLibrary],
+  );
+
+  useEffect(() => {
+    if (!marquee && !selectedCell) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+      if (
+        target.closest(
+          ".grid-cell, .wb-marquee-bar, .wb-context-menu, .wb-help-menu, .wb-onboarding-card, .wb-modal, .wb-modal-backdrop, [role='dialog'], [role='menu'], [role='listbox'], .tuplet-slot, .drum-grid-beat-cell, .drum-grid-label, .wb-bar-head, .wb-source-img, .wb-source-video, button, input, select, textarea, a, label, [role='button'], [role='slider'], [role='switch'], [role='tab'], [role='combobox']",
+        )
+      ) {
+        return;
+      }
+      setMarquee(null);
+      setSelectedCell(null);
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => window.removeEventListener("pointerdown", onPointerDown, true);
+  }, [marquee, selectedCell]);
+
+  // Global keyboard shortcuts (with AffrescoUI declarative custom shortcuts first)
+  const keyDownHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  useLayoutEffect(() => {
+    keyDownHandlerRef.current = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target instanceof Element && target.closest(".wb-lightbox-card")) return;
+      if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
+      if (contextMenu) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setShortcutsOpen(false);
+        setCommandPaletteOpen((v) => !v);
+        return;
+      }
+      if ((e.key === "?" || e.key === "F1") && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setCommandPaletteOpen(false);
+        setShortcutsOpen((v) => !v);
+        return;
+      }
+      if (e.key === "Escape") {
+        if (shortcutsOpen) {
+          setShortcutsOpen(false);
+          return;
+        }
+        if (commandPaletteOpen) {
+          setCommandPaletteOpen(false);
+          return;
+        }
+        if (settingsTab) {
+          setSettingsTab(null);
+          return;
+        }
+        if (modal) {
+          setModal(null);
+          return;
+        }
+        if (onboardingOpen) {
+          handleCloseOnboardingTour();
+          return;
+        }
+        if (marquee) {
+          setMarquee(null);
+          return;
+        }
+        return;
+      }
+      if (modal || settingsTab || commandPaletteOpen || shortcutsOpen) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        setSidebarOpen((v) => !v);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === ".") {
+        e.preventDefault();
+        setAgentDockOpen((v) => !v);
+        return;
+      }
+
+      if (!uiState.safeMode && uiState.spec.shortcuts) {
+        const combo = formatShortcutCombo(e);
+        const plain = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+        const binding = uiState.spec.shortcuts[combo] || uiState.spec.shortcuts[plain];
+        if (binding) {
+          e.preventDefault();
+          if (binding.macroId) runOverlayMacro(binding.macroId);
+          else if (binding.action) dispatchOverlayAction(binding.action);
+          return;
+        }
+      }
+
+      if (!song) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        void persistCurrentSong();
+        return;
+      }
+      if (e.key === " ") {
+        e.preventDefault();
+        controlPlayback(playback.playing ? "pause" : "play");
+        return;
+      }
+      if (e.key === "-" || e.key === "_") {
+        e.preventDefault();
+        const delta = e.shiftKey ? 5 : 1;
+        mutateSong((p) => ({ ...p, bpm: Math.max(20, Math.round(p.bpm) - delta) }));
+        return;
+      }
+      if (e.key === "=" || e.key === "+") {
+        e.preventDefault();
+        const delta = e.shiftKey ? 5 : 1;
+        mutateSong((p) => ({ ...p, bpm: Math.min(360, Math.round(p.bpm) + delta) }));
+        return;
+      }
+      if (e.key.toLowerCase() === "n" && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        if (e.shiftKey) handleToggleNaturalSpacing();
+        else setShowNotation((v) => !v);
+        return;
+      }
+      if (e.key.toLowerCase() === "t" && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        handleCycleTuplet();
+        return;
+      }
+      if (e.key.toLowerCase() === "d" && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        handleCycleDynamics();
+        return;
+      }
+      if (e.key.toLowerCase() === "p" && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        auditionBarAt(selectedCell?.bar ?? playback.barIndex ?? 0);
+        return;
+      }
+
+      if (e.key === "[" || e.key === "]") {
+        e.preventDefault();
+        setMarquee(null);
+        const nextCur = moveCellCursor(
+          selectedCell,
+          e.key === "[" ? "BarPrev" : "BarNext",
+          song.total,
+          song.drums.length,
+          song.cellsPerBar,
+        );
+        if (nextCur) setSelectedCell(nextCur);
+        return;
+      }
+
+      if (e.key === "Tab") {
+        e.preventDefault();
+        setMarquee(null);
+        const nextCur = moveCellCursor(
+          selectedCell,
+          e.shiftKey ? "ShiftTab" : "Tab",
+          song.total,
+          song.drums.length,
+          song.cellsPerBar,
+        );
+        if (nextCur) setSelectedCell(nextCur);
+        return;
+      }
+
+      if (e.key === "Home" || e.key === "End") {
+        e.preventDefault();
+        setMarquee(null);
+        const dir = e.ctrlKey || e.metaKey
+          ? e.key === "Home" ? "CtrlHome" : "CtrlEnd"
+          : e.key === "Home" ? "Home" : "End";
+        const nextCur = moveCellCursor(selectedCell, dir, song.total, song.drums.length, song.cellsPerBar);
+        if (nextCur) setSelectedCell(nextCur);
+        return;
+      }
+
+      if (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        e.preventDefault();
+        if (e.shiftKey && selectedCell) {
+          const { marquee: nextM, cursor: nextCur } = extendMarqueeFromKeyboard(
+            marquee,
+            selectedCell,
+            e.key,
+            song.drums.length,
+            song.cellsPerBar,
+          );
+          setMarquee(nextM);
+          setSelectedCell(nextCur);
+        } else {
+          setMarquee(null);
+          const nextCur = moveCellCursor(selectedCell, e.key, song.total, song.drums.length, song.cellsPerBar);
+          if (nextCur) setSelectedCell(nextCur);
+        }
+        return;
+      }
+
+      if (!selectedCell) return;
+      const { bar, drum, cell } = selectedCell;
+
+      const hasDomSelection = Boolean(window.getSelection?.()?.toString());
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && !hasDomSelection) {
+        e.preventDefault();
+        copyBarAt(bar);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v" && !hasDomSelection) {
+        e.preventDefault();
+        pasteBarAt(bar);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        duplicateBarIndex(bar);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        insertBarAtOffset(bar, "after");
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === "Backspace") {
+        e.preventDefault();
+        deleteBarIndex(bar);
+        return;
+      }
+
+      if (marquee) {
+        const low = e.key.toLowerCase();
+        let batchFn: ((prev: CellState) => CellState) | null = null;
+        if (low === "g") batchFn = toggleGhostPreserving32;
+        else if (low === "a") batchFn = toggleAccentPreserving32;
+        else if (low === "f") batchFn = () => CELL_GRACE;
+        else if (low === "r") batchFn = () => CELL_ROLL;
+        else if (e.key === "1") batchFn = () => CELL_NORMAL;
+        else if (e.key === "2") batchFn = () => CELL_GHOST;
+        else if (e.key === "3") batchFn = () => CELL_ACCENT;
+        else if (e.key === "4") batchFn = () => CELL_DOUBLE_32;
+        else if (e.key === "Backspace" || e.key === "Delete" || e.key === "0") batchFn = () => CELL_OFF;
+
+        if (batchFn) {
+          e.preventDefault();
+          const fn = batchFn;
+          mutateSong((p) => ({
+            ...p,
+            grid: applyBatchStateToMarquee(p.grid, marquee, p.cellsPerBar, fn),
+          }));
+          return;
+        }
+      }
+
+      if (e.key === "Enter" || e.key.toLowerCase() === "x") {
+        e.preventDefault();
+        const cur = song.grid[drum]?.[bar * song.cellsPerBar + cell] ?? CELL_OFF;
+        handleCellChange(bar, drum, cell, cur === CELL_OFF ? CELL_NORMAL : CELL_OFF);
+      } else if (e.key === "Backspace" || e.key === "Delete" || e.key === "0") {
+        e.preventDefault();
+        handleCellChange(bar, drum, cell, CELL_OFF);
+      } else if (e.key === "1") {
+        e.preventDefault();
+        handleCellChange(bar, drum, cell, CELL_NORMAL);
+      } else if (e.key === "2" || e.key.toLowerCase() === "g") {
+        e.preventDefault();
+        const cur = (song.grid[drum]?.[bar * song.cellsPerBar + cell] ?? CELL_OFF) as CellState;
+        handleCellChange(bar, drum, cell, e.key === "2" ? CELL_GHOST : toggleGhostPreserving32(cur));
+      } else if (e.key === "3" || e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        const cur = (song.grid[drum]?.[bar * song.cellsPerBar + cell] ?? CELL_OFF) as CellState;
+        handleCellChange(bar, drum, cell, e.key === "3" ? CELL_ACCENT : toggleAccentPreserving32(cur));
+      } else if (e.key === "4") {
+        e.preventDefault();
+        handleCellChange(bar, drum, cell, CELL_DOUBLE_32);
+      } else if (e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        handleCellChange(bar, drum, cell, CELL_GRACE);
+      } else if (e.key.toLowerCase() === "r") {
+        e.preventDefault();
+        handleCellChange(bar, drum, cell, CELL_ROLL);
+      }
+    };
+  });
+  useLayoutEffect(() => {
+    const listener = (e: KeyboardEvent) => keyDownHandlerRef.current(e);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
+
+  /** Close the open score and return to the home hub. Unsaved edits are written first; if that
+   *  fails the score stays open so nothing is ever discarded by navigating home. */
+  const handleGoHome = useCallback(async () => {
+    if (!songRef.current) return;
+    if (!isTutorialDemoSong(songRef.current) && docRevRef.current !== savedRevRef.current) {
+      if (!(await persistCurrentSong()) || docRevRef.current !== savedRevRef.current) return;
+    }
+    audioRef.current?.stop();
+    tutorialDemoActiveRef.current = false;
+    replaceCurrentSong(null);
+    setSelectedCell(null);
+    setMarquee(null);
+    setCursorPos(null);
+    setStatusText("");
+  }, [persistCurrentSong, replaceCurrentSong, setStatusText]);
+  const handleGoHomeClick = useCallback(() => void handleGoHome(), [handleGoHome]);
+  goHomeRef.current = handleGoHomeClick;
+
+  const handleBroadcastLan = useCallback(async () => {
+    const cur = songRef.current;
+    if (!cur) return;
+    if (isTutorialDemoSong(cur)) {
+      setStatusText(tPair(lang, "示例律动仅用于引导预览，创建或导入曲目后可分享", "Tutorial preview is in-memory; create or import a score to share"));
+      return;
+    }
+    const saved = await persistCurrentSong();
+    if (!saved || songRef.current?.name !== cur.name) return;
+    setLanShare({ kind: "send", songName: cur.name });
+  }, [persistCurrentSong]);
+
+  const handleRespondLanOffer = useCallback(
+    async (offerId: string, accept: boolean) => {
+      setLanResponding(true);
+      try {
+        await studioApi.lanReceiveRespond(offerId, accept);
+      } catch (e) {
+        reportError(e);
+      } finally {
+        setLanResponding(false);
+      }
+    },
+    [reportError],
+  );
+
+  const handleConvertExport = useCallback(
+    async (format: string) => {
+      const cur = songRef.current;
+      if (!cur) return;
+      if (isTutorialDemoSong(cur)) {
+        setStatusText(tPair(lang, "示例律动仅用于引导预览，创建或导入曲目后可导出", "Tutorial preview is in-memory; create or import a score to export"));
+        return;
+      }
+      const saved = await persistCurrentSong();
+      if (!saved) return;
+      setBusyCount((c) => c + 1);
+      try {
+        const { blob, filename } = await studioApi.convertDownload(cur.name, format);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        a.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+        setStatusText(`${tPair(lang, "已导出", "Exported")} ${filename}`);
+      } catch (e) {
+        window.alert(e instanceof Error ? e.message : String(e));
+      } finally {
+        setBusyCount((c) => Math.max(0, c - 1));
+      }
+    },
+    [lang, persistCurrentSong],
+  );
+
+  const handleSaveExportDmo = useCallback(async () => {
+    const cur = songRef.current;
+    if (!cur) return;
+    if (isTutorialDemoSong(cur)) {
+      setStatusText(tPair(lang, "示例律动仅用于引导预览，创建或导入曲目后可保存", "Tutorial preview is in-memory; create or import a score to save"));
+      return;
+    }
+    const saved = await persistCurrentSong();
+    if (!saved) return;
+    const latest = songRef.current;
+    if (!latest) return;
+    setBusyCount((c) => c + 1);
+    try {
+      const res = await studioApi.exportSong(buildSavePayload(latest));
+      setStatusText(
+        res.path
+          ? `${tr(lang, "saved")} → ${res.path}`
+          : `${tr(lang, "saved")} (.dmo)`,
+      );
+    } catch (e) {
+          reportError(e);
+    } finally {
+      setBusyCount((c) => Math.max(0, c - 1));
+    }
+  }, [lang, persistCurrentSong]);
+
+  const executeUploadFile = useCallback(
+    async (file: File, step: number, route: "auto" | "omr" | "adt") => {
+      if (importLockedRef.current) return;
+      autoOpenedImportRef.current = null;
+      const isScore = isScoreFile(file.name);
+      const localStage =
+        route === "omr"
+          ? tPair(lang, "正在提交本地规则 OMR…", "Submitting to Local Rule-Based OMR…")
+          : route === "adt"
+            ? tPair(lang, "正在提交本地音频 ADT…", "Submitting to Local Audio ADT…")
+            : tPair(lang, "正在上传音视频…", "Uploading media…");
+      setSubmittingImport({
+        name: file.name,
+        stage: isScore
+          ? tPair(lang, "正在导入鼓谱…", "Importing score…")
+          : localStage,
+      });
+      setBusyCount((c) => c + 1);
+      setStatusText(`${tPair(lang, "正在上传", "Uploading")} ${file.name}…`);
+      try {
+        if (isScore) {
+          const res = await studioApi.importScore(file);
+          setTrackedImportName(null);
+          await refreshLibrary();
+          if (res.name) await loadSongByName(res.name);
+        } else {
+          const res = await studioApi.uploadMedia(file, step, route);
+          setTrackedImportName(res.name);
+          await refreshLibrary();
+          setStatusText(
+            `${res.name}: ${
+              route === "auto"
+                ? tPair(lang, "本地自动分类队列中", "Local auto-classify queued")
+                : route === "omr"
+                  ? tPair(lang, "本地规则 OMR 队列中", "Local OMR queued")
+                  : tPair(lang, "本地音频 ADT 队列中", "Local ADT queued")
+            }`,
+          );
+        }
+      } catch (e) {
+        reportError(e);
+        window.alert(e instanceof Error ? e.message : String(e));
+      } finally {
+        setSubmittingImport(null);
+        setBusyCount((c) => Math.max(0, c - 1));
+      }
+    },
+    [lang, loadSongByName, refreshLibrary, reportError, setStatusText],
+  );
+
+  const handleUploadFile = useCallback(
+    async (file: File, step: number, route: "auto" | "omr" | "adt") => {
+      if (importLockedRef.current) return;
+      if (!isScoreFile(file.name) && route === "auto") {
+        const kind = getMediaChoiceKind(file.name);
+        if (kind) {
+          const remembered = kind === "pdf" ? pdfImportMode : videoImportMode;
+          if (remembered === "ask") {
+            setPendingMediaChoice({ file, kind, step });
+            return;
+          }
+          if (remembered === "ai-vision") {
+            setAiImportInitialFile(file);
+            setModal("aiImport");
+            return;
+          }
+          await executeUploadFile(file, step, mapChoiceToLocalRoute(remembered));
+          return;
+        }
+      }
+      await executeUploadFile(file, step, route);
+    },
+    [executeUploadFile, pdfImportMode, videoImportMode],
+  );
+
+  const handleConfirmMediaChoice = useCallback(
+    (engine: TranscriptionEngineChoice, remember: boolean) => {
+      if (!pendingMediaChoice) return;
+      const choice = pendingMediaChoice;
+      setPendingMediaChoice(null);
+      if (remember) {
+        if (choice.kind === "pdf") {
+          const nextPdf: PdfImportMode = engine === "ai-vision" ? "ai-vision" : "local-omr";
+          handleChangePdfImportMode(nextPdf);
+        } else {
+          handleChangeVideoImportMode(engine);
+        }
+      }
+      if (engine === "ai-vision") {
+        setAiImportInitialFile(choice.file);
+        setModal("aiImport");
+        return;
+      }
+      void executeUploadFile(choice.file, choice.step, mapChoiceToLocalRoute(engine));
+    },
+    [executeUploadFile, handleChangePdfImportMode, handleChangeVideoImportMode, pendingMediaChoice],
+  );
+
+  const handleFetchUrl = useCallback(
+    async (
+      url: string,
+      name: string,
+      route: "auto" | "omr" | "adt",
+      step: number,
+    ): Promise<boolean> => {
+      if (importLockedRef.current) return false;
+      autoOpenedImportRef.current = null;
+      const label = name.trim() || url;
+      setSubmittingImport({
+        name: label,
+        stage: tPair(lang, "正在提交下载任务…", "Submitting download…"),
+      });
+      setBusyCount((c) => c + 1);
+      setStatusText(tPair(lang, "正在获取链接…", "Fetching URL…"));
+      try {
+        const res = await studioApi.fetchVideoUrl(url, name, route, step);
+        const queuedAs = res.name || name.trim() || url;
+        setTrackedImportName(queuedAs);
+        await refreshLibrary();
+        setStatusText(
+          `${queuedAs}: ${
+            route === "auto"
+              ? tPair(lang, "已提交识别队列", "Queued for recognition")
+              : `${route.toUpperCase()} ${tPair(lang, "队列中", "queued")}`
+          }`,
+        );
+        return true;
+      } catch (e) {
+        // Keep the modal (a failed import must not be missed) and leave the reason in the status
+        // bar so it stays readable after the dialog is dismissed.
+        reportError(e);
+        window.alert(e instanceof Error ? e.message : String(e));
+        return false;
+      } finally {
+        setSubmittingImport(null);
+        setBusyCount((c) => Math.max(0, c - 1));
+      }
+    },
+    [lang, refreshLibrary, reportError, setStatusText],
+  );
+
+  const handleProcessSong = useCallback(
+    async (name: string, step: number, route: "auto" | "omr" | "adt") => {
+      try {
+        await studioApi.processVideo(name, step, route);
+        await refreshLibrary();
+      } catch (e) {
+        window.alert(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [refreshLibrary],
+  );
+
+  const selectionLabel = useMemo(() => {
+    if (marquee && song) {
+      return `${tr(lang, "barPrefix")} #${marquee.barIndex + 1} · [${marquee.startCell + 1}..${marquee.endCell + 1}]`;
+    }
+    if (selectedCell && song) {
+      const d = song.drums[selectedCell.drum] || "";
+      return `${tr(lang, "barPrefix")} #${selectedCell.bar + 1} · ${d} · ${selectedCell.cell + 1}`;
+    }
+    return "";
+  }, [lang, marquee, selectedCell, song]);
+
+  const activeApproval = approvalQueue[0] || null;
+  const handleApprovalRespond = useCallback(
+    (decision: AgentApprovalDecision) => {
+      if (!activeApproval) return;
+      getDesktopBridge()?.sendAgentApprovalResponse?.({
+        requestId: activeApproval.requestId,
+        decision,
+      });
+      setApprovalQueue((prev) => prev.slice(1));
+    },
+    [activeApproval],
+  );
+
+  const applyTechnique = useCallback((bar: number, rows: [number, number], columns: [number, number], technique: DrumTechnique | null) => {
+    const current = songRef.current;
+    if (!current) return;
+    mutateSong((p) => editCellTechnique(p, bar, rows, columns, technique));
+    const drum = current.drums.slice(rows[0], rows[1] + 1).find((d) => !technique || drumTechniques(d).includes(technique));
+    if (drum) audioRef.current?.previewDrum(drum, 1, "normal", technique ?? undefined);
+  }, [mutateSong]);
+
+  const techniqueActions = useCallback((current: SongPayload, bar: number, rows: [number, number], columns: [number, number]) => {
+    const drums = current.drums.slice(rows[0], rows[1] + 1);
+    const options = [...new Set(drums.flatMap(drumTechniques))];
+    if (!options.length) return [];
+    const active = rows[0] === rows[1] && columns[0] === columns[1]
+      ? current.bars[bar]?.cellTechniques?.[techniqueKey(drums[0], columns[0])] : undefined;
+    const items: ContextMenuItem[] = ([null, ...options] as const).map((technique) => ({
+      id: `technique-${technique ?? "none"}`,
+      label: technique ? tPair(lang, TECHNIQUE_MARKS[technique][0], TECHNIQUE_MARKS[technique][1])
+        : tPair(lang, "普通技法", "Clear drum technique"),
+      checked: technique === (active ?? null),
+      onSelect: () => applyTechnique(bar, rows, columns, technique),
+    }));
+    items.push({ id: "technique-div", label: "", divider: true });
+    return items;
+  }, [applyTechnique, lang]);
+
+  const openCellContextMenu = useCallback(
+    (bi: number, di: number, ci: number, e: React.MouseEvent) => {
+      const cur = songRef.current;
+      if (!cur) return;
+      setSelectedCell({ bar: bi, drum: di, cell: ci });
+
+      const activeMarquee = marqueeRef.current;
+      const inMarquee =
+        activeMarquee &&
+        activeMarquee.barIndex === bi &&
+        di >= activeMarquee.startDrum &&
+        di <= activeMarquee.endDrum &&
+        ci >= activeMarquee.startCell &&
+        ci <= activeMarquee.endCell;
+
+      if (inMarquee && activeMarquee) {
+        const runBatch = (fn: (prev: CellState) => CellState) =>
+          mutateSong((p) => ({
+            ...p,
+            grid: applyBatchStateToMarquee(p.grid, activeMarquee, p.cellsPerBar, fn),
+          }));
+
+        setContextMenu({
+          x: e.clientX,
+          y: e.clientY,
+          items: [
+            ...techniqueActions(cur, bi, [activeMarquee.startDrum, activeMarquee.endDrum], [activeMarquee.startCell, activeMarquee.endCell]),
+            { id: "m-norm", label: tPair(lang, "框选设为普通音", "Selection -> Normal"), shortcut: "1", onSelect: () => runBatch(() => CELL_NORMAL) },
+            { id: "m-ghost", label: tPair(lang, "框选设/切鬼音", "Selection -> Ghost"), shortcut: "G", onSelect: () => runBatch(toggleGhostPreserving32) },
+            { id: "m-accent", label: tPair(lang, "框选设/切重音", "Selection -> Accent"), shortcut: "A", onSelect: () => runBatch(toggleAccentPreserving32) },
+            { id: "m-32", label: tPair(lang, "框选设为双 32 分", "Selection -> Double 32nd"), shortcut: "4", onSelect: () => runBatch(() => CELL_DOUBLE_32) },
+            { id: "m-div1", label: "", divider: true },
+            { id: "m-tup", label: tr(lang, "tupletAction"), shortcut: "T", onSelect: handleCycleTuplet },
+            { id: "m-dyn", label: tr(lang, "dynamicsAction"), shortcut: "D", onSelect: handleCycleDynamics },
+            { id: "m-div2", label: "", divider: true },
+            { id: "m-clear", label: tPair(lang, "清空框选区域", "Clear Marquee"), shortcut: "Del", danger: true, onSelect: () => runBatch(() => CELL_OFF) },
+          ],
+        });
+        return;
+      }
+
+      const curState = (cur.grid[di]?.[bi * cur.cellsPerBar + ci] ?? CELL_OFF) as CellState;
+      const items: ContextMenuItem[] = [
+        ...techniqueActions(cur, bi, [di, di], [ci, ci]),
+        { id: "c-norm", label: tPair(lang, "普通击打", "Normal Hit"), shortcut: "Enter", checked: curState === CELL_NORMAL, onSelect: () => handleCellChange(bi, di, ci, CELL_NORMAL) },
+        { id: "c-ghost", label: tPair(lang, "鬼音 (Ghost)", "Ghost Note"), shortcut: "G", checked: curState === CELL_GHOST, onSelect: () => handleCellChange(bi, di, ci, CELL_GHOST) },
+        { id: "c-grace", label: tPair(lang, "倚音 / 装饰音 (Flam)", "Grace / Flam"), shortcut: "F", checked: curState === CELL_GRACE, onSelect: () => handleCellChange(bi, di, ci, CELL_GRACE) },
+        { id: "c-accent", label: tPair(lang, "重音 (Accent)", "Accent Note"), shortcut: "A", checked: curState === CELL_ACCENT, onSelect: () => handleCellChange(bi, di, ci, CELL_ACCENT) },
+        { id: "c-roll", label: tPair(lang, "滚奏 (Roll)", "Roll"), shortcut: "R", checked: curState === CELL_ROLL, onSelect: () => handleCellChange(bi, di, ci, CELL_ROLL) },
+        { id: "c-div1", label: "", divider: true },
+        { id: "c-d32", label: tPair(lang, "双 32 分音符", "Double 32nd"), shortcut: "4", checked: curState === CELL_DOUBLE_32, onSelect: () => handleCellChange(bi, di, ci, CELL_DOUBLE_32) },
+        { id: "c-f32", label: tPair(lang, "前半 32 分", "First 32nd"), checked: curState === CELL_FIRST_32, onSelect: () => handleCellChange(bi, di, ci, CELL_FIRST_32) },
+        { id: "c-s32", label: tPair(lang, "后半 32 分", "Second 32nd"), checked: curState === CELL_SECOND_32, onSelect: () => handleCellChange(bi, di, ci, CELL_SECOND_32) },
+        { id: "c-div2", label: "", divider: true },
+        { id: "c-tup", label: tr(lang, "tupletAction"), shortcut: "T", onSelect: handleCycleTuplet },
+        { id: "c-dyn", label: tr(lang, "dynamicsAction"), shortcut: "D", onSelect: handleCycleDynamics },
+        { id: "c-clear", label: tPair(lang, "清除此格", "Clear Cell"), shortcut: "Del", disabled: curState === CELL_OFF, danger: true, onSelect: () => handleCellChange(bi, di, ci, CELL_OFF) },
+      ];
+      setContextMenu({ x: e.clientX, y: e.clientY, items });
+    },
+    [handleCellChange, handleCycleDynamics, handleCycleTuplet, lang, mutateSong, techniqueActions],
+  );
+
+  const openDrumLabelContextMenu = useCallback(
+    (bi: number, di: number, drumName: string, e: React.MouseEvent) => {
+      setContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        items: [
+          { id: "d-prev", label: `▶ ${tPair(lang, `试听 ${drumName}`, `Preview ${drumName}`)}`, onSelect: () => audioRef.current?.previewDrum(drumName) },
+          { id: "d-div1", label: "", divider: true },
+          { id: "d-4th", label: tPair(lang, "本小节填满 4 分音符", "Fill Quarter notes (1,2,3,4)"), onSelect: () => mutateSong((p) => fillDrumRowInBar(p, bi, di, 4)) },
+          { id: "d-8th", label: tPair(lang, "本小节填满每 8 分音符", "Fill 8th notes"), onSelect: () => mutateSong((p) => fillDrumRowInBar(p, bi, di, 2)) },
+          { id: "d-16th", label: tPair(lang, "本小节填满 16 分音符", "Fill 16th notes"), onSelect: () => mutateSong((p) => fillDrumRowInBar(p, bi, di, 1)) },
+          { id: "d-div2", label: "", divider: true },
+          { id: "d-norm", label: tPair(lang, "本行转为普通击打", "Row hits -> Normal"), onSelect: () => mutateSong((p) => transformDrumRowInBar(p, bi, di, "normal")) },
+          { id: "d-ghost", label: tPair(lang, "本行转为鬼音", "Row hits -> Ghost"), onSelect: () => mutateSong((p) => transformDrumRowInBar(p, bi, di, "ghost")) },
+          { id: "d-accent", label: tPair(lang, "本行转为重音", "Row hits -> Accent"), onSelect: () => mutateSong((p) => transformDrumRowInBar(p, bi, di, "accent")) },
+          { id: "d-clear", label: tPair(lang, "清空本小节该鼓件", "Clear row in bar"), danger: true, onSelect: () => mutateSong((p) => fillDrumRowInBar(p, bi, di, 0)) },
+        ],
+      });
+    },
+    [lang, mutateSong],
+  );
+
+  const openBarContextMenu = useCallback(
+    (bi: number, e: React.MouseEvent) => {
+      const cur = songRef.current;
+      if (!cur) return;
+      const clip = copiedBarRef.current;
+      const canPaste = Boolean(clip && clip.cellsPerBar === cur.cellsPerBar);
+      const hasBreak = (cur.systemBreaks || []).includes(bi + 1);
+      setSelectedCell((prev) => ({ bar: bi, drum: prev?.drum ?? 0, cell: prev?.cell ?? 0 }));
+      const anchorRect =
+        e.type === "click"
+          ? (e.currentTarget as HTMLElement).getBoundingClientRect()
+          : null;
+      setContextMenu({
+        x: anchorRect ? anchorRect.left : e.clientX,
+        y: anchorRect ? anchorRect.bottom + 4 : e.clientY,
+        items: [
+          { id: "b-aud", label: tr(lang, "auditionBar"), shortcut: "P", onSelect: () => auditionBarAt(bi) },
+          { id: "b-copy", label: tr(lang, "copyBar"), shortcut: "Ctrl+C", onSelect: () => copyBarAt(bi) },
+          { id: "b-paste", label: tr(lang, "pasteBar"), shortcut: "Ctrl+V", disabled: !canPaste, onSelect: () => pasteBarAt(bi) },
+          { id: "b-dup", label: tPair(lang, "复制并插入本小节", "Duplicate Bar After"), shortcut: "Ctrl+D", onSelect: () => duplicateBarIndex(bi) },
+          { id: "b-div1", label: "", divider: true },
+          { id: "b-ins-pre", label: tPair(lang, "在前方插入空小节", "Insert Bar Before"), onSelect: () => insertBarAtOffset(bi, "before") },
+          { id: "b-ins-post", label: tPair(lang, "在后方插入空小节", "Insert Bar After"), shortcut: "Ctrl+Enter", onSelect: () => insertBarAtOffset(bi, "after") },
+          { id: "b-brk", label: tPair(lang, "演奏谱换行标记", "System Break"), checked: hasBreak, onSelect: () => toggleSystemBreakAt(bi) },
+          { id: "b-div2", label: "", divider: true },
+          { id: "b-clr", label: tPair(lang, "清空本小节音符", "Clear Bar Notes"), onSelect: () => mutateSong((p) => clearBarAt(p, bi)) },
+          { id: "b-del", label: tr(lang, "deleteBar"), shortcut: "Ctrl+Back", disabled: cur.total <= 1, danger: true, onSelect: () => deleteBarIndex(bi) },
+        ],
+      });
+    },
+    [auditionBarAt, copyBarAt, deleteBarIndex, duplicateBarIndex, insertBarAtOffset, lang, mutateSong, pasteBarAt, toggleSystemBreakAt],
+  );
+
+  const openSongContextMenu = useCallback(
+    (item: LibrarySongItem, e: React.MouseEvent) => {
+      const running = Boolean(item.job && item.job.pct < 100 && !item.job.error);
+      const rerunItems = item.hasVideo
+        ? [
+            {
+              id: "s-rerun-omr",
+              label: tPair(lang, "重新识别（OMR 识谱）", "Re-run Recognition (OMR)"),
+              disabled: running,
+              onSelect: () => {
+                setTrackedImportName(item.name);
+                void studioApi.processVideo(item.name, 8, "omr").then(() => refreshLibrary());
+              },
+            },
+            {
+              id: "s-rerun-adt",
+              label: tPair(lang, "重新识别（ADT 音频扒谱）", "Re-run Recognition (ADT)"),
+              disabled: running,
+              onSelect: () => {
+                setTrackedImportName(item.name);
+                void studioApi.processVideo(item.name, 8, "adt").then(() => refreshLibrary());
+              },
+            },
+          ]
+        : item.scoreFormat === "pdf"
+          ? [
+              {
+                id: "s-rerun-omr",
+                label: tPair(lang, "重新识别（OMR 识谱）", "Re-run Recognition (OMR)"),
+                disabled: running,
+                onSelect: () => {
+                  setTrackedImportName(item.name);
+                  void studioApi.processVideo(item.name, 8, "omr").then(() => refreshLibrary());
+                },
+              },
+            ]
+          : item.hasAudio
+            ? [
+                {
+                  id: "s-rerun-adt",
+                  label: tPair(lang, "重新识别（ADT 音频扒谱）", "Re-run Recognition (ADT)"),
+                  disabled: running,
+                  onSelect: () => {
+                    setTrackedImportName(item.name);
+                    void studioApi.processVideo(item.name, 8, "adt").then(() => refreshLibrary());
+                  },
+                },
+              ]
+            : [];
+      setContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        items: [
+          { id: "s-open", label: tPair(lang, "打开鼓谱", "Open Score"), onSelect: () => void loadSongByName(item.name) },
+          { id: "s-ren", label: tr(lang, "rename"), shortcut: "F2", disabled: running, onSelect: () => setRenameTarget(item.name) },
+          ...rerunItems,
+          {
+            id: "s-restore",
+            label: tr(lang, "restoreOriginal"),
+            disabled: running || (!item.canRestore && !item.annotated),
+            onSelect: () => {
+              if (window.confirm(tPair(lang, "恢复到原始识别/导入版本？", "Restore original version?"))) {
+                void studioApi.restoreOriginal(item.name).then(() => refreshLibrary()).then(() => loadSongByName(item.name, true));
+              }
+            },
+          },
+          { id: "s-div", label: "", divider: true },
+          {
+            id: "s-del",
+            label: tr(lang, "delete"),
+            danger: true,
+            disabled: running,
+            onSelect: () => {
+              if (window.confirm(tPair(lang, `删除「${item.name}」？`, `Delete "${item.name}"?`))) {
+                void studioApi.deleteSong(item.name).then(async () => {
+                  if (songRef.current?.name === item.name) {
+                    audioRef.current?.stop();
+                    replaceCurrentSong(null);
+                    setStatusText("");
+                  }
+                  await refreshLibrary();
+                });
+              }
+            },
+          },
+        ],
+      });
+    },
+    [defaultRoute, lang, loadSongByName, refreshLibrary, replaceCurrentSong, setStatusText],
+  );
+
+  const commandPaletteActions = useMemo<CommandPaletteAction[]>(() => {
+    if (!commandPaletteOpen) return EMPTY_PALETTE_ACTIONS;
+    const actGroup = tPair(lang, "操作", "Action");
+    const cellGroup = tPair(lang, "节奏编辑", "Rhythm");
+    const rowGroup = tPair(lang, "鼓件编辑", "Drum");
+    const barGroup = tPair(lang, "小节", "Bar");
+    const hasSong = Boolean(song);
+    // Unlike a context menu, the palette has no "clicked position". It edits what the user has
+    // pointed at: the marquee if there is one, otherwise the active cell — the same targets the
+    // G / A / T / D keys act on. With nothing selected it falls back to the score's origin (the
+    // cell the arrow keys auto-select) rather than doing nothing on click. Every command spells
+    // out its target; one whose own precondition is unmet (e.g. Paste with an empty clipboard)
+    // stays listed but disabled and says why.
+    const selBar = marquee ? marquee.barIndex : selectedCell?.bar ?? (hasSong ? 0 : -1);
+    const selDrum = marquee ? marquee.startDrum : selectedCell?.drum ?? (hasSong ? 0 : -1);
+    const selCell = selectedCell?.cell ?? (hasSong ? 0 : -1);
+    const hasBar = selBar >= 0;
+    const hasCell = hasBar && selDrum >= 0 && selCell >= 0;
+    const hasDrum = hasBar && selDrum >= 0;
+    const drumName = hasDrum ? song?.drums[selDrum] ?? "" : "";
+    const barLabel = tPair(lang, `第 ${selBar + 1} 小节`, `Bar ${selBar + 1}`);
+    const cellDetail = hasCell
+      ? marquee
+        ? tPair(lang, `框选 · ${barLabel}`, `Selection · ${barLabel}`)
+        : `${drumName} · ${barLabel}`
+      : "";
+    const rowDetail = hasDrum ? `${drumName} · ${barLabel}` : "";
+    const barDetail = hasBar ? barLabel : "";
+    const canPaste = Boolean(copiedBar && copiedBar.cellsPerBar === song?.cellsPerBar);
+
+    // Applies a cell transform to the selection: every cell of a marquee, or just the active cell.
+    const applyToSelection = (state: CellState | ((prev: CellState) => CellState)) => {
+      const m = marquee;
+      if (m) {
+        const fn = typeof state === "function" ? state : () => state;
+        mutateSong((p) => ({ ...p, grid: applyBatchStateToMarquee(p.grid, m, p.cellsPerBar, fn) }));
+        return;
+      }
+      if (!hasCell) return;
+      // Commit the implied target as the real selection, so the score shows what was just edited.
+      const target = selectedCell ?? { bar: selBar, drum: selDrum, cell: selCell };
+      setSelectedCell(target);
+      if (typeof state === "function") {
+        const cur = songRef.current;
+        if (!cur) return;
+        const prev = (cur.grid[selDrum]?.[selBar * cur.cellsPerBar + selCell] ?? CELL_OFF) as CellState;
+        handleCellChange(selBar, selDrum, selCell, state(prev));
+      } else {
+        handleCellChange(selBar, selDrum, selCell, state);
+      }
+    };
+    const cellCmd = (
+      id: string,
+      label: string,
+      shortcut: string | undefined,
+      state: CellState | ((prev: CellState) => CellState),
+    ): CommandPaletteAction => ({
+      id,
+      group: cellGroup,
+      label,
+      detail: cellDetail,
+      shortcut,
+      run: () => applyToSelection(state),
+    });
+
+    const list: CommandPaletteAction[] = [
+      // ── Rhythm: the note itself ───────────────────────────────────────────────────────────
+      cellCmd("cmd-cell-normal", tPair(lang, "普通击打", "Normal Hit"), "Enter", CELL_NORMAL),
+      cellCmd("cmd-cell-ghost", tPair(lang, "鬼音 (Ghost)", "Ghost Note"), "G", toggleGhostPreserving32),
+      cellCmd("cmd-cell-accent", tPair(lang, "重音 (Accent)", "Accent Note"), "A", toggleAccentPreserving32),
+      cellCmd("cmd-cell-flam", tPair(lang, "倚音 / 装饰音 (Flam)", "Grace / Flam"), "F", CELL_GRACE),
+      cellCmd("cmd-cell-roll", tPair(lang, "滚奏 (Roll)", "Roll"), "R", CELL_ROLL),
+      cellCmd("cmd-cell-d32", tPair(lang, "双 32 分音符", "Double 32nd"), "4", CELL_DOUBLE_32),
+      cellCmd("cmd-cell-f32", tPair(lang, "前半 32 分", "First 32nd"), undefined, CELL_FIRST_32),
+      cellCmd("cmd-cell-s32", tPair(lang, "后半 32 分", "Second 32nd"), undefined, CELL_SECOND_32),
+      {
+        id: "cmd-cell-tuplet",
+        group: cellGroup,
+        label: tr(lang, "tupletAction"),
+        detail: cellDetail,
+        shortcut: "T",
+        run: handleCycleTuplet,
+      },
+      {
+        id: "cmd-cell-dynamics",
+        group: cellGroup,
+        label: tr(lang, "dynamicsAction"),
+        detail: cellDetail,
+        shortcut: "D",
+        run: handleCycleDynamics,
+      },
+      {
+        id: "cmd-cell-clear",
+        group: cellGroup,
+        label: tPair(lang, "清除此格", "Clear Cell"),
+        detail: cellDetail,
+        shortcut: "Del",
+        run: () => applyToSelection(CELL_OFF),
+      },
+
+      // ── Drum: the whole lane inside the selected bar ─────────────────────────────────────
+      {
+        id: "cmd-row-preview",
+        group: rowGroup,
+        label: tPair(lang, `试听 ${drumName}`, `Preview ${drumName}`),
+        detail: rowDetail,
+        run: () => audioRef.current?.previewDrum(drumName),
+      },
+      {
+        id: "cmd-row-fill-4",
+        group: rowGroup,
+        label: tPair(lang, "本小节填满 4 分音符", "Fill quarter notes (1,2,3,4)"),
+        detail: rowDetail,
+        run: () => mutateSong((p) => fillDrumRowInBar(p, selBar, selDrum, 4)),
+      },
+      {
+        id: "cmd-row-fill-8",
+        group: rowGroup,
+        label: tPair(lang, "本小节填满 8 分音符", "Fill 8th notes"),
+        detail: rowDetail,
+        run: () => mutateSong((p) => fillDrumRowInBar(p, selBar, selDrum, 2)),
+      },
+      {
+        id: "cmd-row-fill-16",
+        group: rowGroup,
+        label: tPair(lang, "本小节填满 16 分音符", "Fill 16th notes"),
+        detail: rowDetail,
+        run: () => mutateSong((p) => fillDrumRowInBar(p, selBar, selDrum, 1)),
+      },
+      {
+        id: "cmd-row-normal",
+        group: rowGroup,
+        label: tPair(lang, "本行转为普通击打", "Row hits -> Normal"),
+        detail: rowDetail,
+        run: () => mutateSong((p) => transformDrumRowInBar(p, selBar, selDrum, "normal")),
+      },
+      {
+        id: "cmd-row-ghost",
+        group: rowGroup,
+        label: tPair(lang, "本行转为鬼音", "Row hits -> Ghost"),
+        detail: rowDetail,
+        run: () => mutateSong((p) => transformDrumRowInBar(p, selBar, selDrum, "ghost")),
+      },
+      {
+        id: "cmd-row-accent",
+        group: rowGroup,
+        label: tPair(lang, "本行转为重音", "Row hits -> Accent"),
+        detail: rowDetail,
+        run: () => mutateSong((p) => transformDrumRowInBar(p, selBar, selDrum, "accent")),
+      },
+      {
+        id: "cmd-row-clear",
+        group: rowGroup,
+        label: tPair(lang, "清空本小节该鼓件", "Clear row in bar"),
+        detail: rowDetail,
+        run: () => mutateSong((p) => fillDrumRowInBar(p, selBar, selDrum, 0)),
+      },
+
+      // ── Bar ───────────────────────────────────────────────────────────────────────────────
+      {
+        id: "cmd-bar-audition",
+        group: barGroup,
+        label: tr(lang, "auditionBar"),
+        detail: barDetail,
+        shortcut: "P",
+        run: () => auditionBarAt(selBar),
+      },
+      {
+        id: "cmd-bar-copy",
+        group: barGroup,
+        label: tr(lang, "copyBar"),
+        detail: barDetail,
+        shortcut: "Ctrl+C",
+        run: () => copyBarAt(selBar),
+      },
+      {
+        id: "cmd-bar-paste",
+        group: barGroup,
+        label: tr(lang, "pasteBar"),
+        // Explains itself: "why is this grey?" is answered on the row.
+        detail: canPaste ? barDetail : tPair(lang, "先复制一个小节 (Ctrl+C)", "Copy a bar first (Ctrl+C)"),
+        shortcut: "Ctrl+V",
+        disabled: !canPaste,
+        run: () => pasteBarAt(selBar),
+      },
+      {
+        id: "cmd-bar-duplicate",
+        group: barGroup,
+        label: tPair(lang, "复制并插入本小节", "Duplicate Bar After"),
+        detail: barDetail,
+        shortcut: "Ctrl+D",
+        run: () => duplicateBarIndex(selBar),
+      },
+      {
+        id: "cmd-bar-insert-before",
+        group: barGroup,
+        label: tPair(lang, "在前方插入空小节", "Insert Bar Before"),
+        detail: barDetail,
+        run: () => insertBarAtOffset(selBar, "before"),
+      },
+      {
+        id: "cmd-bar-insert-after",
+        group: barGroup,
+        label: tPair(lang, "在后方插入空小节", "Insert Bar After"),
+        detail: barDetail,
+        shortcut: "Ctrl+Enter",
+        run: () => insertBarAtOffset(selBar, "after"),
+      },
+      {
+        id: "cmd-bar-clear",
+        group: barGroup,
+        label: tPair(lang, "清空本小节音符", "Clear Bar Notes"),
+        detail: barDetail,
+        run: () => mutateSong((p) => clearBarAt(p, selBar)),
+      },
+      {
+        id: "cmd-bar-delete",
+        group: barGroup,
+        label: tr(lang, "deleteBar"),
+        detail:
+          (song?.total ?? 0) > 1
+            ? barDetail
+            : tPair(lang, "至少需要保留一个小节", "A score needs at least one bar"),
+        shortcut: "Ctrl+Back",
+        disabled: (song?.total ?? 0) <= 1,
+        run: () => deleteBarIndex(selBar),
+      },
+
+      // ── App / view ───────────────────────────────────────────────────────────────────────
+      {
+        id: "cmd-play",
+        group: actGroup,
+        label: playback.playing ? tr(lang, "pause") : tr(lang, "play"),
+        shortcut: "Space",
+        run: () => controlPlayback(playbackRef.current.playing ? "pause" : "play"),
+      },
+      {
+        id: "cmd-save",
+        group: actGroup,
+        label: tr(lang, "saveExport"),
+        shortcut: "Ctrl+S",
+        run: () => void handleSaveExportDmo(),
+      },
+      {
+        id: "cmd-notation",
+        group: actGroup,
+        label: tr(lang, "notationToggle"),
+        shortcut: "N",
+        run: () => setShowNotation((v) => !v),
+      },
+      {
+        id: "cmd-natural",
+        group: actGroup,
+        label: tr(lang, "naturalSpacingToggle"),
+        shortcut: "Shift+N",
+        run: handleToggleNaturalSpacing,
+      },
+      {
+        id: "cmd-perf",
+        group: actGroup,
+        label: tr(lang, "performancePrint"),
+        run: () => {
+          if (songRef.current) setModal("performance");
+        },
+      },
+      {
+        id: "cmd-lan-broadcast",
+        group: actGroup,
+        label: tPair(lang, "发送到局域网设备…", "Send to LAN devices…"),
+        run: () => {
+          if (songRef.current) void handleBroadcastLan();
+        },
+      },
+    ];
+
+    // Everything above edits or views the open score. With no score open it would all be dead
+    // clicks, so it is not listed at all — the palette must not open onto a wall of greyed-out
+    // rows. What follows works with or without a score and is always offered.
+    const app: CommandPaletteAction[] = [
+      {
+        id: "cmd-sidebar",
+        group: actGroup,
+        label: tr(lang, "toggleLibrary"),
+        shortcut: "Ctrl+B",
+        run: () => setSidebarOpen((v) => !v),
+      },
+      {
+        id: "cmd-agent",
+        group: actGroup,
+        label: tr(lang, "agentDock"),
+        shortcut: "Ctrl+.",
+        run: () => setAgentDockOpen((v) => !v),
+      },
+      {
+        id: "cmd-sounds",
+        group: actGroup,
+        label: tr(lang, "drumSounds"),
+        run: () => setSettingsTab("sounds"),
+      },
+      {
+        id: "cmd-settings",
+        group: actGroup,
+        label: tr(lang, "settings"),
+        run: () => setSettingsTab("general"),
+      },
+      {
+        id: "cmd-shortcuts",
+        group: actGroup,
+        label: tr(lang, "shortcutsTitle"),
+        shortcut: "?",
+        run: () => setShortcutsOpen(true),
+      },
+    ];
+    const techniques = song && hasBar ? techniqueActions(song, selBar,
+      [selDrum, marquee?.endDrum ?? selDrum], [marquee?.startCell ?? selCell, marquee?.endCell ?? selCell]) : [];
+    return hasSong ? [...techniques.filter((t) => !t.divider && t.onSelect).map((t) => ({
+      id: t.id, label: t.label, group: cellGroup, run: t.onSelect!,
+    })), ...list, ...app] : app;
+  }, [
+    auditionBarAt,
+    commandPaletteOpen,
+    controlPlayback,
+    copiedBar,
+    copyBarAt,
+    deleteBarIndex,
+    duplicateBarIndex,
+    handleBroadcastLan,
+    handleCellChange,
+    handleCycleDynamics,
+    handleCycleTuplet,
+    handleSaveExportDmo,
+    handleToggleNaturalSpacing,
+    insertBarAtOffset,
+    lang,
+    marquee,
+    mutateSong,
+    pasteBarAt,
+    playback.playing,
+    selectedCell,
+    song,
+    techniqueActions,
+  ]);
+
+  const overlayScope = useMemo(
+    () => ({
+      song: song
+        ? {
+            name: song.name,
+            bpm: song.bpm,
+            total: song.total,
+            ts: song.ts,
+            offsetMs: song.offsetMs,
+            grooveFeel: song.grooveFeel || "straight",
+          }
+        : null,
+      dirty,
+      selectedCell,
+      playback: { playing: playback.playing, barIndex: playback.barIndex, cellIndex: playback.cellIndex },
+      playRate,
+      lang,
+      themeName,
+      naturalSpacing,
+    }),
+    [dirty, lang, naturalSpacing, playRate, playback.barIndex, playback.cellIndex, playback.playing, selectedCell, song, themeName],
+  );
+
+  const barGrids = useMemo(() => {
+    if (!song) {
+      barGridsCacheRef.current = { key: "", cpb: 0, grid: null, bars: [] };
+      return [];
+    }
+    const cpb = song.cellsPerBar;
+    const prev = barGridsCacheRef.current;
+    const sameSong = prev.key === song.name && prev.cpb === cpb && prev.bars.length === song.total;
+    if (sameSong && prev.grid === song.grid) {
+      return prev.bars;
+    }
+    const prevCache = prev.key === song.name && prev.cpb === cpb ? prev.bars : [];
+    const changedRows: number[] = [];
+    if (sameSong && prev.grid && prev.grid.length === song.grid.length) {
+      for (let di = 0; di < song.grid.length; di++) {
+        if (prev.grid[di] !== song.grid[di]) changedRows.push(di);
+      }
+    }
+    const nextBars = Array.from({ length: song.total }, (_, bi) => {
+      const prevBar = prevCache[bi];
+      if (prevBar && prevBar.length === song.grid.length && changedRows.length > 0) {
+        let barChanged = false;
+        const start = bi * cpb;
+        for (const di of changedRows) {
+          const prevRow = prevBar[di];
+          const curRow = song.grid[di];
+          if (!prevRow || prevRow.length !== cpb) {
+            barChanged = true;
+            break;
+          }
+          for (let ci = 0; ci < cpb; ci++) {
+            if (prevRow[ci] !== curRow[start + ci]) {
+              barChanged = true;
+              break;
+            }
+          }
+          if (barChanged) break;
+        }
+        if (!barChanged) return prevBar;
+      }
+      const slice = song.grid.map((row) => row.slice(bi * cpb, (bi + 1) * cpb));
+      if (
+        prevBar &&
+        prevBar.length === slice.length &&
+        slice.every((row, di) => {
+          const prevRow = prevBar[di];
+          return prevRow && prevRow.length === row.length && row.every((v, ci) => prevRow[ci] === v);
+        })
+      ) {
+        return prevBar;
+      }
+      return slice;
+    });
+    barGridsCacheRef.current = { key: song.name, cpb, grid: song.grid, bars: nextBars };
+    return nextBars;
+  }, [song?.name, song?.total, song?.cellsPerBar, song?.grid]);
+
+  const dynamicsByBar = useMemo(() => {
+    if (!song) return [];
+    const total = song.total;
+    const dynList = song.dynamics || EMPTY_DYNAMICS;
+    if (dynList.length === 0) {
+      return Array.from({ length: total }, () => EMPTY_DYNAMICS);
+    }
+    const buckets: Array<PatternDynamics[] | null> = Array.from({ length: total }, () => null);
+    const cpb = Math.max(1, song.cellsPerBar);
+    for (const d of dynList) {
+      const startBar = Math.max(0, Math.floor(d.start / cpb));
+      const endBar = Math.min(total - 1, Math.floor(Math.max(d.start, d.start + d.len - 1) / cpb));
+      for (let bi = startBar; bi <= endBar; bi++) {
+        (buckets[bi] ??= []).push(d);
+      }
+    }
+    return buckets.map((bucket) => bucket ?? EMPTY_DYNAMICS);
+  }, [song?.dynamics, song?.total, song?.cellsPerBar]);
+
+  const selectedCellInBar = useMemo(
+    () => (selectedCell ? { drum: selectedCell.drum, cell: selectedCell.cell } : null),
+    [selectedCell?.drum, selectedCell?.cell],
+  );
+
+  const activePlaybackBar = playback.playing ? playback.barIndex : -1;
+  const readActiveBarCursorCell = useCallback(() => {
+    if (!songBarTiming) return null;
+    const gridSec = audioRef.current?.getGridTime();
+    if (gridSec === undefined) return null;
+    const pos = playbackPosition(gridSec, songBarTiming.starts, songBarTiming.cells, songBarTiming.feel);
+    return pos.barIndex === activePlaybackBar ? pos.cellIndex + pos.cellFraction : null;
+  }, [activePlaybackBar, songBarTiming]);
+
+  const activeSpec = uiState.safeMode ? DEFAULT_WORKSPACE_UI_STATE.spec : uiState.spec;
+  const hasRightWidgets =
+    (activeSpec.slots?.["rightDock.widgets"]?.nodeIds?.length || 0) > 0 ||
+    Object.values(activeSpec.widgets || {}).some((w) => (w.slot || "rightDock.widgets") === "rightDock.widgets");
+
+  return (
+    <TooltipProvider delay={350}>
+      <PortalContainerProvider container={portalRoot}>
+        <div
+          ref={setPortalRoot}
+          className="wb-shell"
+          id="drumaio-spa-ready"
+          data-density={activeSpec.density || "default"}
+      onDragEnter={(e) => {
+        if (!importLocked && e.dataTransfer?.types?.includes("Files")) {
+          e.preventDefault();
+          dragDepthRef.current += 1;
+          setDragActive(true);
+        }
+      }}
+      onDragOver={(e) => {
+        if (!importLocked && e.dataTransfer?.types?.includes("Files")) {
+          e.preventDefault();
+        }
+      }}
+      onDragLeave={() => {
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setDragActive(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        dragDepthRef.current = 0;
+        setDragActive(false);
+        if (importLocked) return;
+        const f = e.dataTransfer?.files?.[0];
+        if (f) void handleUploadFile(f, importStep, "auto");
+      }}
+    >
+      <div className="wb-shell-body">
+        {sidebarOpen && (
+          <>
+            <LibrarySidebar
+              lang={lang}
+              songs={songs}
+              currentName={song?.name ?? null}
+              width={sidebarWidth}
+              step={importStep}
+              route={defaultRoute}
+              onToggleCollapse={handleCollapseSidebar}
+              onSelectSong={handleSelectSongFromSidebar}
+              onProcessSong={handleProcessSong}
+              onRenameSong={handleRenameSongFromSidebar}
+              onDeleteSong={handleDeleteSongFromSidebar}
+              onRestoreOriginal={handleRestoreOriginalFromSidebar}
+              renameTarget={renameTarget}
+              onRenameHandled={handleClearRenameTarget}
+              onSongContextMenu={openSongContextMenu}
+            />
+            <div
+              className="wb-sidebar-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={tPair(lang, "调节侧边栏宽度", "Resize library sidebar")}
+              onPointerDown={startSidebarResize}
+            />
+          </>
+        )}
+
+        <div className="wb-content-col">
+          <TopBar
+            lang={lang}
+            sidebarOpen={sidebarOpen}
+            agentOpen={agentDockOpen}
+            updateState={updateState}
+            hiddenControls={activeSpec.slots?.["topbar.extra"]?.hiddenControls || []}
+            extraSlot={
+              <OverlaySlot
+                slot="topbar.extra"
+                spec={activeSpec}
+                scope={overlayScope}
+                lang={lang}
+                onDispatchAction={dispatchOverlayAction}
+                onRunMacro={runOverlayMacro}
+                onUpdateState={updateOverlayState}
+                onRollbackLast={handleRollbackLastOverlay}
+                onResetSafe={handleResetSafeOverlay}
+              />
+            }
+            onToggleSidebar={handleToggleSidebar}
+            onToggleAgent={handleToggleAgent}
+            onOpenSettings={handleOpenSettingsGeneral}
+            onGoHome={handleGoHomeClick}
+            onOpenShortcuts={handleOpenShortcuts}
+            onStartTour={handleStartOnboardingTour}
+          />
+
+          <main className="wb-workspace" id="workspace">
+
+        <section className="wb-main">
+          <EditorToolbar
+            lang={lang}
+            hasSong={Boolean(song)}
+            bpm={song?.bpm ?? 120}
+            offsetMs={song?.offsetMs ?? 0}
+            grooveFeel={song?.grooveFeel ?? "straight"}
+            barsPerRow={barsPerRow}
+            hasAudio={Boolean(song?.hasAudio)}
+            hasFullScore={Boolean(song?.hasFullScore)}
+            playing={playback.playing}
+            playingBeat={
+              playback.playing
+                ? Math.floor(playback.cellIndex / (16 / (song?.meter[1] ?? 4)))
+                : null
+            }
+            beatsPerBar={song?.ts ?? 4}
+            meter={song?.meter}
+            onMeterChange={(meter) =>
+              mutateSong((p) => reflowSongMeter(p, meter), true)
+            }
+            playRate={playRate}
+            drumVol={drumVol}
+            bgmVol={bgmVol}
+            canUndo={historyRef.current.canUndo}
+            canRedo={historyRef.current.canRedo}
+            showNotation={showNotation}
+            naturalSpacing={naturalSpacing}
+            showSource={showSource}
+            followPlayback={followPlayback}
+            selectionLabel={selectionLabel}
+            onBpmChange={(bpm) => mutateSong((p) => ({ ...p, bpm }))}
+            onApplyBpmAll={() => mutateSong((p) => ({ ...p, barBpm: {} }))}
+            onDetectTempo={() => {
+              const targetSong = songRef.current?.name;
+              if (!targetSong) return;
+              void studioApi
+                .detectTempo(targetSong)
+                .then((res) => {
+                  // Only apply result if the same song is still active
+                  if (songRef.current?.name !== targetSong) return;
+                  mutateSong((p) => ({
+                    ...p,
+                    bpm: res.bpm || p.bpm,
+                    offsetMs: typeof res.offsetMs === "number" ? res.offsetMs : p.offsetMs,
+                  }));
+                })
+                .catch((e) => reportError(e));
+            }}
+            onOffsetChange={(offsetMs) => mutateSong((p) => ({ ...p, offsetMs }))}
+            onOpenOffset={() => setModal("offset")}
+            onGrooveFeelChange={(grooveFeel: GrooveFeel) => mutateSong((p) => ({ ...p, grooveFeel }))}
+            onTogglePlay={() => controlPlayback(playback.playing ? "pause" : "play")}
+            onStop={() => controlPlayback("stop")}
+            onPlayRateChange={setPlayRate}
+            onDrumVolChange={setDrumVol}
+            onBgmVolChange={setBgmVol}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onToggleNotation={() => {
+              if (showNotation && !naturalSpacing && !showSource) return;
+              setShowSource(false);
+              setShowNotation(true);
+              if (naturalSpacing) {
+                setNaturalSpacing(false);
+                persistDesktopPreferences({ naturalSpacing: false });
+              }
+            }}
+            onToggleNaturalSpacing={handleToggleNaturalSpacing}
+            onToggleSource={() => {
+              if (showSource) return;
+              setShowSource(true);
+              setShowNotation(false);
+            }}
+            onToggleFollowPlayback={() => setFollowPlayback((v) => !v)}
+            onOpenFullScore={() => setModal("fullScore")}
+            onOpenPerformance={() => setModal("performance")}
+            onOpenPractice={() => setModal("practice")}
+            practiceActive={Boolean(song?.loopRange || practice.metronome || practice.countIn || practice.queue?.length)}
+            onAttachAudio={(file) => {
+              const cur = songRef.current;
+              if (!cur) return;
+              const targetName = cur.name;
+              const replacing = cur.hasAudio;
+              if (
+                replacing &&
+                !window.confirm(
+                  tPair(
+                    lang,
+                    `替换「${targetName}」的伴奏音频？当前鼓谱编辑与偏移会保留。`,
+                    `Replace backing audio for "${targetName}"? Score edits and offset will be preserved.`,
+                  ),
+                )
+              ) {
+                return;
+              }
+              setBusyCount((c) => c + 1);
+              void studioApi
+                .uploadAudio(targetName, file, replacing)
+                .then(() => {
+                  // Update hasAudio in place without discarding unsaved grid edits
+                  audioRef.current?.stop();
+                  audioRef.current?.invalidateBgm();
+                  const current = songRef.current;
+                  if (current?.name === targetName) setCurrentSong({ ...current, hasAudio: true });
+                  void refreshLibrary();
+                  setStatusText(tPair(lang, "伴奏音频已更新（鼓谱编辑保留）", "Audio updated (edits preserved)"));
+                })
+                .catch((e) => window.alert(e instanceof Error ? e.message : String(e)))
+                .finally(() => setBusyCount((c) => Math.max(0, c - 1)));
+            }}
+            onReplaceScore={(file) => {
+              const cur = songRef.current;
+              if (!cur) return;
+              const targetName = cur.name;
+              setBusyCount((c) => c + 1);
+              void studioApi
+                .previewReplaceScore(targetName, file)
+                .then(async (preview) => {
+                  const warnStr = preview.warnings?.length ? `\n${preview.warnings.join("\n")}` : "";
+                  const ok = window.confirm(
+                    tPair(
+                      lang,
+                      `将「${targetName}」替换为 ${file.name}（${preview.bars} 小节，${preview.bpm} BPM，${preview.ts}/4）？旧谱会自动备份。${warnStr}`,
+                      `Replace "${targetName}" with ${file.name} (${preview.bars} bars, ${preview.bpm} BPM, ${preview.ts}/4)? Previous score will be backed up.${warnStr}`,
+                    ),
+                  );
+                  if (!ok) return;
+                  const replaced = await studioApi.confirmReplaceScore(targetName, preview.token);
+                  await refreshLibrary();
+                  await loadSongByName(replaced.name || targetName, true);
+                })
+                .catch((e) => window.alert(e instanceof Error ? e.message : String(e)))
+                .finally(() => setBusyCount((c) => Math.max(0, c - 1)));
+            }}
+            onSeparateStems={() => {
+              if (!song) return;
+              void studioApi
+                .separateStems(song.name)
+                .then(() => {
+                  void refreshLibrary();
+                  setStatusText(tPair(lang, "已开始分轨分离…", "Stem separation started…"));
+                })
+                .catch((e) => window.alert(e instanceof Error ? e.message : String(e)));
+            }}
+            onCycleTuplet={handleCycleTuplet}
+            onCycleDynamics={handleCycleDynamics}
+            onExport={(format) => void handleConvertExport(format)}
+            onBroadcastLan={() => void handleBroadcastLan()}
+            onSave={() => void handleSaveExportDmo()}
+            dirty={dirty}
+            saving={saving}
+          />
+
+          <OverlaySlot
+            slot="toolbar.extra"
+            spec={activeSpec}
+            scope={overlayScope}
+            lang={lang}
+            onDispatchAction={dispatchOverlayAction}
+            onRunMacro={runOverlayMacro}
+            onUpdateState={updateOverlayState}
+            onRollbackLast={handleRollbackLastOverlay}
+            onResetSafe={handleResetSafeOverlay}
+          />
+
+          <OverlaySlot
+            slot="workspace.top"
+            spec={activeSpec}
+            scope={overlayScope}
+            lang={lang}
+            onDispatchAction={dispatchOverlayAction}
+            onRunMacro={runOverlayMacro}
+            onUpdateState={updateOverlayState}
+            onRollbackLast={handleRollbackLastOverlay}
+            onResetSafe={handleResetSafeOverlay}
+          />
+
+          <div
+            className={song ? "wb-bars-scroll" : "wb-bars-scroll is-empty"}
+            id="bars"
+            data-bars-per-row={barsPerRow}
+          >
+            {uiState.safeMode && (
+              <div className="wb-notices" id="safeModeNotice">
+                <strong>
+                  {tPair(
+                    lang,
+                    "安全 UI 模式已启用：已跳过自定义覆盖层（可在 Agent 工坊中回滚或重置）。",
+                    "Safe UI Mode active: custom UI overlays skipped (rollback or reset in Agent Dock).",
+                  )}
+                </strong>
+              </div>
+            )}
+
+            {!song ? (
+              <ImportHub
+                embedded
+                lang={lang}
+                busy={importLocked}
+                step={importStep}
+                activeJob={activeImportJob}
+                quickOpenSongName={songs[0]?.name ?? null}
+                onQuickOpenSong={(n) => void loadSongByName(n)}
+                onOpenImportedSong={(n) => {
+                  setTrackedImportName(null);
+                  void loadSongByName(n);
+                }}
+                onDismissJob={() => setTrackedImportName(null)}
+                onFetchUrl={handleFetchUrl}
+                onUploadFile={handleUploadFile}
+                onOpenAIImport={() => {
+                  setAiImportInitialFile(null);
+                  setModal("aiImport");
+                }}
+                onNewScore={() => setModal("draft")}
+                onOpenLanReceive={() => setLanShare({ kind: "receive" })}
+              />
+            ) : (
+              Array.from({ length: song.total }, (_, bi) => {
+                const cpb = song.cellsPerBar;
+                const barGrid = barGrids[bi] || EMPTY_BAR_GRID;
+                const barMeta = song.bars[bi] || { bar: bi + 1, imgBar: bi + 1 };
+                const oneBasedKey = String(bi + 1);
+                const playingCell = playback.playing
+                  ? playback.barIndex === bi
+                    ? playback.cellIndex
+                    : null
+                  : cursorPos?.bar === bi
+                    ? cursorPos.cell
+                    : null;
+                return (
+                  <BarCard
+                    key={`${song.name}-${bi}`}
+                    lang={lang}
+                    songName={song.name}
+                    barIndex={bi}
+                    barMeta={barMeta}
+                    drums={song.drums}
+                    barGrid={barGrid}
+                    cellsPerBar={cpb}
+                    timeSignature={barMeta.meter ?? song.meter}
+                    prevTimeSignature={bi > 0 ? (song.bars[bi - 1]?.meter ?? song.meter) : undefined}
+                    hasMeterOverride={Boolean(barMeta.meter && !sameMeter(barMeta.meter, song.meter))}
+                    totalBars={song.total}
+                    globalBpm={song.bpm}
+                    barBpm={song.barBpm?.[oneBasedKey]}
+                    dynamics={dynamicsByBar[bi] || EMPTY_DYNAMICS}
+                    showNotation={showNotation}
+                    naturalSpacing={naturalSpacing}
+                    showSource={showSource}
+                    sourceKind={barSourceKind}
+                    sourceStart={barSourceKind === "video" && songBarTiming ? songBarTiming.source.timeAt(songBarTiming.starts[bi]) : undefined}
+                    readSourceTime={barSourceKind === "video" && activePlaybackBar === bi ? readSourceTime : undefined}
+                    playRate={barSourceKind === "video" && activePlaybackBar === bi
+                      ? Math.max(0.0625, Math.min(16, playRate * (songBarTiming?.source.ratios[bi] ?? 1))) : undefined}
+                    showDrumIcons={showDrumLabels}
+                    compact={barsPerRow !== "1"}
+                    playingCell={playingCell}
+                    cursorStep={cursorStep}
+                    readCursorCell={playback.playing && playback.barIndex === bi ? readActiveBarCursorCell : undefined}
+                    auditioning={playback.playing && playback.auditionBar === bi}
+                    selectedCell={selectedCell?.bar === bi ? selectedCellInBar : null}
+                    marquee={marquee && marquee.barIndex === bi ? marquee : null}
+                    isFocused={selectedCell?.bar === bi}
+                    hasSystemBreak={(song.systemBreaks || []).includes(bi + 1)}
+                    onBarMeterChange={handleBarMeterChange}
+                    onBarBpmChange={handleBarBpmChange}
+                    onAuditionBar={auditionBarAt}
+                    onCopyBar={copyBarAt}
+                    onPasteBar={pasteBarAt}
+                    onInsertBarAfter={handleInsertBarAfter}
+                    onDeleteBar={deleteBarIndex}
+                    onCellChange={handleCellChange}
+                    onTupletSlotChange={handleTupletSlotChange}
+                    onApplyTuplet={applyTupletSelection}
+                    onApplyDynamics={applyDynamicsSelection}
+                    onSelectCell={handleSelectCell}
+                    onMarqueeChange={setMarquee}
+                    onPreviewDrum={handlePreviewDrum}
+                    onSeekCell={handleSeekCell}
+                    onBarContextMenu={openBarContextMenu}
+                    onCellContextMenu={openCellContextMenu}
+                    onDrumLabelContextMenu={openDrumLabelContextMenu}
+                    onFocusBar={handleFocusBar}
+                  />
+                );
+              })
+            )}
+          </div>
+        </section>
+
+        {(agentDockOpen || hasRightWidgets) && (
+          <aside className="wb-right-pane">
+            {hasRightWidgets && (
+              <OverlaySlot
+                slot="rightDock.widgets"
+                spec={activeSpec}
+                scope={overlayScope}
+                lang={lang}
+                onDispatchAction={dispatchOverlayAction}
+                onRunMacro={runOverlayMacro}
+                onUpdateState={updateOverlayState}
+                onRollbackLast={handleRollbackLastOverlay}
+                onResetSafe={handleResetSafeOverlay}
+              />
+            )}
+            {agentDockOpen && (
+              <AgentDock
+                lang={lang}
+                open={agentDockOpen}
+                onToggleOpen={() => setAgentDockOpen(false)}
+                uiState={uiState}
+                onUIStateChanged={setUIState}
+              />
+            )}
+          </aside>
+        )}
+          </main>
+        </div>
+      </div>
+
+      {/* Visually-hidden runtime probe controls preserved for Electron main/updater checks */}
+      <div className="wb-sr-only" aria-hidden="true">
+        {settingsTab === null && (
+          <>
+            <select
+              id="desktopLanguage"
+              tabIndex={-1}
+              value={normalizeLanguagePreference(languagePref)}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (isValidLanguagePreference(val)) handleChangeLanguagePref(val);
+              }}
+            >
+              <option value="system">{tPair(lang, "跟随系统", "Follow System")}</option>
+              {DRUMMER_LANGUAGE_OPTIONS.map((o) => (
+                <option key={o.code} value={o.code}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+            <select
+              id="desktopTheme"
+              tabIndex={-1}
+              value={themeName}
+              onChange={(e) => handleChangeTheme(e.target.value)}
+            >
+              {themes.map((t) => (
+                <option key={t.name} value={t.name}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
+        <button id="desktopUpdates" type="button" tabIndex={-1} onClick={() => setSettingsTab("updates")} />
+        <button id="aiSettings" type="button" tabIndex={-1} onClick={() => setSettingsTab("ai")} />
+        <button id="drumSoundBtn" type="button" tabIndex={-1} onClick={() => setSettingsTab("sounds")} />
+      </div>
+
+      {activeApproval && (
+        <ApprovalModal
+          lang={lang}
+          request={activeApproval}
+          onRespond={handleApprovalRespond}
+        />
+      )}
+
+      {settingsTab !== null && (
+        <SettingsModal
+          open
+          initialTab={settingsTab}
+          lang={lang}
+          languagePref={languagePref}
+          themeName={themeName}
+          drumKit={drumKit}
+          drumVariants={drumVariants}
+          aiSettings={aiSettings}
+          updateState={updateState}
+          backupPreferences={{ language: languagePref, theme: themeName, naturalSpacing, defaultRoute, showDrumLabels,
+            barsPerRow, cursorStep, pdfImportMode, videoImportMode, drumKit, drumVariants }}
+          onRestoreLibrary={(result) => {
+            applyLibraryPreferences(result.preferences);
+            void refreshLibrary();
+            setStatusText(tPair(lang, "曲库已恢复", "Library restored"));
+          }}
+          barsPerRow={barsPerRow}
+          onBarsPerRowChange={handleChangeBarsPerRow}
+          cursorStep={cursorStep}
+          onCursorStepChange={handleChangeCursorStep}
+          showDrumLabels={showDrumLabels}
+          onShowDrumLabelsChange={handleChangeShowDrumLabels}
+          pdfImportMode={pdfImportMode}
+          onPdfImportModeChange={handleChangePdfImportMode}
+          videoImportMode={videoImportMode}
+          onVideoImportModeChange={handleChangeVideoImportMode}
+          onChangeTheme={handleChangeTheme}
+          onChangeLang={handleChangeLang}
+          onChangeLanguagePref={handleChangeLanguagePref}
+          onSelectDrumKit={handleSelectDrumKit}
+          onResetKitVariants={handleResetKitVariants}
+          onSelectVariant={handleSelectDrumVariant}
+          onPreviewDrum={(drum) => audioRef.current?.previewDrum(drum)}
+          onPreviewKitGroove={() => audioRef.current?.previewKitGroove()}
+          onSaveAISettings={setAISettings}
+          onUpdateStateChange={setUpdateState}
+          onClose={() => setSettingsTab(null)}
+        />
+      )}
+
+      {pendingMediaChoice && (
+        <TranscriptionChoiceModal
+          lang={lang}
+          file={pendingMediaChoice.file}
+          kind={pendingMediaChoice.kind}
+          aiSettings={aiSettings}
+          onConfirm={handleConfirmMediaChoice}
+          onCancel={() => setPendingMediaChoice(null)}
+        />
+      )}
+
+      {modal === "aiImport" && (
+        <AIImportModal
+          lang={lang}
+          settings={aiSettings}
+          initialFile={aiImportInitialFile}
+          onBusyChange={(delta) => setBusyCount((c) => Math.max(0, c + delta))}
+          onSaveSettings={setAISettings}
+          onOMRStarted={(name) => {
+            setTrackedImportName(name);
+            void refreshLibrary();
+            setStatusText(`${name}: OMR ${tPair(lang, "队列中", "queued")}`);
+          }}
+          onSwitchToLocalOMR={async (file, customName) => {
+            setAiImportInitialFile(null);
+            const trimmed = customName.trim();
+            const ext = file.name.match(/\.[^.]+$/)?.[0] || "";
+            const stem = file.name.replace(/\.[^.]+$/, "");
+            const uploadFile =
+              trimmed && trimmed !== stem && !/[\\/]/.test(trimmed)
+                ? new File([file], `${trimmed}${ext}`, { type: file.type })
+                : file;
+            await executeUploadFile(uploadFile, importStep, "omr");
+          }}
+          onImported={async (name) => {
+            await refreshLibrary();
+            await loadSongByName(name, true);
+          }}
+          onClose={() => {
+            setAiImportInitialFile(null);
+            setModal(null);
+          }}
+        />
+      )}
+
+      {modal === "fullScore" && song && (
+        <FullScoreModal lang={lang} songName={song.name} onClose={() => setModal(null)} />
+      )}
+
+      {modal === "scoreInfo" && song && (
+        <ScoreInfoModal
+          lang={lang}
+          title={song.scoreTitle || song.name}
+          subtitle={song.subtitle || ""}
+          author={song.author || ""}
+          onSave={(meta) => mutateSong((p) => ({ ...p, ...meta }))}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal === "draft" && !song && (
+        <DraftModal lang={lang} locale={languagePref === "system" ? navigator.language : languagePref}
+          onClose={() => setModal(null)}
+          onStopPreview={stopDraftPreview}
+          onPreview={(preview, onTick) => {
+            void audioRef.current?.start(preview, 0, 0, onTick ?? (() => {}), 0);
+          }}
+          onCreated={(name) => {
+            setModal(null);
+            void refreshLibrary().then(() => loadSongByName(name));
+          }} />
+      )}
+      {modal === "libraryBackup" && !song && (
+        <LibraryBackupModal lang={lang}
+          preferences={{ language: languagePref, theme: themeName, naturalSpacing, defaultRoute, showDrumLabels,
+            barsPerRow, cursorStep, pdfImportMode, videoImportMode, drumKit, drumVariants }}
+          onRestore={(result) => {
+            applyLibraryPreferences(result.preferences);
+            void refreshLibrary();
+            setStatusText(tPair(lang, "曲库已恢复", "Library restored"));
+          }}
+          onClose={() => setModal(null)} />
+      )}
+      {modal === "offset" && song && songBarTiming && (() => {
+        const bar = Math.max(0, Math.min(song.total - 1, selectedCell?.bar ?? cursorPos?.bar ?? 0));
+        return <BackingOffsetModal lang={lang} song={song} bar={bar} starts={songBarTiming.starts} cells={songBarTiming.cells}
+          loadAudio={loadBackingWaveform} onApply={(offsetMs, sourceTempo) => mutateSong((current) => (
+            current.offsetMs === offsetMs && JSON.stringify(current.sourceTempo) === JSON.stringify(sourceTempo)
+              ? current : { ...current, offsetMs, sourceTempo }
+          ))} onClose={() => setModal(null)} />;
+      })()}
+      {modal === "practice" && song && (
+        <PracticeModal lang={lang} song={song} practice={practice} songs={songs}
+          onBpmChange={(bpm) => mutateSong((current) => ({ ...current, bpm }))}
+          onApply={(options, loopRange) => {
+            controlPlayback("pause");
+            setPractice(options);
+            mutateSong((current) => current.loopRange?.[0] === loopRange?.[0] && current.loopRange?.[1] === loopRange?.[1]
+              ? current : { ...current, loopRange });
+          }}
+          onClose={() => setModal(null)} />
+      )}
+      {modal === "performance" && song && (
+        <PerformanceModal
+          lang={lang}
+          song={song}
+          naturalSpacing={naturalSpacing}
+          mix={{ rate: playRate, drumVolume: drumVol, backingVolume: bgmVol, kit: drumKit, variants: drumVariants }}
+          cursorStep={cursorStep}
+          initialBar={playback.playing ? playback.barIndex : (cursorPos?.bar ?? selectedCell?.bar)}
+          initialCell={playback.playing ? playback.cellIndex : (cursorPos?.cell ?? selectedCell?.cell)}
+          onSystemBreakChange={toggleSystemBreakAt}
+          onMetadataChange={(field, value) => mutateSong((current) => ({ ...current, [field]: value }))}
+          playback={playback}
+          readPlaybackTime={readPlaybackTime}
+          onPlayback={controlPlayback}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {showLanReceive && (
+        <ModalDialog
+          id="lanReceiveModal"
+          open
+          onOpenChange={(next) => { if (!next) setLanShare(null); }}
+          title={tPair(lang, "接收局域网鼓谱", "Receive LAN score")}
+          closeLabel={tPair(lang, "关闭", "Close")}
+          footer={
+            <>
+              <Button onClick={() => setLanShare(null)}>
+                {tPair(lang, "停止接收", "Stop receiving")}
+              </Button>
+              {lanOffer && (
+                <>
+                  <Button disabled={lanReceiving} onClick={() => void handleRespondLanOffer(lanOffer.id, false)}>
+                    {tPair(lang, "拒绝", "Decline")}
+                  </Button>
+                  <Button variant="primary" disabled={lanReceiving} onClick={() => void handleRespondLanOffer(lanOffer.id, true)}>
+                    {lanReceiving && <Loader2 size={14} className="spin" aria-hidden="true" />}
+                    {tPair(lang, "接收并导入", "Accept & Import")}
+                  </Button>
+                </>
+              )}
+            </>
+          }
+        >
+          {lanOffer ? (
+            <div className="wb-lan-offer-card">
+              <Radio size={18} aria-hidden="true" />
+              <div>
+                <strong>{lanOffer.name}</strong>
+                <p className="wb-note">
+                  {tPair(
+                    lang,
+                    `来自设备「${lanOffer.sender}」 · ${(lanOffer.size / 1024).toFixed(1)} KB`,
+                    `From "${lanOffer.sender}" · ${(lanOffer.size / 1024).toFixed(1)} KB`,
+                  )}
+                </p>
+                <p className="wb-note">
+                  {tPair(
+                    lang,
+                    "确认接收后将安全导入到本地曲库，不会覆盖同名现有乐曲。",
+                    "Accepting imports the score into your library without overwriting existing songs.",
+                  )}
+                </p>
+              </div>
+            </div>
+          ) : !lanReceiveError && (
+            <p className="wb-note" role="status">
+              {lanReceiveStatus?.listening
+                ? tPair(lang, `等待同一局域网内的设备发送到「${lanReceiveStatus.deviceName || "Drumaio Studio"}」…`,
+                    `Waiting for a device on the local network to send to “${lanReceiveStatus.deviceName || "Drumaio Studio"}”…`)
+                : tPair(lang, "正在启动局域网接收…", "Starting LAN receive…")}
+            </p>
+          )}
+          {(lanReceiveError || lanReceiveStatus?.error) && (
+            <p className="wb-note is-error" role="alert">{lanReceiveError || lanReceiveStatus?.error}</p>
+          )}
+        </ModalDialog>
+      )}
+
+      {lanSendSong && (
+        <ModalDialog
+          id="lanBroadcastModal"
+          open
+          onOpenChange={(next) => { if (!next) setLanShare(null); }}
+          title={tPair(lang, "发送到局域网设备", "Send to LAN Devices")}
+          closeLabel={tPair(lang, "关闭", "Close")}
+          footer={
+            <Button onClick={() => setLanShare(null)}>
+              {lanBroadcastActive
+                ? tPair(lang, "取消发送", "Cancel")
+                : tPair(lang, "关闭", "Close")}
+            </Button>
+          }
+        >
+          {lanSendError ? <p className="wb-note is-error" role="alert">{lanSendError}</p>
+            : !lanBroadcast ? <p className="wb-note" role="status">{tPair(lang, "正在准备发送…", "Preparing LAN transfer…")}</p>
+            : <>
+          <p className="wb-note">
+            {lanBroadcast.state === "searching"
+              ? tPair(
+                  lang,
+                  "正在搜索同一局域网内处于接收等待的 Drumaio / Drummer 设备…",
+                  "Searching for listening Drumaio / Drummer devices on the local network…",
+                )
+              : lanBroadcast.state === "sending"
+                ? tPair(lang, "等待对方确认或传输完成…", "Waiting for confirmation or transfer to finish…")
+              : lanBroadcast.state === "done"
+                ? tPair(
+                    lang,
+                    `发送完成：成功 ${lanBroadcast.sent} 台${lanBroadcast.failed > 0 ? `，未完成 ${lanBroadcast.failed} 台` : ""}。`,
+                    `Completed: ${lanBroadcast.sent} sent${lanBroadcast.failed > 0 ? `, ${lanBroadcast.failed} failed/declined` : ""}.`,
+                  )
+                : lanBroadcast.state === "cancelled"
+                  ? tPair(lang, "已取消局域网发送。", "LAN broadcast cancelled.")
+                  : lanBroadcast.error || tPair(lang, "局域网发送失败。", "LAN broadcast failed.")}
+          </p>
+          {lanBroadcast.peers.length === 0 ? (
+            <p className="wb-note">
+              {lanBroadcast.state === "searching"
+                ? tPair(lang, "等待设备响应…", "Waiting for devices…")
+                : tPair(
+                    lang,
+                    "请确认两台设备在同一网络，对方已点「接收局域网鼓谱」。",
+                    "Make sure both devices are on the same network and the recipient has started LAN receive.",
+                  )}
+            </p>
+          ) : (
+            <div className="wb-lan-peer-list">
+              {lanBroadcast.peers.map((peer) => (
+                <div key={peer.id} className="wb-lan-peer-row">
+                  <span>{peer.name}</span>
+                  <Badge
+                    variant={
+                      peer.status === "done"
+                        ? "ok"
+                        : peer.status === "rejected" || peer.status === "error"
+                          ? "warn"
+                          : "default"
+                    }
+                  >
+                    {peer.status === "connecting"
+                      ? tPair(lang, "连接中", "Connecting")
+                      : peer.status === "waiting"
+                        ? tPair(lang, "等待对方确认", "Waiting consent")
+                        : peer.status === "sending"
+                          ? tPair(lang, "传输中", "Sending")
+                          : peer.status === "done"
+                            ? tPair(lang, "已接收", "Sent")
+                            : peer.status === "rejected"
+                              ? tPair(lang, "已拒绝", "Declined")
+                              : peer.error || tPair(lang, "失败", "Failed")}
+                  </Badge>
+                </div>
+              ))}
+            </div>
+          )}
+          </>}
+        </ModalDialog>
+      )}
+
+      {contextMenu && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          items={contextMenu.items}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
+
+      <CommandPalette
+        open={commandPaletteOpen}
+        lang={lang}
+        songs={songs}
+        totalBars={song?.total ?? 0}
+        currentSongName={song?.name ?? null}
+        onClose={() => setCommandPaletteOpen(false)}
+        onSelectSong={(name) => void loadSongByName(name)}
+        onJumpToBar={jumpToBar}
+        actions={commandPaletteActions}
+      />
+
+      <ShortcutsModal
+        open={shortcutsOpen}
+        lang={lang}
+        onClose={() => setShortcutsOpen(false)}
+        onStartTour={handleStartOnboardingTour}
+      />
+
+      <OnboardingTour
+        open={onboardingOpen}
+        lang={lang}
+        steps={ONBOARDING_STEPS}
+        stepIndex={onboardingStep}
+        isDemoScore={isTutorialDemoSong(song)}
+        onStepChange={applyOnboardingStepEffects}
+        onSkip={handleCloseOnboardingTour}
+        onFinish={handleCloseOnboardingTour}
+      />
+
+      {dragActive && (
+        <div className="wb-drop-overlay">
+          <div className="wb-drop-box">{tr(lang, "dropHint")}</div>
+        </div>
+      )}
+
+      <footer className="wb-statusbar no-print" id="workbenchStatusBar">
+        <div className="wb-statusbar-left">
+          {/* System status area (like an OS status bar): one LED for the app's state, the key
+              facts that are always worth seeing, and the current progress / result / failure. */}
+          {song && (song.reviewStatus === "candidate" || song.warnings.length > 0) && (
+            <div className="wb-notices-anchor">
+              <button
+                id="noticesToggle"
+                type="button"
+                className="wb-notices-icon-btn"
+                aria-expanded={noticesExpanded}
+                title={
+                  song.warnings.length > 0
+                    ? tPair(
+                        lang,
+                        `共 ${song.warnings.length} 条识谱提示（点击查看详情）`,
+                        `${song.warnings.length} diagnostic notice(s) (click for details)`,
+                      )
+                    : tr(lang, "candidateWarning")
+                }
+                onClick={() => setNoticesExpanded((v) => !v)}
+              >
+                <AlertTriangle size={12} aria-hidden="true" />
+                <span>{song.warnings.length > 0 ? song.warnings.length : "!"}</span>
+              </button>
+              {noticesExpanded && (
+                <div className="wb-notices wb-notices-popover" id="notices">
+                  <div className="wb-notices-head">
+                    <div className="wb-notices-summary">
+                      <AlertTriangle size={14} aria-hidden="true" />
+                      {song.reviewStatus === "candidate" && <strong>{tr(lang, "candidateWarning")}</strong>}
+                      {song.warnings.length > 0 && (
+                        <span>
+                          {tPair(
+                            lang,
+                            `共 ${song.warnings.length} 条识谱提示`,
+                            `${song.warnings.length} diagnostic notice(s)`,
+                          )}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {song.warnings.length > 0 && (
+                    <div className="wb-notices-list">
+                      {song.warnings.map((w, i) => (
+                        <div key={i} className="wb-notice-item">
+                          <span>•</span>
+                          {renderWarningWithBarJumps(w, song.total, jumpToBar)}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+          <span
+            className={`wb-hud-dot ${statusError ? "error" : busyCount > 0 || saving ? "busy" : playback.playing ? "live" : ""}`}
+            aria-hidden="true"
+          />
+          <span className="wb-hud-song">
+            {song
+              ? `${song.name} (${meterLabel(song.meter)} · ${song.bpm} BPM)`
+              : tr(lang, "statusReady")}
+          </span>
+          {dirty && (
+            <span className="wb-hud-dirty" title={tr(lang, "unsaved")}>
+              {tr(lang, "unsaved")}
+            </span>
+          )}
+          {song && (
+            <>
+              <span className="wb-hud-sep">│</span>
+              <span className="wb-bar-jump">
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  title="["
+                  disabled={(selectedCell?.bar ?? 0) <= 0}
+                  onClick={() => jumpToBar((selectedCell?.bar ?? 0) - 1)}
+                >
+                  <ChevronLeft size={11} aria-hidden="true" />
+                </Button>
+                <Input
+                  id="barJumpInput"
+                  type="text"
+                  uiSize="xs"
+                  mono
+                  inputMode="numeric"
+                  value={barJumpDraft}
+                  placeholder={`#${(selectedCell?.bar ?? 0) + 1}/${song.total}`}
+                  aria-label={tr(lang, "barJumpPlaceholder")}
+                  title={tPair(lang, "输入小节号并回车跳转", "Type bar number and press Enter")}
+                  onChange={(e) => setBarJumpDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      const n = parseInt(barJumpDraft, 10);
+                      if (Number.isFinite(n) && n >= 1) {
+                        jumpToBar(n - 1);
+                        setBarJumpDraft("");
+                      }
+                    } else if (e.key === "Escape") {
+                      setBarJumpDraft("");
+                      (e.currentTarget as HTMLInputElement).blur();
+                    }
+                  }}
+                />
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  title="]"
+                  disabled={(selectedCell?.bar ?? 0) >= song.total - 1}
+                  onClick={() => jumpToBar((selectedCell?.bar ?? -1) + 1)}
+                >
+                  <ChevronRight size={11} aria-hidden="true" />
+                </Button>
+              </span>
+            </>
+          )}
+          {selectionLabel && <span className="wb-hud-sep">│</span>}
+          {selectionLabel && <span className="wb-hud-focus">{selectionLabel}</span>}
+          {/* Always mounted: an aria-live region that appears at the same moment as its first
+              message is often not announced, so the region exists even while idle. */}
+          {(statusText || statusError) && <span className="wb-hud-sep" aria-hidden="true">│</span>}
+          <span
+            className="wb-hud-status"
+            role="status"
+            aria-live="polite"
+            data-kind={statusError ? "error" : busyCount > 0 || saving ? "busy" : "info"}
+            title={statusText || undefined}
+          >
+            {statusError && <AlertTriangle size={11} aria-hidden="true" />}
+            {statusText}
+          </span>
+        </div>
+        <div className="wb-statusbar-right">
+          <button type="button" className="wb-status-btn" onClick={() => setCommandPaletteOpen(true)}>
+            <Kbd>Ctrl+K</Kbd> {tr(lang, "commandPalette")}
+          </button>
+          <button type="button" className="wb-status-btn" onClick={() => setShortcutsOpen(true)}>
+            <Kbd>?</Kbd> {tr(lang, "shortcutsTitle")}
+          </button>
+        </div>
+      </footer>
+        </div>
+      </PortalContainerProvider>
+    </TooltipProvider>
+  );
+};

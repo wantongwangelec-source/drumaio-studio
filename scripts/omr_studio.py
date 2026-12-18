@@ -1,0 +1,2835 @@
+"""OMR annotation studio — a local web tool to turn a drum-chart video into a
+corrected grid for downstream ADT packaging:
+
+  upload mp4 -> run OMR pipeline (omr_video -> omr_crops -> per-row omr_bars) ->
+  show each bar's sheet image + recognized grid -> human fixes the grid ->
+  save annotated_grid.json.
+
+Run (in the OMR venv, from repo root):
+  .venv-adt/Scripts/python.exe scripts/omr_studio.py     # serves http://127.0.0.1:8731
+"""
+import sys, json, time, os, threading, subprocess, base64, zipfile, re, tempfile, urllib.parse, shutil
+from statistics import median
+sys.path.insert(0, "scripts")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sidecar" / "src"))
+import uvicorn
+from fastapi import FastAPI, UploadFile, Form, File, Request
+from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, PlainTextResponse, Response
+
+import omr_bars  # build_grid(song) -> (grid[10][total*16], total, info)
+from omr_bars import DRUMS, CPB
+from omr_audio_hh import apply_audio_hh_state
+
+CODE_ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(os.environ.get("DRUMAIO_DATA_DIR", str(CODE_ROOT))).resolve()
+(ROOT / "music").mkdir(parents=True, exist_ok=True)
+# Keep ADT model weights strictly inside writable user data dir (never bundled / read-only app dir)
+os.environ.setdefault("TORCH_HOME", str(ROOT / ".cache" / "models" / "torch"))
+os.environ.setdefault("AUDIO_SEPARATOR_MODELS_DIR", str(ROOT / ".cache" / "models" / "audio_separator"))
+os.environ.setdefault("ADTOF_MODELS_DIR", str(ROOT / ".cache" / "models" / "adtof"))
+os.environ.setdefault("HF_HOME", str(ROOT / ".cache" / "models" / "huggingface"))
+os.chdir(ROOT)
+PY = sys.executable
+app = FastAPI()
+JOBS = {}          # name -> {stage, pct, error, paused}
+LOCK = threading.Lock()
+
+# --- security: local-tool hardening -------------------------------------------
+# The studio binds 127.0.0.1, but that alone doesn't stop (a) path traversal
+# through the `name` parameter (it used to be joined into filesystem paths
+# verbatim) or (b) CSRF — any web page the browser visits can POST to
+# 127.0.0.1:8731. Both are closed here.
+_ALLOWED_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+
+
+def valid_name(name):
+    """A song name must be a single, plain path component (no traversal)."""
+    name = str(name or "").strip()
+    if not name or name in (".", "..") or name.startswith("~"):
+        return None
+    if any(ch in name for ch in ("/", "\\", "\0", ":")):
+        return None
+    if name != Path(name).name:
+        return None
+    return name
+
+
+def checked_loop_range(value, total):
+    if value is None:
+        return None
+    if (not isinstance(value, list) or len(value) != 2 or any(type(bar) is not int for bar in value)
+            or not 0 <= value[0] <= value[1] < total):
+        raise ValueError("循环范围不合法 / Invalid bar loop range")
+    return value
+
+
+@app.middleware("http")
+async def _csrf_guard(request: Request, call_next):
+    from urllib.parse import urlparse
+    token = os.environ.get("DRUMAIO_SESSION")
+    if token and not __import__("hmac").compare_digest(request.headers.get("x-drumaio-session", ""), token):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    host = (request.headers.get("host") or "").rsplit(":", 1)[0].lower()
+    if host and host not in _ALLOWED_HOSTS:
+        return JSONResponse({"ok": False, "error": "forbidden host"}, status_code=403)
+    origin = request.headers.get("origin")
+    if origin and origin != "null":
+        ohost = (urlparse(origin).hostname or "").lower()
+        if ohost not in {"127.0.0.1", "localhost", "::1"}:
+            return JSONResponse({"ok": False, "error": "forbidden origin"}, status_code=403)
+    return await call_next(request)
+
+# --- Video fetchers delegated to scripts/studio/fetch.py ---------------------
+from scripts.studio import fetch as _fetch
+from scripts.studio import notation_data as _notation_data
+from scripts.studio.web_assets import install_web_assets as _install_web_assets
+
+BILI_UA = _fetch.BILI_UA
+SNAP_API = _fetch.SNAP_API
+SNAP_HMAC_KEY = _fetch.SNAP_HMAC_KEY
+SNAP_LOCALE = _fetch.SNAP_LOCALE
+BILI_VIEW_API = _fetch.BILI_VIEW_API
+BILI_PLAY_API = _fetch.BILI_PLAY_API
+FETCH_LOCK = _fetch.FETCH_LOCK
+FETCH_STATE = _fetch.FETCH_STATE
+FETCH_MIN_INTERVAL = _fetch.FETCH_MIN_INTERVAL
+
+_video_platform = _fetch.video_platform
+_video_height = _fetch.video_height
+_snapany_resolve = _fetch.snapany_resolve
+_ytdlp_command = _fetch.ytdlp_command
+_bili_page_part = _fetch.bili_page_part
+_bilibili_video_id = _fetch.bilibili_video_id
+_bili_api = _fetch.bili_api
+
+
+def set_status(name, stage, pct, error=None, paused=None):
+    with LOCK:
+        JOBS[name] = {"stage": stage, "pct": pct, "error": error,
+                      "paused": paused}
+
+
+def _http_download(media_url, dst, name, label):
+    return _fetch.http_download(media_url, dst, name, label, set_status)
+
+
+def _snapany_fetch(url, name, out):
+    return _fetch.snapany_fetch(url, name, out, ROOT, set_status)
+
+
+def _ytdlp_fetch_once(url, name, tmpl, out, cookie, platform, client=None):
+    return _fetch.ytdlp_fetch_once(url, name, tmpl, out, cookie, platform, ROOT, set_status, client)
+
+
+def _ytdlp_fetch(url, name, tmpl, out, cookie, platform):
+    return _fetch.ytdlp_fetch(url, name, tmpl, out, cookie, platform, ROOT, set_status)
+
+
+def _bili_sessdata():
+    return _fetch.bili_sessdata(ROOT)
+
+
+def _bilibili_fetch(url, name, out):
+    return _fetch.bilibili_fetch(url, name, out, ROOT, set_status)
+
+
+def _normalize_route(value):
+    if value is None or value == "":
+        return "auto"
+    norm = str(value).strip().lower()
+    return norm if norm in ("auto", "omr", "adt") else None
+
+
+def start_media_pipeline(name, mp4_path, step=8.0, route="auto", trim_to_drums=False):
+    norm = _normalize_route(route) or "auto"
+    if norm == "omr":
+        target = run_pipeline
+    elif norm == "adt":
+        def target(n, p, s):
+            mp3 = extract_audio(n, p)
+            run_adt_pipeline(n, mp3, trim_to_drums)
+    else:
+        target = run_auto_pipeline
+    threading.Thread(target=target, args=(name, mp4_path, step), daemon=True).start()
+    return norm
+
+
+def run_fetch(url, name, platform=None, route="auto", step=8.0):
+    return _fetch.run_fetch(url, name, sys.modules[__name__], platform=platform, route=route, step=step)
+
+
+def song_dir(name):
+    return ROOT / "music" / name
+
+
+def audio_mp3(name):
+    return song_dir(name) / f"{name}.audio.mp3"
+
+
+def root_video(name):
+    return ROOT / "music" / f"{name}.mp4"
+
+
+def upload_video(name):
+    return ROOT / ".cache" / "omr_uploads" / f"{name}.mp4"
+
+
+def source_pdf(name):
+    return song_dir(name) / f"{name}.source.pdf"
+
+
+FULL_SCORE_RENDER_VERSION = 4
+
+
+def full_score_path(name):
+    return (ROOT / ".cache" / "omr_studio_fullscore" /
+            f"{name}.raw.v{FULL_SCORE_RENDER_VERSION}.png")
+
+
+def build_full_score(name):
+    import cv2
+    import numpy as np
+    try:
+        import pytesseract
+        pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+    except Exception:
+        pytesseract = None
+
+    rows_path = song_dir(name) / "rows.json"
+    if not rows_path.exists():
+        return None
+    out = full_score_path(name)
+    if out.exists() and out.stat().st_mtime >= rows_path.stat().st_mtime:
+        return out
+
+    rows = json.loads(rows_path.read_text(encoding="utf-8"))
+    rows = sorted(rows, key=lambda r: (int(r.get("start", 0)), str(r.get("path", ""))))
+    by_path = {}
+    for r in rows:
+        by_path.setdefault(r["path"], []).append(r)
+    for same_frame_rows in by_path.values():
+        same_frame_rows.sort(key=lambda r: (int(r["ytop"]), int(r["ybot"])))
+
+    def crop_bounds(r, idx, h):
+        sp = max(float(r.get("sp", 24)), 1.0)
+        ytop = int(r["ytop"])
+        ybot = int(r["ybot"])
+        top_pad = 1.1 * sp
+        bottom_pad = 0.8 * sp
+        y0 = 0 if idx == 0 else max(0, int(ytop - top_pad))
+        y1 = min(h, int(ybot + bottom_pad))
+
+        same_frame_rows = by_path.get(r["path"], [])
+        frame_index = next((i for i, item in enumerate(same_frame_rows) if item is r), -1)
+        if frame_index > 0:
+            prev = same_frame_rows[frame_index - 1]
+            boundary = int((int(prev["ybot"]) + ytop) / 2)
+            y0 = max(y0, boundary)
+        if frame_index >= 0 and frame_index < len(same_frame_rows) - 1:
+            nxt = same_frame_rows[frame_index + 1]
+            boundary = int((ybot + int(nxt["ytop"])) / 2)
+            y1 = min(y1, boundary)
+        if y1 <= y0:
+            y0, y1 = max(0, ytop), min(h, ybot)
+        return y0, max(y0 + 1, y1)
+
+    crops = []
+    target_w = 1800
+    covered = set()   # coverage-based dedup: drop a row only if every bar it
+    # covers is already shown (never drops a row that would leave a gap — the old
+    # OCR-of-printed-number heuristic mis-dropped rows whose number was misread,
+    # e.g. Rumbling "57" read as "7").
+    for idx, r in enumerate(rows):
+        start = int(r.get("start", 0))
+        span = sum(int(c[2]) for c in r.get("cells", [])) or 1
+        bars_here = set(range(start, start + span))
+        if bars_here and bars_here <= covered:
+            continue
+        src = ROOT / r["path"]
+        img = cv2.imread(str(src))
+        if img is None:
+            continue
+        h, w = img.shape[:2]
+        y0, y1 = crop_bounds(r, idx, h)
+        crop = img[y0:y1, 0:w]
+        if crop.size == 0:
+            continue
+        covered |= bars_here
+        scale = target_w / crop.shape[1]
+        crop = cv2.resize(crop, (target_w, max(1, int(crop.shape[0] * scale))),
+                          interpolation=cv2.INTER_AREA)
+        crops.append(crop)
+    if not crops:
+        return None
+
+    gap = 18
+    margin = 24
+    total_h = margin * 2 + sum(c.shape[0] for c in crops) + gap * (len(crops) - 1)
+    canvas = np.full((total_h, target_w + margin * 2, 3), 255, dtype=np.uint8)
+    y = margin
+    for crop in crops:
+        h = crop.shape[0]
+        canvas[y:y + h, margin:margin + target_w] = crop
+        y += h + gap
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(out), canvas)
+    return out
+
+
+def write_manifest(name, **updates):
+    path = song_dir(name) / "omr_manifest.json"
+    data = {}
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    data.update(updates)
+    data["updatedAt"] = int(time.time() * 1000)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return data
+
+
+def read_manifest(name):
+    path = song_dir(name) / "omr_manifest.json"
+    if not path.exists():
+        return {}
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def extract_audio(name, mp4_path):
+    mp3 = audio_mp3(name)
+    mp3.parent.mkdir(parents=True, exist_ok=True)
+    if not mp3.exists():
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(mp4_path),
+                        "-vn", "-acodec", "libmp3lame", "-q:a", "4", str(mp3)],
+                       cwd=ROOT, check=True)
+    return mp3
+
+
+def delete_processed_mp4(mp4_path):
+    """Deprecated: processing no longer deletes the source video — the bar
+    video-preview feature streams it. Kept for potential manual use."""
+    mp4_path = Path(mp4_path)
+    if mp4_path.exists():
+        mp4_path.unlink()
+        return True
+    return False
+
+
+def safe_song_name(name):
+    """Sanitize a user-supplied filename (keep CJK, alnum, space, _.-)."""
+    cleaned = re.sub(r"[^0-9A-Za-z一-鿿 _.\-]", "", (name or "").strip())
+    return cleaned.strip() or None
+
+
+def _video_duration(path):
+    try:
+        out = subprocess.check_output(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "csv=p=0", str(path)], text=True).strip()
+        return float(out) if out else 0.0
+    except Exception:
+        return 0.0
+
+
+def classify_chart_frame(img):
+    """Return True if a frame shows a scrolling drum chart (light-background
+    with >=2 5-line staff systems). Upscales <900p frames (e.g. 480p Bilibili
+    streams) and includes a light-paper anti-aliased staff fallback (<195)."""
+    import cv2
+    import numpy as np
+    import omr_crops as OC
+
+    if img is None or getattr(img, "size", 0) == 0:
+        return False
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+    H, W = gray.shape
+    if H < 900:
+        scale = 960.0 / max(1, H)
+        gray = cv2.resize(gray, (max(1, int(round(W * scale))), 960), interpolation=cv2.INTER_CUBIC)
+        H, W = gray.shape
+    x0, x1 = int(W * 0.04), int(W * 0.985)
+
+    def _has_systems(thresh, min_band_mean):
+        lines = OC.staff_lines(gray, x0, x1, thresh=thresh)
+        sysz = OC.systems(lines)
+        if len(sysz) < 2:
+            return False
+        band = gray[max(0, sysz[0][0][0] - 1):sysz[-1][0][-1] + 1, x0:x1]
+        if band.size and float(np.mean(band)) <= min_band_mean:
+            return False
+        return True
+
+    if _has_systems(150, 140):
+        return True
+    if float(np.mean(gray)) > 170 and _has_systems(195, 180):
+        return True
+    return False
+
+
+def classify_video(mp4_path):
+    """'chart' when the video shows a scrolling drum sheet (staff systems on a
+    light background across sampled frames), else 'music' (MV / live / lyric
+    video → route to ADT). Decision = majority over ~8 frames sampled from the
+    middle 80% of the video."""
+    import cv2
+    import tempfile
+
+    dur = _video_duration(mp4_path)
+    if dur <= 0:
+        return "music"
+    sheet = sampled = 0
+    with tempfile.TemporaryDirectory() as td:
+        for i in range(8):
+            t = dur * (0.1 + 0.8 * i / 7)
+            png = Path(td) / f"c{i}.png"
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.2f}",
+                            "-i", str(mp4_path), "-frames:v", "1", str(png)],
+                           cwd=ROOT)
+            img = cv2.imread(str(png))
+            if img is None:
+                continue
+            sampled += 1
+            if classify_chart_frame(img):
+                sheet += 1
+    if sampled == 0:
+        return "music"
+    return "chart" if sheet / sampled >= 0.5 else "music"
+
+
+# Maps drummer_adt pipeline phases to studio progress labels.
+_ADT_PHASES = {
+    "separating": ("分离鼓轨（Demucs）", 25),
+    "detecting-beats": ("检测节拍/小节线", 45),
+    "classifying": ("识别鼓件（ADT hybrid）", 65),
+    "quantizing": ("量化到 16 分网格", 85),
+}
+
+
+def _editor_bar_bpm(pattern):
+    """Convert validated, 0-based Pattern overrides to the editor's 1-based map."""
+    out = {}
+    for key, value in (pattern.get("barBpmOverrides") or {}).items():
+        try:
+            out[str(int(key) + 1)] = int(round(float(value)))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _default_adt_transcriber(device=None):
+    """Pick the default ADT transcriber backend, honouring explicit env override."""
+    override = os.environ.get("DRUMMER_ADT_TRANSCRIBER", "").strip()
+    if override:
+        return override
+    if device is None:
+        try:
+            from drummer_adt.separate_drums import _pick_device
+            device = _pick_device()
+        except Exception:
+            device = "cpu"
+    return "adtof" if device == "cpu" else "hybrid"
+
+
+def _sanitize_grid_cell(value):
+    return int(value) if type(value) is int and 0 <= value <= 14 else 0
+
+
+def _pad_grid_to_drums(grid):
+    """Pad transcriber grid rows to match len(DRUMS) (11 rows including China)."""
+    rows = [[_sanitize_grid_cell(c) for c in r] for r in (grid or [])]
+    ncols = len(rows[0]) if rows else 0
+    while len(rows) < len(DRUMS):
+        rows.append([0] * ncols)
+    return rows
+
+
+def run_adt_pipeline(name, audio_path, trim_to_drums=None):
+    """Audio → drummer_adt pipeline → omr_grid.json-shaped payload so
+    the SAME editor/annotation flow applies. Rows are padded to len(DRUMS)."""
+    try:
+        set_status(name, "ADT 排队中", 5)
+        from drummer_adt.pipeline import run_pipeline as adt_run
+
+        workdir = ROOT / ".cache" / "adt_studio" / name
+        workdir.mkdir(parents=True, exist_ok=True)
+        grid_out = workdir / f"{Path(audio_path).stem}.json"
+
+        def cb(phase, value):
+            stage, base = _ADT_PHASES.get(phase, ("处理中", 50))
+            nxt = {25: 45, 45: 65, 65: 85, 85: 97}.get(base, 97)
+            set_status(name, stage, int(base + (nxt - base) * min(1.0, max(0.0, value))))
+
+        if trim_to_drums is None:
+            trim_to_drums = bool(read_manifest(name).get("trimToDrums", False))
+
+        transcriber = _default_adt_transcriber()
+        payload = adt_run(
+            audio_path, grid_out,
+            skip_separation=True, transcriber=transcriber,
+            workdir=workdir, progress_cb=cb,
+            trim_to_drums=bool(trim_to_drums),
+        )
+        pat = payload["pattern"]
+        sdir = song_dir(name)
+        sdir.mkdir(parents=True, exist_ok=True)
+        # Only surface tempo changes that passed the pipeline's sustained-shift
+        # and onset-fit gates. Raw tracker jitter must not become a different
+        # decimal BPM on every bar.
+        bar_bpm = _editor_bar_bpm(pat)
+        groove_feel = _normalize_groove_feel(pat.get("grooveFeel"))
+        grid_payload = {
+            "grid": _pad_grid_to_drums(pat["grid"]), "total": int(pat["bars"]), "drums": DRUMS,
+            "source": "adt", "copiedBars": {}, "misalignedRows": [],
+            "warnings": [],
+            **({"barBpm": bar_bpm} if bar_bpm else {}),
+            **({"grooveFeel": groove_feel} if groove_feel != "straight" else {}),
+        }
+        (sdir / "omr_grid.json").write_text(
+            json.dumps(grid_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        # Reuse the pipeline's beat-tracker output for the editor's tempo
+        # fields (bpm / per-bar anchors) — but the OFFSET must be the
+        # pipeline's OWN grid anchor (_meta.first_downbeat_sec, the
+        # kick-anchored downbeat the grid was quantized against), NOT the
+        # tracker's raw first downbeat. Rumble regression: tracker said
+        # 0.32s, the grid was anchored at 3.22s → 2.9s of BGM mis-sync.
+        beats_src = workdir / "beats" / f"{Path(audio_path).stem}.json"
+        if beats_src.exists():
+            beats = json.loads(beats_src.read_text(encoding="utf-8"))
+            beats["bpm"] = int(pat.get("bpm") or round(float(beats.get("bpm") or 120)))
+            fdb_sec = (payload.get("_meta") or {}).get("first_downbeat_sec")
+            if fdb_sec is not None:
+                beats["first_downbeat_ms"] = int(round(float(fdb_sec) * 1000))
+                # pin the drum onset to the same anchor so the snapping
+                # heuristic in _auto_offset_ms can't re-pick a different
+                # downbeat
+                beats["drum_onset_ms"] = beats["first_downbeat_ms"]
+            elif "drum_onset_ms" not in beats:
+                beats["drum_onset_ms"] = _first_drum_onset_ms(audio_path)
+            (sdir / "beats.json").write_text(
+                json.dumps(beats, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_manifest(
+            name, source="adt", bars=int(pat["bars"]),
+            mp3=str(Path(audio_mp3(name)).relative_to(ROOT)) if audio_mp3(name).exists() else None,
+            grid=str((sdir / "omr_grid.json").relative_to(ROOT)),
+            reviewStatus="pending",
+            trimToDrums=bool(trim_to_drums),
+        )
+        set_status(name, "完成（ADT）", 100)
+    except Exception as e:
+        set_status(name, "ADT 失败", 100, error=str(e))
+
+
+def run_auto_pipeline(name, mp4_path, step):
+    """Route a video: scrolling drum chart → OMR; anything else (MV/live) →
+    extract audio → ADT. The source video is KEPT after processing — the
+    bar video-preview feature streams it (/api/video), so deleting it would
+    silently break the preview for the song."""
+    try:
+        set_status(name, "识别视频类型…", 3)
+        kind = classify_video(mp4_path)
+    except Exception as e:
+        set_status(name, "视频类型识别失败", 100, error=str(e))
+        return
+    if kind == "chart":
+        set_status(name, "检测为动态鼓谱 → OMR", 6)
+        run_pipeline(name, mp4_path, step)
+    else:
+        set_status(name, "检测为音乐视频 → ADT", 6)
+        try:
+            mp3 = extract_audio(name, mp4_path)
+        except Exception as e:
+            set_status(name, "提取音频失败", 100, error=str(e))
+            return
+        run_adt_pipeline(name, mp3)
+
+
+def run_pipeline(name, mp4_path, step):
+    try:
+        set_status(name, "抽帧（视频采样）", 10)
+        subprocess.run([PY, str(CODE_ROOT / "scripts/omr_video.py"), str(mp4_path), "--step", str(step),
+                        "--frames-only"],
+                       cwd=ROOT, check=True)
+        set_status(name, "提取音频", 45)
+        mp3 = extract_audio(name, mp4_path)
+        deleted_mp4 = False  # 保留源视频：小节视频预览要用
+        set_status(name, "切割小节（行优先 + 编号对齐）", 55)
+        subprocess.run([PY, str(CODE_ROOT / "scripts/omr_crops.py"), name, "--step", str(step)],
+                       cwd=ROOT, check=True)
+        sdir = song_dir(name)
+        header_meta = {}
+        hdr_path = sdir / "omr_header.json"
+        if hdr_path.exists():
+            try:
+                header_meta = json.loads(hdr_path.read_text(encoding="utf-8"))
+            except Exception:
+                header_meta = {}
+        det_bpm = None
+        det_start_sec = None
+        det_beats = None
+        det_meter = None
+        if mp3.exists():
+            set_status(name, "测算伴奏节拍与律动", 62)
+            beats_payload = detect_beats(name)
+            bpm_hint = header_meta.get("bpmHint")
+            tempo_from_header = _omr_tempo_from_header(beats_payload, bpm_hint)
+            if tempo_from_header != beats_payload.get("bpm"):
+                beats_payload["bpm"] = tempo_from_header
+                source = beats_payload.get("source", "adt").removesuffix("+header")
+                beats_payload["source"] = f"{source}+header"
+                (sdir / "beats.json").write_text(
+                    json.dumps(beats_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            det_beats = beats_payload.get("beats")
+            det_meter = beats_payload.get("time_signature_numerator")
+            tempo_info = get_tempo(name)
+            det_bpm = tempo_info.get("bpm") or beats_payload.get("bpm")
+            if tempo_info.get("offsetMs") is not None:
+                det_start_sec = max(0.0, -int(tempo_info["offsetMs"]) / 1000.0)
+        groove_feel = "shuffle-8" if header_meta.get("grooveFeel") == "shuffle-8" else "straight"
+        if groove_feel == "straight" and mp3.exists():
+            try:
+                from drummer_adt.groove import detect_groove_feel
+                groove_feel = detect_groove_feel(mp3, det_beats)
+            except Exception:
+                groove_feel = "straight"
+        if groove_feel == "shuffle-8" and header_meta.get("grooveFeel") != "shuffle-8":
+            header_meta["grooveFeel"] = "shuffle-8"
+            hdr_path.write_text(json.dumps(header_meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        set_status(name, "逐行识别鼓谱", 70)
+
+        def _omr_progress(done, total_rows):
+            pct = 70 + int((done / max(1, total_rows)) * 18)  # 70 → 88
+            set_status(name, f"逐行识别鼓谱（{done}/{total_rows} 行）", pct)
+
+        grid, total, omr_info = omr_bars.build_grid(
+            name, progress=_omr_progress, allow_visual=det_meter in (None, CPB // 4),
+        )
+        visual_bars = set(omr_info.get("visualBars") or [])
+        if det_bpm:
+            set_status(name, "音频辅助校正开闭镲", 89)
+        refined_grid, audio_diag = apply_audio_hh_state(
+            grid, total, song=name, bpm=det_bpm, beats_per_bar=None,
+            start_sec=det_start_sec, leading_bars=None, audio_hash=None,
+        )
+        if refined_grid is not grid:
+            for b in visual_bars:
+                start = (b - 1) * CPB
+                for drum in ("Hi-Hat Open", "Hi-Hat Closed"):
+                    row = DRUMS.index(drum)
+                    refined_grid[row][start:start + CPB] = grid[row][start:start + CPB]
+        grid = omr_bars.apply_open_hihat(name, refined_grid, total, skip_bars=visual_bars)
+        grid_payload = {"grid": grid, "total": total, "drums": DRUMS,
+                        "source": "omr",
+                        # bars filled by copying a visually-identical bar —
+                        # they need explicit human review before trusting
+                        # the content (the editor badges them for checking)
+                        "copiedBars": {str(k): v for k, v in
+                                       (omr_info.get("copiedBars") or {}).items()},
+                        "misalignedRows": omr_info.get("misalignedRows") or [],
+                        "rhythmBroken": omr_info.get("rhythmBroken") or [],
+                        "barTuplets": omr_info.get("barTuplets") or {},
+                        "warnings": omr_info.get("warnings") or [],
+                        **({"grooveFeel": groove_feel} if groove_feel != "straight" else {}),
+                        "refine": {"audio_state": audio_diag}}
+        (sdir / "omr_grid.json").write_text(
+            json.dumps(grid_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_manifest(
+            name,
+            source="omr_studio",
+            step=step,
+            bars=total,
+            mp3=str(mp3.relative_to(ROOT)),
+            mp4Deleted=deleted_mp4,
+            grid=str((sdir / "omr_grid.json").relative_to(ROOT)),
+            audioState=audio_diag,
+            reviewStatus="pending",
+        )
+        set_status(name, "完成", 100)
+    except Exception as e:
+        set_status(name, "失败", 100, error=str(e))
+
+
+def render_pdf_pages(pdf_path, frames_dir, max_pages=48):
+    """Render PDF pages into sequential f0001.png... images for paged OMR cropping."""
+    import pypdfium2 as pdfium
+    from PIL import Image
+
+    frames_dir = Path(frames_dir)
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    for stale in frames_dir.glob("f*.png"):
+        stale.unlink(missing_ok=True)
+
+    rendered = []
+    with pdfium.PdfDocument(str(pdf_path)) as doc:
+        if not 1 <= len(doc) <= max_pages:
+            raise ValueError(f"PDF 需为未加密的 1–{max_pages} 页文件")
+        for idx, page in enumerate(doc):
+            w, h = page.get_size()
+            scale = min(3.0, 2600.0 / max(1.0, float(max(w, h))))
+            bitmap = page.render(scale=scale)
+            try:
+                pil = bitmap.to_pil()
+                if pil.mode != "RGB":
+                    bg = Image.new("RGB", pil.size, (255, 255, 255))
+                    if pil.mode in ("RGBA", "LA") or "transparency" in pil.info:
+                        bg.paste(pil, mask=pil.convert("RGBA").split()[-1])
+                        pil = bg
+                    else:
+                        pil = pil.convert("RGB")
+                out_png = frames_dir / f"f{idx + 1:04d}.png"
+                pil.save(out_png)
+                rendered.append(out_png)
+            finally:
+                bitmap.close()
+                page.close()
+    if not rendered:
+        raise ValueError("PDF 页面渲染失败，未生成可识别图像")
+    return rendered
+
+
+def run_pdf_omr_pipeline(name, pdf_path):
+    """PDF sheet -> page PNGs -> paged row/bar crop -> Audiveris OMR -> omr_grid.json."""
+    try:
+        pdf_path = Path(pdf_path)
+        set_status(name, "渲染 PDF 页面…", 10)
+        frames_dir = ROOT / ".cache" / "omr" / name / "frames"
+        render_pdf_pages(pdf_path, frames_dir)
+        sdir = song_dir(name)
+        sdir.mkdir(parents=True, exist_ok=True)
+        stored_pdf = source_pdf(name)
+        if pdf_path.resolve() != stored_pdf.resolve():
+            shutil.copy2(pdf_path, stored_pdf)
+
+        set_status(name, "切割小节（PDF 谱面）", 40)
+        subprocess.run(
+            [PY, str(CODE_ROOT / "scripts/omr_crops.py"), name, "--paged"],
+            cwd=ROOT,
+            check=True,
+        )
+        rows_path = sdir / "rows.json"
+        if not rows_path.exists() or not json.loads(rows_path.read_text(encoding="utf-8")):
+            raise RuntimeError("未在 PDF 中检测到五线谱小节，请确认 PDF 为清晰鼓谱或改用「AI 扒谱」视觉识别")
+
+        set_status(name, "逐行 Audiveris OMR 识别内容", 60)
+
+        def _omr_progress(done, total_rows):
+            pct = 60 + int((done / max(1, total_rows)) * 34)
+            set_status(name, f"逐行 Audiveris OMR 识别内容（{done}/{total_rows} 行）", pct)
+
+        grid, total, omr_info = omr_bars.build_grid(name, progress=_omr_progress)
+        grid = omr_bars.apply_open_hihat(name, grid, total)
+        header_meta = {}
+        hdr_path = sdir / "omr_header.json"
+        if hdr_path.exists():
+            try:
+                header_meta = json.loads(hdr_path.read_text(encoding="utf-8"))
+            except Exception:
+                header_meta = {}
+        bpm_hint = header_meta.get("bpmHint")
+        groove_feel = "shuffle-8" if header_meta.get("grooveFeel") == "shuffle-8" else "straight"
+        grid_payload = {
+            "grid": _pad_grid_rows(grid),
+            "total": total,
+            "drums": DRUMS,
+            "source": "omr",
+            "copiedBars": {str(k): v for k, v in (omr_info.get("copiedBars") or {}).items()},
+            "misalignedRows": omr_info.get("misalignedRows") or [],
+            "rhythmBroken": omr_info.get("rhythmBroken") or [],
+            "barTuplets": omr_info.get("barTuplets") or {},
+            "warnings": omr_info.get("warnings") or [],
+            **({"bpm": _round_bpm(bpm_hint)} if bpm_hint else {}),
+            **({"grooveFeel": groove_feel} if groove_feel != "straight" else {}),
+        }
+        (sdir / "omr_grid.json").write_text(
+            json.dumps(grid_payload, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        write_manifest(
+            name,
+            source="omr_studio",
+            scoreFormat="pdf",
+            bars=total,
+            **({"bpm": _round_bpm(bpm_hint)} if bpm_hint else {}),
+            grid=str((sdir / "omr_grid.json").relative_to(ROOT)),
+            reviewStatus="pending",
+        )
+        set_status(name, "完成（PDF OMR）", 100)
+    except Exception as e:
+        set_status(name, "PDF 识谱失败", 100, error=str(e))
+
+
+def multirest_map(name):
+    """bar number -> multirest span N (for bars that are the start of a rest).
+    ADT-sourced songs have no rows.json — they get no sheet images at all."""
+    rows_path = ROOT / "music" / name / "rows.json"
+    if not rows_path.exists():
+        return {}, set()
+    rows = json.loads(rows_path.read_text(encoding="utf-8"))
+    mr = {}; has_img = set()
+    for r in rows:
+        b = r["start"]
+        for (xa, xb, m) in r["cells"]:
+            if m > 1:
+                mr[b] = m
+            has_img.add(b)
+            b += m
+    return mr, has_img
+
+
+def grid_source(name):
+    """'omr' | 'adt' for an ingested song (manifest first, then grid json)."""
+    for path, key in ((song_dir(name) / "omr_manifest.json", "source"),
+                      (song_dir(name) / "omr_grid.json", "source")):
+        if path.exists():
+            try:
+                v = json.loads(path.read_text(encoding="utf-8")).get(key)
+                if v in ("omr", "adt", "score"):
+                    return v
+                if v == "omr_studio":
+                    return "omr"
+            except Exception:
+                pass
+    return "omr"
+
+
+def grid_review_meta(name):
+    """copiedBars / rhythmBroken / warnings from omr_grid.json (editor
+    badges). Returns (copied, broken_set, warnings)."""
+    p = song_dir(name) / "omr_grid.json"
+    if not p.exists():
+        return {}, set(), []
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+        copied = {int(k): int(v) for k, v in (d.get("copiedBars") or {}).items()}
+        broken = {int(b) for b in (d.get("rhythmBroken") or [])}
+        return copied, broken, list(d.get("warnings") or [])
+    except Exception:
+        return {}, set(), []
+
+
+def _normalize_score_metadata(subtitle=None, author=None, score_title=None):
+    """Normalize user-facing score credits before they enter song JSON."""
+    normalized_author = str(author or "").strip()[:120] or "Drumaio"
+    return {
+        "scoreTitle": str(score_title or "").strip()[:120],
+        "subtitle": str(subtitle or "").strip()[:120],
+        "author": normalized_author,
+    }
+
+
+def _score_metadata(name):
+    ann = song_dir(name) / "annotated_grid.json"
+    if not ann.exists() and grid_source(name) == "score":
+        ann = song_dir(name) / "omr_grid.json"
+    if ann.exists():
+        try:
+            data = json.loads(ann.read_text(encoding="utf-8"))
+            return _normalize_score_metadata(
+                data.get("subtitle"), data.get("author"), data.get("scoreTitle")
+            )
+        except Exception:
+            pass
+    return _normalize_score_metadata()
+
+
+def _pad_grid_rows(rows):
+    """旧存档网格没有 China 行（10 行）：China 追加在 DRUMS 末尾，旧网格
+    是其严格前缀 —— 行尾补零行到当前 DRUMS 行数即可兼容，并清洗非整数脏值。"""
+    want = len(DRUMS)
+    out = [[_sanitize_grid_cell(c) for c in r] for r in rows]
+    row_len = len(out[0]) if out else 0
+    while len(out) < want:
+        out.append([0] * row_len)
+    return out
+
+
+def load_grid(name):
+    sdir = song_dir(name)
+    ann = sdir / "annotated_grid.json"
+    if ann.exists():
+        d = json.loads(ann.read_text(encoding="utf-8"))
+        return _pad_grid_rows(d["grid"]), d["total"]
+    d = json.loads((sdir / "omr_grid.json").read_text(encoding="utf-8"))
+    return _pad_grid_rows(d["grid"]), d["total"]
+
+
+def _stored_doc(name):
+    """The stored grid document that `cells_per_bar` reads, or None."""
+    for filename in ("annotated_grid.json", "omr_grid.json"):
+        path = song_dir(name) / filename
+        if path.exists():
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+    return None
+
+
+def _stored_source_tempo(name, doc):
+    from scripts.studio.meter import bar_meters, pattern_bar_meters
+    from scripts.studio.source_tempo import checked_source_tempo
+
+    if not doc:
+        return None
+    if "sourceTempo" in doc:
+        return doc["sourceTempo"]
+    original = song_dir(name) / "document_source.json"
+    if not original.is_file():
+        return None
+    backup = json.loads(original.read_text(encoding="utf-8"))
+    if backup.get("sourceTempo") is None:
+        return None
+    pattern = backup["pattern"]
+    total = doc["total"]
+    if pattern["bars"] != total:
+        return None
+    source_meters = pattern_bar_meters(pattern["timeSignature"], total, pattern.get("barTimeSignatures"))
+    if list(map(tuple, source_meters)) != list(map(tuple, bar_meters(doc, total))):
+        return None
+    return checked_source_tempo(backup["sourceTempo"], total)
+
+
+def cells_per_bar(name):
+    """New file scores carry their own meter; old OMR/ADT grids stay 16-wide.
+
+    The stored `cellsPerBar` is only trusted when it agrees with the stored meter: it must be
+    exactly the widest bar. A document whose stride contradicts its meter is refused rather than
+    silently re-laid out, because that would move notes.
+    """
+    from scripts.studio.meter import bar_meters, grid_stride
+    doc = _stored_doc(name)
+    if doc is None:
+        return CPB
+    value = doc.get("cellsPerBar")
+    # 1 (a 1/16 bar) to 64 (16/4, the widest meter drummer allows).
+    if type(value) is not int or not 1 <= value <= 64:
+        return CPB
+    total = doc.get("total")
+    try:
+        # 16/4 is the widest meter drummer allows, hence the 64 above. The old "% 4 == 0" rule is
+        # gone on purpose: 7/8 is 14 cells, 5/8 is 10 and 3/16 is 3.
+        meters = bar_meters(doc, int(total) if total else 1)
+    except (ValueError, TypeError):
+        meters = None
+    if meters is not None and value != grid_stride(meters):
+        raise ValueError("cellsPerBar 与拍号不一致 / stored cellsPerBar disagrees with the stored meter")
+    return value
+
+
+def has_audio(name):
+    return audio_mp3(name).exists() or root_video(name).exists()
+
+
+SOUND_FILE = {
+    "Kick": "kick.mp3", "Snare": "snare.mp3",
+    "Hi-Hat Closed": "hi-hat-closed.mp3", "Hi-Hat Open": "hi-hat-open.mp3",
+    "Crash 1": "crash.mp3", "Crash 2": "crash2.mp3", "Ride": "ride.mp3",
+    "Tom 1": "tom1.mp3", "Tom 2": "tom2.mp3", "Tom 3": "tom3.mp3",
+    "China": "china.mp3",
+}
+USER_SOUND_DIR = ROOT / ".cache" / "sounds"   # uploaded kits (gitignored)
+DRUM_KITS_DIR = CODE_ROOT / "assets" / "drum-kits"
+DRUM_KITS = ("rock", "rock-studio", "rock-metal", "jazz", "jazz-brush", "jazz-club", "vintage", "funk")
+DRUM_LAYERS = ("normal", "ghost", "accent")
+
+
+def _sound_variant_paths(drum):
+    """All playable files for a drum, in preference order.
+    Includes curated 8-kit entries (`kit:<kit_id>`), legacy default `""`,
+    legacy `<base>-<variant>.mp3` from assets/sounds, and user uploads."""
+    base = SOUND_FILE.get(drum)
+    if not base:
+        return []
+    stem = base[:-len(".mp3")]
+    out = []
+    for kit_id in DRUM_KITS:
+        kit_path = DRUM_KITS_DIR / kit_id / f"{stem}-normal.mp3"
+        if kit_path.is_file():
+            out.append((f"kit:{kit_id}", kit_path))
+    out.append(("", CODE_ROOT / "assets" / "sounds" / base))
+    for d, _origin in ((CODE_ROOT / "assets" / "sounds", "builtin"),
+                       (USER_SOUND_DIR, "user")):
+        if not d.exists():
+            continue
+        for p in sorted(d.glob(stem + "-*.mp3")):
+            out.append((p.stem[len(stem) + 1:], p))
+    return out
+
+
+def _first_nonempty_bar(name):
+    """1-based index of the first bar that carries any hit (else 1)."""
+    try:
+        grid, total = load_grid(name)
+    except Exception:
+        return 1
+    cpb = cells_per_bar(name)
+    for b in range(total):
+        if any(grid[di][b * cpb + c] for di in range(len(grid)) for c in range(cpb)):
+            return b + 1
+    return 1
+
+
+def _first_drum_onset_ms(mp3):
+    """Audio time (ms) where percussive energy first sustains — i.e. where the
+    drums enter. Lets us align grid bar 1 past an intro the chart skips."""
+    try:
+        import librosa
+        y, sr = librosa.load(str(mp3), sr=22050, mono=True)
+        _, yp = librosa.effects.hpss(y)
+        rms = librosa.feature.rms(y=yp, hop_length=512)[0]
+        rt = librosa.times_like(rms, sr=sr, hop_length=512)
+        if rms.size < 2:
+            return None
+        thr = 0.35 * float(rms.max())
+        for i in range(len(rms) - 1):
+            if rms[i] > thr and rms[i + 1] > thr:   # 2 consecutive frames (~46ms)
+                return int(round(float(rt[i]) * 1000))
+    except Exception:
+        return None
+    return None
+
+
+def _omr_tempo_from_header(beats, hint):
+    """Round to the printed tempo only when it agrees with the tracked audio."""
+    raw = float(beats.get("bpm") or 120)
+    if not isinstance(hint, (int, float)) or not 35 <= hint <= 260:
+        return raw
+    # The header is OCR. Near-misses over even a few BPM drift by seconds over a song.
+    if str(beats.get("source", "")).startswith("default") or abs(raw - hint) <= 0.01 * raw:
+        return hint
+    # A half/double tempo estimate can be reconciled when the actual beat positions
+    # already support the printed tempo. Keep the timestamps and BPM consistent.
+    if min(abs(2 * raw - hint), abs(raw / 2 - hint)) <= 0.02 * hint:
+        positions = beats.get("beats") or []
+        intervals = [b - a for a, b in zip(positions, positions[1:]) if b > a]
+        if intervals and abs(60 / median(intervals) - hint) <= 0.02 * hint:
+            return hint
+    return raw
+
+
+def _auto_offset_ms(name, beats):
+    """Drum-aligned playback offset: shift the grid so its first NON-EMPTY bar
+    lands on the audio's first drum downbeat. Falls back to -first_downbeat when
+    no drum onset / downbeats are available (chart starts at the song's bar 1)."""
+    raw = -int(beats.get("first_downbeat_ms") or 0)
+    downs = beats.get("downbeats") or []
+    onset = beats.get("drum_onset_ms")
+    if onset is None or not downs:
+        return raw
+    bpm = float(beats.get("bpm") or 120.0)
+    num = int(beats.get("time_signature_numerator") or 4)
+    bar = num * 60.0 / bpm if bpm else 0.0
+    onset_s = onset / 1000.0
+    cand = min(downs, key=lambda d: abs(d - onset_s))     # snap to nearest downbeat
+    dsnap = cand if (bar and abs(cand - onset_s) <= bar * 0.5) else onset_s
+    fdb = dsnap - (_first_nonempty_bar(name) - 1) * bar    # back off leading blanks
+    if fdb < 0:
+        # The onset detector can pick strings, an intro transient or a pickup before
+        # the chart's first drum bar. If the later downbeats share a stable phase,
+        # use that phase to recover bar one instead of treating the transient as it.
+        origins = [d - i * bar for i, d in enumerate(downs[1:], 1)]
+        if len(origins) >= 7:
+            origin = median(origins)
+            agreeing = sum(abs(t - origin) <= 0.025 * bar for t in origins)
+            if agreeing >= 0.8 * len(origins) and abs(origin - downs[0]) < bar * 0.5:
+                return -int(round(origin * 1000))
+        return raw
+    return -int(round(fdb * 1000))
+
+
+def _round_bpm(value):
+    return round(float(value), 1)
+
+
+def get_tempo(name):
+    """Current bpm/offset for the editor: manual override (annotated_grid) wins,
+    else the cached ADT detection (beats.json) with drum-aligned offset, else
+    unknown."""
+    ann = song_dir(name) / "annotated_grid.json"
+    if not ann.exists() and grid_source(name) == "score":
+        ann = song_dir(name) / "omr_grid.json"
+    if ann.exists():
+        try:
+            d = json.loads(ann.read_text(encoding="utf-8"))
+            if d.get("bpm"):
+                return {"bpm": _round_bpm(d["bpm"]), "offsetMs": int(d.get("offsetMs", 0)),
+                        "ts": int(d.get("ts", 4)), "source": "manual"}
+        except Exception:
+            pass
+    b = song_dir(name) / "beats.json"
+    if b.exists():
+        try:
+            d = json.loads(b.read_text(encoding="utf-8"))
+            # ADT-sourced songs: bar 1 IS the pipeline's anchor by
+            # construction — no leading blank bars, nothing to re-snap.
+            # The OMR heuristic (_auto_offset_ms) would second-guess it.
+            if grid_source(name) == "adt":
+                offset = -int(d.get("first_downbeat_ms") or 0)
+            else:
+                offset = _auto_offset_ms(name, d)
+            return {"bpm": _round_bpm(d.get("bpm", 120)),
+                    "offsetMs": offset,
+                    "ts": int(d.get("time_signature_numerator", 4)),
+                    "source": d.get("source", "adt")}
+        except Exception:
+            pass
+    return {"bpm": None, "offsetMs": None, "ts": 4, "source": None}
+
+
+def detect_beats(name):
+    """bpm / first-downbeat / time-signature via the ADT beat tracker (cached).
+    Falls back to a librosa-only estimate if the ADT tracker isn't available."""
+    cache = song_dir(name) / "beats.json"
+    mp3 = audio_mp3(name)
+    if not mp3.exists():
+        src = root_video(name)
+        if src.exists():
+            extract_audio(name, src)
+    if cache.exists():
+        try:
+            cached = json.loads(cache.read_text(encoding="utf-8"))
+            # backfill drum onset for older caches so the offset can be aligned
+            if "drum_onset_ms" not in cached and mp3.exists():
+                cached["drum_onset_ms"] = _first_drum_onset_ms(mp3)
+                cache.write_text(json.dumps(cached, ensure_ascii=False, indent=2), encoding="utf-8")
+            return cached
+        except Exception:
+            pass
+    if not mp3.exists():
+        return {"bpm": 120.0, "first_downbeat_ms": 0, "downbeats": [],
+                "time_signature_numerator": 4, "source": "default"}
+    try:
+        from drummer_adt.track_beats import track_beats
+        payload = track_beats(mp3)
+    except Exception as e:
+        try:
+            import librosa
+            y, sr = librosa.load(str(mp3), sr=22050, mono=True)
+            tempo, beats = librosa.beat.beat_track(y=y, sr=sr, units="time")
+            tempo = float(tempo[0]) if hasattr(tempo, "__len__") else float(tempo)
+            f0 = float(beats[0]) if len(beats) else 0.0
+            payload = {"bpm": round(tempo, 2), "first_downbeat_ms": int(round(f0 * 1000)),
+                       "downbeats": [], "time_signature_numerator": 4,
+                       "source": f"librosa-fallback ({e})"}
+        except Exception as e2:
+            payload = {"bpm": 120.0, "first_downbeat_ms": 0, "downbeats": [],
+                       "time_signature_numerator": 4, "source": f"default ({e2})"}
+    if mp3.exists():
+        payload["drum_onset_ms"] = _first_drum_onset_ms(mp3)
+    cache.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return payload
+
+
+def build_zip(name, grid, total, bpm_override=None, offset_override=None, bar_bpm=None):
+    """Build an importable drummer .zip: pattern.json (corrected grid, CellState
+    0-14 preserved, plus barTuplets/dynamics overlays) + embedded audio. bpm /
+    playback offset come from the manual override if given, else the ADT beat
+    tracker; per-bar tempo from downbeats, with manual per-bar BPM overrides
+    winning. BPM values keep one decimal."""
+    # 连音/力度覆盖层原样导出：app 端以 overlay 为单一事实来源，要求覆盖
+    # 范围下的 16 分 grid 为空（validatePattern），因此这里不做量化展开
+    # 圈选力度渐变（全局扁平、可跨小节）同样以 overlay 导出
+    dyn_overlays = _saved_dynamics(name, total)
+    beats = detect_beats(name) if has_audio(name) and grid_source(name) != "score" else {}
+    tempo = get_tempo(name)
+    if grid_source(name) == "score":
+        beats = {"bpm": tempo.get("bpm"), "time_signature_numerator": tempo.get("ts"), "source": "score"}
+        if offset_override is None:
+            offset_override = tempo.get("offsetMs", 0)
+        if bar_bpm is None:
+            bar_bpm = _bar_bpm(name)
+    num = int(tempo.get("ts") or beats.get("time_signature_numerator") or 4)
+    bpm = _round_bpm(bpm_override) if bpm_override else _round_bpm(beats.get("bpm") or 120.0)
+    if offset_override is not None:
+        fdb_ms = -int(offset_override)   # offsetMs = -first_downbeat
+    elif grid_source(name) == "adt":
+        # ADT grids are anchored at the pipeline's first downbeat — use it
+        # verbatim (see get_tempo; the OMR snap heuristic would mis-pick).
+        fdb_ms = int(beats.get("first_downbeat_ms") or 0)
+    else:
+        fdb_ms = -_auto_offset_ms(name, beats)   # drum-aligned (skips intros)
+    fdb = fdb_ms / 1000.0
+    # per-bar tempo overrides anchored to the audio downbeats (ADT logic)
+    overrides = {}
+    try:
+        downs = [d for d in (beats.get("downbeats") or []) if d >= fdb - 1e-3]
+        if downs:
+            from drummer_adt.quantize import build_bar_starts
+            from drummer_adt.pipeline import _compute_bar_bpm_overrides
+            starts = build_bar_starts(bpm=bpm, bars=total, first_downbeat_sec=fdb,
+                                      time_signature_numerator=num, downbeats_sec=downs)
+            # Use the same conservative tempo-change policy as the ADT pipeline.
+            # The former 0.5 BPM override recreated tracker jitter during export,
+            # even after the editor had correctly hidden it.
+            ov = _compute_bar_bpm_overrides(starts, total, num, bpm)
+            overrides = {str(k): _round_bpm(v) for k, v in ov.items()}
+    except Exception:
+        overrides = {}
+    # manual per-bar BPM (1-based) overrides the auto values; key -> 0-based index
+    for k, v in (bar_bpm or {}).items():
+        try:
+            overrides[str(int(k) - 1)] = _round_bpm(v)
+        except Exception:
+            pass
+    now = int(time.time() * 1000)
+    feel = _groove_feel(name)
+    # The real meter, with its note value: 6/8 exports as 6/8, never as the same-length 3/4.
+    from scripts.studio.meter import bar_meters, default_meter, sixteenth_steps
+    stored = _stored_doc(name)
+    signature = default_meter(stored) if stored else [num, 4]
+    bar_meters_list = bar_meters(stored, total) if stored else [signature] * total
+    from scripts.studio.meter import grid_stride
+    from scripts.studio.techniques import stored_techniques
+    stride = grid_stride(bar_meters_list)
+    techniques = stored_techniques(song_dir(name), _saved_bars(name) or [], grid, DRUMS, stride, bar_meters_list)
+    bar_tuplets = {}
+    for bi, meter in enumerate(bar_meters_list):
+        tups = _normalize_tuplet_beats(_notation_data.stored_bar_tuplets(stored or {}, bi),
+                                      width=sixteenth_steps(meter))
+        if tups:
+            bar_tuplets[str(bi)] = tups
+    pat = {"id": f"omr-{name}-{now}", "name": name,
+           "bpm": bpm, "timeSignature": list(signature), "gridNoteValue": 16, "bars": total,
+           "drums": DRUMS, "grid": [[int(x) for x in row] for row in grid],
+           "createdAt": now, "updatedAt": now, "backgroundMusicOffset": 0,
+           "barBpmOverrides": overrides,
+           **({"grooveFeel": feel} if feel != "straight" else {})}
+    # Per-bar meters, stored the way drummer does: only bars that differ from the default.
+    bar_time_signatures = {str(i): list(m) for i, m in enumerate(bar_meters_list) if m != signature}
+    if bar_time_signatures:
+        pat["barTimeSignatures"] = bar_time_signatures
+    if bar_tuplets:
+        pat["barTuplets"] = bar_tuplets
+    flat_techniques = {}
+    for bi, entries in enumerate(techniques):
+        for key, technique in entries.items():
+            drum, cell = key.rsplit(":", 1)
+            flat_techniques[f"{drum}:{bi * stride + int(cell)}"] = technique
+    if flat_techniques:
+        pat["cellTechniques"] = flat_techniques
+    loop = checked_loop_range(stored.get("loopRange"), total) if stored else None
+    if loop:
+        pat["loopRange"] = loop
+    if dyn_overlays:
+        pat["dynamics"] = dyn_overlays
+    # The mobile editor has ten instruments; omit an unused legacy China row.
+    tuplet_drums = set()
+    for tuplets in bar_tuplets.values():
+        for tuplet in tuplets:
+            tuplet_drums.update(tuplet.get("rows", []))
+            for hit in tuplet["hits"]:
+                tuplet_drums.update(hit["drums"])
+    keep = [i for i, drum in enumerate(DRUMS) if drum != "China" or any(pat["grid"][i]) or drum in tuplet_drums]
+    pat["drums"] = [DRUMS[i] for i in keep]
+    pat["grid"] = [pat["grid"][i] for i in keep]
+    backup = {"version": "1.0.0", "exportedAt": now, "pattern": pat}
+    source_tempo = _stored_source_tempo(name, stored)
+    if source_tempo is not None:
+        backup["sourceTempo"] = source_tempo
+    mp3 = audio_mp3(name)
+    if mp3.exists():
+        raw = mp3.read_bytes()
+        backup["bgmFile"] = {"id": f"bgm-{name}", "name": f"{name}.mp3", "size": len(raw),
+                             "type": "audio/mpeg", "data": base64.b64encode(raw).decode(),
+                             "byteLength": len(raw)}
+        # playback applies -offsetMs, so a +first_downbeat needs a negative offset
+        backup["bgmConfig"] = {"fileId": f"bgm-{name}", "offsetMs": -fdb_ms, "volumePct": 50,
+                               "meta": {"name": f"{name}.mp3", "size": len(raw), "type": "audio/mpeg"}}
+    from document import write_document
+    original = song_dir(name) / "document_source.json"
+    if original.exists():
+        source = json.loads(original.read_text(encoding="utf-8"))
+        source.pop("sourceTempo", None)
+        original_pattern = dict(source.get("pattern", {}))
+        for key in ("barTimeSignatures", "barTuplets", "cellTechniques", "dynamics", "grooveFeel", "loopRange"):
+            original_pattern.pop(key, None)
+        backup = {**source, **backup, "pattern": {**original_pattern, **pat}}
+    studio_meta = song_dir(name) / "document_studio.json"
+    metadata = json.loads(studio_meta.read_text(encoding="utf-8")) if studio_meta.exists() else {}
+    metadata["score"] = json.loads((song_dir(name) / "annotated_grid.json").read_text(encoding="utf-8")) if (song_dir(name) / "annotated_grid.json").exists() else {}
+    backup["pattern"]["documentData"] = metadata
+    out = song_dir(name) / f"{name}.dmo"
+    write_document(out, backup, metadata)
+    return out, {"bpm": bpm, "ts": num, "offsetMs": -fdb_ms,
+                 "overrides": len(overrides), "source": beats.get("source"),
+                 "kb": out.stat().st_size // 1024}
+
+
+_install_web_assets(app, sys.modules[__name__])
+
+
+@app.get("/omr-studio-timeline.js")
+def timeline_script():
+    """Serve the workbench's testable playhead/time-mapping helpers."""
+    return FileResponse(
+        Path(__file__).with_name("omr_studio_timeline.js"),
+        media_type="application/javascript",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/omr-studio-editor.js")
+def editor_script():
+    """Serve testable manual-editing, offset-ruler and print-layout helpers."""
+    return FileResponse(
+        Path(__file__).with_name("omr_studio_editor.js"),
+        media_type="application/javascript",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/omr-studio-notation.js")
+def notation_script():
+    """Serve the VexFlow drum-notation renderer (ported from the drummer app)."""
+    return FileResponse(
+        Path(__file__).with_name("omr_studio_notation.js"),
+        media_type="application/javascript",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/vexflow.js")
+def vexflow_script():
+    """Serve the VexFlow UMD build (node_modules/vexflow) for browser use."""
+    vf = CODE_ROOT / "build" / "vexflow.js"
+    if not vf.exists():
+        return JSONResponse({"err": "vexflow not installed (run bun install)"}, status_code=404)
+    return FileResponse(str(vf), media_type="application/javascript")
+
+
+_BRAVURA_DATA_URL = None
+
+
+@app.get("/api/vexflow-font")
+def vexflow_font():
+    """The bundled Bravura music font as a data: URL. The recording pipeline
+    rasterizes the score SVG inside an <img>, where document fonts are not
+    available — the clone embeds this @font-face so percussion noteheads
+    render instead of tofu boxes."""
+    global _BRAVURA_DATA_URL
+    if _BRAVURA_DATA_URL is None:
+        src = (CODE_ROOT / "build" / "bravura.js")
+        if not src.exists():
+            return JSONResponse({"err": "font source missing"}, status_code=404)
+        m = re.search(r"export const Bravura = '(data:font/woff2[^']+)'",
+                      src.read_text(encoding="utf-8"))
+        if not m:
+            return JSONResponse({"err": "font data not found"}, status_code=500)
+        _BRAVURA_DATA_URL = m.group(1)
+    return PlainTextResponse(_BRAVURA_DATA_URL)
+
+
+@app.post("/api/fix-recording")
+async def fix_recording(request: Request):
+    """Remux a MediaRecorder blob so players can seek it. Recorder output
+    (mp4/webm) lacks container duration/index metadata — videos behave like
+    a live stream. ffmpeg -c copy rebuilds the index in seconds."""
+    body = await request.body()
+    if not body:
+        return JSONResponse({"err": "empty body"}, status_code=400)
+    ext = "webm" if "webm" in (request.headers.get("content-type") or "") else "mp4"
+    with tempfile.TemporaryDirectory(prefix="fixrec-") as td:
+        src = Path(td) / f"in.{ext}"
+        dst = Path(td) / "out.mp4"
+        src.write_bytes(body)
+        proc = subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-i", str(src),
+             "-c", "copy", "-movflags", "+faststart", str(dst)],
+            capture_output=True, text=True, timeout=120)
+        if proc.returncode != 0 or not dst.exists():
+            return JSONResponse({"err": proc.stderr[-300:] or "ffmpeg failed"},
+                                status_code=500)
+        return Response(dst.read_bytes(), media_type="video/mp4",
+                        headers={"Content-Disposition": 'attachment; filename="recording.mp4"'})
+
+
+@app.get("/api/songs")
+def songs():
+    out = []
+    for d in sorted((ROOT / "music").glob("*/omr_grid.json")):
+        out.append(d.parent.name)
+    return {"songs": out, "drums": DRUMS}
+
+
+_TEMP_VIDEO_RE = re.compile(r"\.(?:v|part|temp|f\d+)\.mp4$", re.IGNORECASE)
+_VIDEOS_SUMMARY_CACHE = {}
+_VIDEOS_SUMMARY_LOCK = threading.Lock()
+
+
+def _stat_token(path: Path):
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _song_summary_signature(name: str, mp4):
+    sdir = song_dir(name)
+    return (
+        str(ROOT),
+        _stat_token(mp4) if mp4 else None,
+        _stat_token(sdir / "omr_grid.json"),
+        _stat_token(sdir / "annotated_grid.json"),
+        _stat_token(sdir / "omr_manifest.json"),
+        _stat_token(sdir / "document_studio.json"),
+        _stat_token(sdir / "rows.json"),
+        _stat_token(audio_mp3(name)),
+        _stat_token(source_pdf(name)),
+        _stat_token(sdir / "original_source.json"),
+    )
+
+
+def _cached_song_summary(name: str, mp4, manifest: dict):
+    from scripts.omr_studio_original import restore_info
+    sig = _song_summary_signature(name, mp4)
+    with _VIDEOS_SUMMARY_LOCK:
+        cached = _VIDEOS_SUMMARY_CACHE.get(name)
+        if cached and cached[0] == sig:
+            return dict(cached[1])
+    sdir = song_dir(name)
+    grid = sdir / "omr_grid.json"
+    ann = sdir / "annotated_grid.json"
+    # the edited grid (annotated) is the source of truth for the bar count;
+    # the manifest's `bars` is only a fallback (it goes stale after edits).
+    # _effective_total drops trailing OMR padding so the list matches the
+    # editor (which also hides those bars).
+    bars = _effective_total(name) if (ann.exists() or grid.exists()) else None
+    if bars is None:
+        source = ann if ann.exists() else grid
+        if source.exists():
+            try:
+                bars = json.loads(source.read_text(encoding="utf-8")).get("total")
+            except Exception:
+                bars = None
+    if bars is None:
+        bars = manifest.get("bars")
+    review_status = "saved" if ann.exists() else ("pending" if grid.exists() else None)
+    evidence = sdir / "document_studio.json"
+    if evidence.exists():
+        try:
+            if json.loads(evidence.read_text(encoding="utf-8")).get("reviewStatus") == "candidate":
+                review_status = "candidate"
+        except (ValueError, OSError):
+            pass
+    summary = {
+        **restore_info(sys.modules[__name__], name),
+        "name": name,
+        "video": str(mp4.relative_to(ROOT)) if mp4 else None,
+        "hasVideo": mp4 is not None,
+        "source": grid_source(name) if grid.exists() else None,
+        "scoreTitle": _score_metadata(name).get("scoreTitle") or None,
+        "processed": grid.exists(),
+        "hasAudio": has_audio(name),
+        "scoreFormat": manifest.get("scoreFormat"),
+        "annotated": ann.exists(),
+        "bars": bars,
+        "reviewStatus": review_status,
+        "trimToDrums": bool(manifest.get("trimToDrums", False)),
+        "updatedAt": manifest.get("updatedAt"),
+    }
+    with _VIDEOS_SUMMARY_LOCK:
+        _VIDEOS_SUMMARY_CACHE[name] = (sig, summary)
+    return dict(summary)
+
+
+@app.get("/api/videos")
+def videos():
+    # union: root-level videos + ingested songs (incl. audio-only ADT songs
+    # that never had an mp4)
+    names = {
+        mp4.stem: mp4
+        for mp4 in (ROOT / "music").glob("*.mp4")
+        if not _TEMP_VIDEO_RE.search(mp4.name)
+    }
+    for gj in (ROOT / "music").glob("*/omr_grid.json"):
+        names.setdefault(gj.parent.name, None)
+    with LOCK:
+        jobs_snap = {k: dict(v) for k, v in JOBS.items()}
+    for jname, jinfo in jobs_snap.items():
+        if jinfo and (jinfo.get("pct", 0) < 100 or jinfo.get("error")):
+            names.setdefault(jname, None)
+    with _VIDEOS_SUMMARY_LOCK:
+        for stale in list(_VIDEOS_SUMMARY_CACHE.keys()):
+            if stale not in names:
+                _VIDEOS_SUMMARY_CACHE.pop(stale, None)
+    entries = []
+    for name in names:
+        manifest_path = song_dir(name) / "omr_manifest.json"
+        manifest = {}
+        if manifest_path.exists():
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except Exception:
+                manifest = {}
+        entries.append((name, manifest))
+    # 运行中任务优先置顶，其次按最近更新倒序，没有时间戳的按名字排序
+    def _entry_sort_key(e):
+        ename, manifest = e
+        jinfo = jobs_snap.get(ename)
+        is_running = bool(jinfo and jinfo.get("pct", 0) < 100 and not jinfo.get("error"))
+        return (0 if is_running else 1, -(manifest.get("updatedAt") or 0), str.lower(ename))
+
+    entries.sort(key=_entry_sort_key)
+    out = []
+    for name, manifest in entries:
+        mp4 = names[name]
+        entry = _cached_song_summary(name, mp4, manifest)
+        entry["job"] = jobs_snap.get(name)
+        out.append(entry)
+    return {"videos": out, "drums": DRUMS}
+
+
+AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus"}
+PDF_EXTS = {".pdf"}
+
+
+@app.get("/api/library-backup")
+async def library_backup(preferences: str = ""):
+    from scripts.studio.library_backup import build_backup, ImportFailure
+    from starlette.background import BackgroundTask
+    from starlette.concurrency import run_in_threadpool
+    try:
+        if len(preferences) > 12000:
+            raise ValueError("Invalid backup preferences")
+        preference_values = json.loads(preferences) if preferences else {}
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    fd, filename = tempfile.mkstemp(prefix="studio-library-", suffix=".zip")
+    os.close(fd)
+    out = Path(filename)
+    try:
+        await run_in_threadpool(build_backup, sys.modules[__name__], out, preference_values)
+    except (ImportFailure, OSError) as exc:
+        out.unlink(missing_ok=True)
+        return JSONResponse({"error": str(exc)}, status_code=getattr(exc, "status", 500))
+    return FileResponse(out, filename="Drumaio Studio Library.zip", media_type="application/zip",
+                        background=BackgroundTask(out.unlink, missing_ok=True))
+
+
+@app.post("/api/library-restore")
+async def library_restore(file: UploadFile = File(...), preview: bool = False):
+    from scripts.studio.library_backup import restore_backup, ImportFailure
+    from starlette.concurrency import run_in_threadpool
+    try:
+        return await run_in_threadpool(restore_backup, sys.modules[__name__], file.file, preview)
+    except (ImportFailure, ValueError, OSError, zipfile.BadZipFile, RuntimeError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=getattr(exc, "status", 400))
+
+
+@app.get("/api/rhythm-packs")
+def rhythm_catalog(lang: str = "en"):
+    from scripts.studio.rhythm_packs import catalog
+    return catalog(lang)
+
+
+@app.get("/api/rhythm-preview")
+def rhythm_preview(id: str, lang: str = "en"):
+    from scripts.studio.rhythm_packs import pattern
+    from scripts.omr_studio_import import score_payload, ImportFailure
+    try:
+        p = pattern(id, lang, preview=True)
+        return score_payload(sys.modules[__name__], {"format": "rhythm-pack", "pattern": p}, p["name"])
+    except KeyError:
+        return JSONResponse({"error": "Unknown rhythm"}, status_code=404)
+    except ImportFailure as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
+
+
+@app.post("/api/draft")
+async def create_draft(req: Request):
+    from scripts.omr_studio_import import create_score, ImportFailure
+    from scripts.studio.meter import checked_meter, sixteenth_steps
+    from scripts.studio.rhythm_packs import pattern
+    from starlette.concurrency import run_in_threadpool
+    request = await req.json()
+    name = valid_name(request.get("name"))
+    if not name or not re.fullmatch(r'[^<>:"/\\|?*\x00-\x1f]+', name) or name.endswith("."):
+        return JSONResponse({"error": "名称不合法 / Invalid score name"}, status_code=400)
+    try:
+        rhythm_id = request.get("rhythmId")
+        if rhythm_id:
+            p = pattern(rhythm_id, str(request.get("lang", "en")))
+            fmt = "rhythm-pack"
+        else:
+            bars = request.get("bars", 4)
+            if type(bars) is not int or not 1 <= bars <= 256:
+                raise ValueError("小节数需为 1–256 / Use 1–256 bars")
+            meter = checked_meter(request.get("meter", [4, 4]), "time signature")
+            p = {"name": name, "bars": bars, "timeSignature": meter, "bpm": 120,
+                 "gridNoteValue": 16, "drums": DRUMS, "grid": [[0] * (bars * sixteenth_steps(meter)) for _ in DRUMS]}
+            fmt = "draft"
+        return await run_in_threadpool(create_score, sys.modules[__name__], name, name, {"format": fmt, "pattern": p})
+    except KeyError:
+        return JSONResponse({"error": "Unknown rhythm"}, status_code=404)
+    except ImportFailure as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
+    except (ValueError, TypeError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+@app.post("/api/import-score")
+async def import_score(file: UploadFile = File(...), name: str = Form(""),
+                       preview: bool = Form(False)):
+    from scripts import omr_studio_import as imports
+    from starlette.concurrency import run_in_threadpool
+    name = valid_name(name or Path(file.filename or "").stem)
+    if not name:
+        return JSONResponse({"ok": False, "error": "名称不合法"}, status_code=400)
+    try:
+        imports.assert_available(sys.modules[__name__], name, exists=preview)
+        raw = await file.read(imports.MAX_SCORE_BYTES + 1)
+        result = await run_in_threadpool(imports.parse_score, file.filename or "", raw)
+        result["raw"] = raw
+        action = imports.preview_score if preview else imports.create_score
+        return await run_in_threadpool(action, sys.modules[__name__], name, file.filename, result)
+    except imports.ImportFailure as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=exc.status)
+    except OSError as exc:
+        return JSONResponse({"ok": False, "error": "文件写入失败：" + str(exc)}, status_code=500)
+
+
+@app.post("/api/replace-score")
+async def replace_score_api(req: Request):
+    from scripts import omr_studio_import as imports
+    data = await req.json()
+    name = valid_name(data.get("name"))
+    if not name:
+        return JSONResponse({"ok": False, "error": "名称不合法"}, status_code=400)
+    try:
+        return imports.replace_score(sys.modules[__name__], name, str(data.get("token") or ""))
+    except imports.ImportFailure as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=exc.status)
+    except OSError as exc:
+        return JSONResponse({"ok": False, "error": "鼓谱备份或写入失败：" + str(exc)}, status_code=500)
+
+
+@app.post("/api/upload-audio")
+async def upload_backing_audio(file: UploadFile = File(...), name: str = Form(...),
+                               replace: bool = Form(False)):
+    from scripts import omr_studio_import as imports
+    from starlette.concurrency import run_in_threadpool
+    name = valid_name(name)
+    if not name:
+        return JSONResponse({"ok": False, "error": "名称不合法"}, status_code=400)
+    try:
+        imports.assert_available(sys.modules[__name__], name)
+        raw = await file.read(imports.MAX_AUDIO_BYTES + 1)
+        return await run_in_threadpool(imports.attach_audio, sys.modules[__name__], name,
+                                       file.filename or "", raw, replace)
+    except imports.ImportFailure as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=exc.status)
+    except OSError as exc:
+        return JSONResponse({"ok": False, "error": "音频写入失败：" + str(exc)}, status_code=500)
+
+
+def _ingest_audio_upload(name, suffix, data):
+    """Persist an uploaded audio file as music/<name>/<name>.audio.mp3
+    (transcoding non-mp3 via ffmpeg) and kick off the ADT pipeline."""
+    mp3 = audio_mp3(name)
+    mp3.parent.mkdir(parents=True, exist_ok=True)
+    if suffix == ".mp3":
+        mp3.write_bytes(data)
+    else:
+        tmp = mp3.with_suffix(suffix)
+        tmp.write_bytes(data)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(tmp),
+                        "-vn", "-acodec", "libmp3lame", "-q:a", "4", str(mp3)],
+                       cwd=ROOT, check=True)
+        tmp.unlink(missing_ok=True)
+    set_status(name, "排队中（ADT）", 1)
+    threading.Thread(target=run_adt_pipeline, args=(name, mp3), daemon=True).start()
+
+
+@app.post("/api/upload")
+async def upload(file: UploadFile, step: float = Form(8.0), route: str = Form("auto")):
+    name = valid_name(Path(file.filename or "").stem)
+    if not name:
+        return JSONResponse({"ok": False, "error": "文件名不合法"}, status_code=400)
+    norm_route = _normalize_route(route)
+    if norm_route is None:
+        return JSONResponse({"ok": False, "error": f"不支持的识谱方式：{route}"}, status_code=400)
+    suffix = Path(file.filename or "").suffix.lower()
+    data = await file.read()
+    if suffix in AUDIO_EXTS:
+        if norm_route == "omr":
+            return JSONResponse(
+                {"ok": False, "error": "纯音频文件不支持 OMR 识谱，请选择 ADT 或自动模式"},
+                status_code=400,
+            )
+        # 音频 → ADT 流程
+        _ingest_audio_upload(name, suffix, data)
+        return {"ok": True, "name": name, "route": "adt"}
+    if suffix in PDF_EXTS:
+        if norm_route == "adt":
+            return JSONResponse(
+                {"ok": False, "error": "PDF 鼓谱不支持 ADT 音频扒谱，请使用自动/OMR 或 AI 扒谱"},
+                status_code=400,
+            )
+        pdf_file = ROOT / ".cache" / "omr_uploads" / f"{name}.pdf"
+        pdf_file.parent.mkdir(parents=True, exist_ok=True)
+        pdf_file.write_bytes(data)
+        set_status(name, "排队中（PDF OMR）", 1)
+        threading.Thread(target=run_pdf_omr_pipeline, args=(name, pdf_file), daemon=True).start()
+        return {"ok": True, "name": name, "route": "omr"}
+    # 视频 → 尊重用户选择（auto 自动分类 / omr 强制识谱 / adt 强制音频扒谱）
+    mp4 = upload_video(name)
+    mp4.parent.mkdir(parents=True, exist_ok=True)
+    mp4.write_bytes(data)
+    set_status(name, "排队中", 1)
+    start_media_pipeline(name, mp4, step=step, route=norm_route)
+    return {"ok": True, "name": name, "route": norm_route}
+
+
+@app.post("/api/process")
+async def process(req: Request):
+    d = await req.json()
+    name = valid_name(Path(str(d.get("name") or "")).stem)
+    if not name:
+        return JSONResponse({"ok": False, "error": "名称不合法"}, status_code=400)
+    step = float(d.get("step", 8.0))
+    force = _normalize_route(d.get("route"))  # 'auto' | 'omr' | 'adt'
+    if force is None:
+        return JSONResponse({"ok": False, "error": f"不支持的识谱方式：{d.get('route')}"}, status_code=400)
+    trim_to_drums = bool(d.get("trimToDrums", read_manifest(name).get("trimToDrums", False)))
+    if "trimToDrums" in d:
+        song_dir(name).mkdir(parents=True, exist_ok=True)
+        write_manifest(name, trimToDrums=trim_to_drums)
+    src = root_video(name)
+    if not src.exists():
+        # audio-only song (uploaded mp3): re-run ADT on the stored audio
+        if audio_mp3(name).exists():
+            if force == "omr":
+                return JSONResponse(
+                    {"ok": False, "error": "纯音频曲目无视频画面，不支持 OMR 识谱"},
+                    status_code=400,
+                )
+            set_status(name, "排队中（ADT）", 1)
+            threading.Thread(target=run_adt_pipeline,
+                             args=(name, audio_mp3(name), trim_to_drums), daemon=True).start()
+            return {"ok": True, "name": name, "route": "adt"}
+        if source_pdf(name).exists():
+            if force == "adt":
+                return JSONResponse(
+                    {"ok": False, "error": "PDF 曲目不支持 ADT 音频扒谱，请使用 OMR 识谱"},
+                    status_code=400,
+                )
+            set_status(name, "排队中（PDF OMR）", 1)
+            threading.Thread(target=run_pdf_omr_pipeline,
+                             args=(name, source_pdf(name)), daemon=True).start()
+            return {"ok": True, "name": name, "route": "omr"}
+        return JSONResponse({"ok": False, "error": "missing music/<name>.mp4"}, status_code=404)
+    mp4 = upload_video(name)
+    mp4.parent.mkdir(parents=True, exist_ok=True)
+    mp4.write_bytes(src.read_bytes())
+    set_status(name, "排队中", 1)
+    route = start_media_pipeline(name, mp4, step=step, route=force, trim_to_drums=trim_to_drums)
+    return {"ok": True, "name": name, "route": route}
+
+
+@app.post("/api/start-mode")
+async def start_mode(req: Request):
+    d = await req.json()
+    name = valid_name(d.get("name"))
+    if not name:
+        return JSONResponse({"ok": False, "error": "名称不合法"}, status_code=400)
+    enabled = d.get("trimToDrums") is True
+    song_dir(name).mkdir(parents=True, exist_ok=True)
+    write_manifest(name, trimToDrums=enabled)
+    return {"ok": True, "trimToDrums": enabled}
+
+
+@app.post("/api/fetch-url")
+async def fetch_url(req: Request):
+    """Download a Bilibili or YouTube video, one at a time with cool-down."""
+    d = await req.json()
+    url = (d.get("url") or "").strip()
+    name = safe_song_name(d.get("name"))
+    if not url or not name:
+        return JSONResponse({"ok": False, "error": "需要视频链接和文件名"}, status_code=400)
+    route = _normalize_route(d.get("route"))
+    if route is None:
+        return JSONResponse({"ok": False, "error": f"不支持的识谱方式：{d.get('route')}"}, status_code=400)
+    try:
+        step = max(0.5, min(60.0, float(d.get("step", 8.0) or 8.0)))
+    except (TypeError, ValueError):
+        return JSONResponse({"ok": False, "error": "无效采样步长 step"}, status_code=400)
+    platform = _video_platform(url)
+    if not platform:
+        return JSONResponse(
+            {"ok": False, "error": "仅支持 Bilibili 或 YouTube 视频链接"},
+            status_code=400,
+        )
+    if root_video(name).exists():
+        return JSONResponse({"ok": False, "error": "同名视频已存在"}, status_code=409)
+    now = time.time()
+    with FETCH_LOCK:
+        if FETCH_STATE["active"]:
+            return JSONResponse({"ok": False, "error": "已有下载任务进行中，请稍候"}, status_code=429)
+        wait = FETCH_MIN_INTERVAL - (now - FETCH_STATE["last"])
+        if wait > 0:
+            return JSONResponse({"ok": False, "error": f"频控：请 {int(wait) + 1}s 后再试"}, status_code=429)
+        FETCH_STATE["active"] = True
+    set_status(name, "排队中", 1)
+    threading.Thread(target=run_fetch, args=(url, name, platform, route, step), daemon=True).start()
+    return {"ok": True, "name": name, "platform": platform, "route": route}
+
+
+@app.get("/api/capabilities")
+def capabilities():
+    import importlib.util
+    adt_modules = ("torch", "torchaudio", "demucs", "audio_separator", "adtof_pytorch", "beat_this", "pretty_midi")
+    missing = [m for m in adt_modules if importlib.util.find_spec(m) is None]
+    return {"ok": True, "omr": True, "adt": len(missing) == 0, "missingAdt": missing}
+
+
+@app.get("/api/status")
+def status(name: str):
+    with LOCK:
+        j = dict(JOBS.get(name, {"stage": "未开始", "pct": 0, "error": None}))
+    j.setdefault("paused", None)
+    return j
+
+
+def _pipeline_bar_bpm(
+    overrides,
+    base_bpm,
+    *,
+    min_deviation_bpm=4.0,
+    min_deviation_ratio=0.04,
+    min_run_bars=4,
+):
+    """Keep only sustained, material pipeline tempo changes for the editor."""
+    try:
+        base = float(base_bpm)
+    except (TypeError, ValueError):
+        return {}
+    threshold = max(float(min_deviation_bpm), abs(base) * min_deviation_ratio)
+    candidates = {}
+    for key, value in (overrides or {}).items():
+        try:
+            bar = int(key)
+            bpm = _round_bpm(value)
+        except (TypeError, ValueError):
+            continue
+        if bar > 0 and abs(bpm - base) >= threshold:
+            candidates[bar] = bpm
+
+    filtered = {}
+    run = []
+    last_sign = 0
+    for bar in sorted(candidates):
+        sign = 1 if candidates[bar] > base else -1
+        if run and (bar != run[-1] + 1 or sign != last_sign):
+            if len(run) >= min_run_bars:
+                filtered.update((str(item), candidates[item]) for item in run)
+            run = []
+        run.append(bar)
+        last_sign = sign
+    if len(run) >= min_run_bars:
+        filtered.update((str(item), candidates[item]) for item in run)
+    return filtered
+
+
+def _bar_bpm(name):
+    """Per-bar BPM {barNumber(1-based): bpm}: the human annotation wins;
+    otherwise use only validated tempo-change overrides from omr_grid.json."""
+    for path in (song_dir(name) / "annotated_grid.json",
+                 song_dir(name) / "omr_grid.json"):
+        if not path.exists():
+            continue
+        try:
+            d = json.loads(path.read_text(encoding="utf-8"))
+            bb = d.get("barBpm") or {}
+            if bb:
+                normalized = {str(int(k)): _round_bpm(v) for k, v in bb.items()}
+                if path.name == "annotated_grid.json":
+                    return normalized
+                return _pipeline_bar_bpm(normalized, get_tempo(name).get("bpm"))
+            if path.name == "annotated_grid.json" and "grid" in d:
+                # A human-saved grid with no overrides explicitly follows the
+                # global BPM; do not resurrect stale pipeline jitter beneath it.
+                return {}
+        except Exception:
+            continue
+    return {}
+
+
+def _saved_bars(name):
+    """Persisted bar structure (after edits like bar-delete): per display bar an
+    `imgBar` (its original OMR bar, for the sheet image) and `mr`. None if unset."""
+    ann = song_dir(name) / "annotated_grid.json"
+    if not ann.exists() and grid_source(name) == "score":
+        ann = song_dir(name) / "omr_grid.json"
+    if ann.exists():
+        try:
+            d = json.loads(ann.read_text(encoding="utf-8"))
+            b = d.get("bars")
+            return b if isinstance(b, list) and b else None
+        except Exception:
+            pass
+    return None
+
+
+def _bar_meta(name):
+    """Yield (i, img_bar, m, ins, has_hits) per bar, honoring saved edits. Shared
+    by song() and _effective_total() so the two always agree on what's 'real'."""
+    grid, total = load_grid(name)
+    cpb = cells_per_bar(name)
+    mr, has_img = multirest_map(name)
+    saved = _saved_bars(name)
+    doc = _stored_doc(name) or {}
+    ndr = len(grid)
+    for i in range(total):
+        if saved and i < len(saved):
+            img_bar = int(saved[i].get("imgBar", i + 1))
+            m = int(saved[i].get("mr", 0))
+            ins = bool(saved[i].get("ins", False))
+        else:
+            img_bar, m, ins = i + 1, mr.get(i + 1, 0), False
+        m = m if m > 1 else 0  # mr=小节跨度；旧数据/OMR 脏值 1 归一为 0
+        has_hits = bool(_notation_data.stored_bar_tuplets(doc, i)) or any(
+            grid[d][i * cpb + c] for d in range(ndr) for c in range(cpb)
+        )
+        yield i, img_bar, (img_bar in has_img), m, ins, has_hits
+
+
+def _effective_total(name):
+    """Real musical bar count: drops the trailing run of pure-padding bars that
+    OMR over-segmentation leaves (no onsets, no sheet image, no manual mr/ins).
+    Middle rest bars (with a sheet image) are kept. None if the grid can't load."""
+    try:
+        if grid_source(name) == "score":
+            return load_grid(name)[1]
+        last = 0
+        for i, _img_bar, has_image, m, ins, has_hits in _bar_meta(name):
+            if has_hits or has_image or m or ins:
+                last = i + 1
+        return last
+    except Exception:
+        return None
+
+
+@app.get("/api/song")
+def song(name: str):
+    name = valid_name(name)
+    if not name:
+        return JSONResponse({"err": "bad name"}, status_code=400)
+    grid, total = load_grid(name)
+    try:
+        cpb = cells_per_bar(name)
+    except ValueError as e:
+        # The stored stride contradicts the stored meter. Refuse rather than guess a layout:
+        # either guess would move the notes.
+        return JSONResponse({"err": str(e)}, status_code=409)
+    eff = _effective_total(name)
+    if eff:
+        total = eff  # hide trailing OMR padding bars
+    mr, has_img = multirest_map(name)
+    saved = _saved_bars(name)
+    stored = _stored_doc(name)
+    copied, rhythm_broken, warnings = grid_review_meta(name)
+    dyn_flat = _saved_dynamics(name, total)
+    bars = []
+    for i in range(total):
+        cells = [[grid[di][i * cpb + c] for c in range(cpb)] for di in range(len(DRUMS))]
+        if saved and i < len(saved):
+            img_bar = int(saved[i].get("imgBar", i + 1))
+            m = int(saved[i].get("mr", 0))
+            ins = bool(saved[i].get("ins", False))
+        else:
+            img_bar, m, ins = i + 1, mr.get(i + 1, 0), False
+        tups = _present_tuplets(_notation_data.stored_bar_tuplets(stored or {}, i), cpb)
+        m = m if m > 1 else 0  # mr=小节跨度；旧数据/OMR 脏值 1 归一为 0
+        # rhythm-broken bars: visual-copied (badge) or still-unrepaired (red
+        # flag for manual review). Super-res-fixed bars aren't broken anymore.
+        broken = (img_bar in rhythm_broken) and (img_bar not in copied)
+        bars.append({"bar": i + 1, "imgBar": img_bar, "img": (img_bar in has_img),
+                     "mr": m, "ins": ins, "copied": img_bar in copied,
+                     "rhythmBroken": broken,
+                     "tuplets": tups,
+                     "grid": cells})
+    manifest = read_manifest(name)
+    score_meta = _score_metadata(name)
+    # The meter travels with the song: the default at the top level, and each bar's own meter
+    # only when it differs from that default (the way drummer stores `barTimeSignatures`).
+    from scripts.studio.meter import bar_meters, default_meter
+    signature = default_meter(stored) if stored else [4, 4]
+    meters = bar_meters(stored, total) if stored else [signature] * total
+    from scripts.studio.techniques import stored_techniques
+    try:
+        techniques = stored_techniques(song_dir(name), saved or [], grid, DRUMS, cpb, meters)
+        source_tempo = _stored_source_tempo(name, stored)
+    except ValueError as e:
+        return JSONResponse({"err": str(e)}, status_code=409)
+    for i, entry in enumerate(bars):
+        if meters[i] != signature:
+            entry["meter"] = list(meters[i])
+        if i < len(techniques):
+            entry["cellTechniques"] = techniques[i]
+    return {"name": name, "total": total, "drums": DRUMS, "bars": bars,
+            "timeSignature": signature,
+            "dynamics": dyn_flat,
+            "grooveFeel": _groove_feel(name),
+            "source": grid_source(name), "warnings": (manifest.get("scoreWarnings", []) if grid_source(name) == "score" else warnings),
+            "cellsPerBar": cpb, "hasAudio": has_audio(name),
+            "hasVideo": root_video(name).is_file(),
+            "copiedCount": len(copied),
+            "tempo": get_tempo(name), "barBpm": _bar_bpm(name),
+            "trimToDrums": bool(manifest.get("trimToDrums", False)),
+            "systemBreaks": _system_breaks(name),
+            "loopRange": stored.get("loopRange") if stored else None,
+            "sourceTempo": source_tempo,
+            **score_meta}
+
+
+@app.get("/api/export-gp5")
+def export_gp5_ep(name: str):
+    """Export the song grid as a native Guitar Pro 5 drum track."""
+    name = valid_name(name)
+    if not name:
+        return JSONResponse({"err": "bad name"}, status_code=400)
+    try:
+        from export_gp5 import export_gp5 as _export
+        out = _export(name, root=ROOT)
+    except FileNotFoundError as e:
+        return JSONResponse({"err": str(e)}, status_code=404)
+    except ValueError as e:
+        # The score has something GP5 cannot carry without loss (an unrepresentable position, a
+        # name outside the format's legacy text encoding). Refuse rather than approximate.
+        return JSONResponse({"err": str(e)}, status_code=409)
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse({"err": str(e)}, status_code=500)
+    return FileResponse(str(out), media_type="application/octet-stream",
+                        filename=out.name)
+
+
+@app.get("/api/export-midi")
+def export_midi_ep(name: str):
+    """Export the song grid as a GM drum MIDI (openable in Guitar Pro/DAWs)."""
+    name = valid_name(name)
+    if not name:
+        return JSONResponse({"err": "bad name"}, status_code=400)
+    try:
+        from export_midi import export_midi as _export
+        out = _export(name, root=ROOT)
+    except FileNotFoundError as e:
+        return JSONResponse({"err": str(e)}, status_code=404)
+    except ValueError as e:
+        # Same rule as /api/song and /api/convert: data the format cannot carry exactly is refused.
+        return JSONResponse({"err": str(e)}, status_code=409)
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse({"err": str(e)}, status_code=500)
+    return FileResponse(str(out), media_type="audio/midi",
+                        filename=out.name)
+
+
+@app.get("/api/sounds")
+def sounds_list():
+    """Per-drum playable sound variants (curated 8 kits + builtin + user uploads)."""
+    out = {}
+    for drum in SOUND_FILE:
+        out[drum] = [
+            {"id": vid, "origin": "user" if str(p).startswith(str(USER_SOUND_DIR))
+             else "builtin"}
+            for vid, p in _sound_variant_paths(drum)
+        ]
+    kits = [kit_id for kit_id in DRUM_KITS if (DRUM_KITS_DIR / kit_id).is_dir()]
+    return {"sounds": out, "kits": kits}
+
+
+@app.post("/api/sound-upload")
+async def sound_upload(drum: str = Form(...), file: UploadFile = File(...),
+                       name: str = Form("")):
+    """Upload a custom drum sound (wav/mp3/ogg/...). Converted to mono mp3
+    via ffmpeg and stored under .cache/sounds (never touches the repo).
+    Returns the new variant id so the client can auto-select it."""
+    drum = drum.strip()
+    base = SOUND_FILE.get(drum)
+    if not base:
+        return JSONResponse({"ok": False, "error": "未知鼓件"}, status_code=400)
+    stem = base[:-len(".mp3")]
+    raw = await file.read()
+    if not raw:
+        return JSONResponse({"ok": False, "error": "空文件"}, status_code=400)
+    if len(raw) > 30 * 1024 * 1024:
+        return JSONResponse({"ok": False, "error": "文件过大（>30MB）"},
+                            status_code=413)
+    USER_SOUND_DIR.mkdir(parents=True, exist_ok=True)
+    # 变体名：用户命名（限安全字符）或时间戳；重名时带后缀避免覆盖
+    safe = re.sub(r"[^0-9A-Za-z_-]+", "-", str(name or "").strip()).strip("-")
+    vid = (safe or f"u{int(time.time() * 1000)}")[:40]
+    out = USER_SOUND_DIR / f"{stem}-{vid}.mp3"
+    i = 1
+    while out.exists():
+        out = USER_SOUND_DIR / f"{stem}-{vid}-{i}.mp3"
+        i += 1
+    vid = out.stem[len(stem) + 1:]
+    with tempfile.NamedTemporaryFile(suffix=Path(file.filename or "a").suffix
+                                     or ".bin", delete=False) as tf:
+        tf.write(raw)
+        tmp = Path(tf.name)
+    try:
+        r = subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-i", str(tmp), "-vn",
+             "-ac", "1", "-codec:a", "libmp3lame", "-q:a", "4", str(out)],
+            cwd=ROOT, capture_output=True, text=True, timeout=120)
+        if r.returncode != 0 or not out.exists():
+            out.unlink(missing_ok=True)
+            return JSONResponse(
+                {"ok": False, "error": "音频转换失败（ffmpeg）：" +
+                 (r.stderr or "")[:200]}, status_code=500)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return {"ok": True, "drum": drum, "variant": vid}
+
+
+@app.get("/api/sound")
+def sound(drum: str, variant: str = "", layer: str = "normal", technique: str = ""):
+    req_layer = layer.strip() if layer in DRUM_LAYERS else "normal"
+    req_variant = (variant or "").strip()
+    kit_headers = {"Cache-Control": "public, max-age=86400"}
+    if technique:
+        from scripts.studio.techniques import TECHNIQUES
+        spec = TECHNIQUES.get(drum, {}).get(technique)
+        if spec and req_variant.startswith("kit:") and req_variant[4:] in DRUM_KITS:
+            candidate = DRUM_KITS_DIR / req_variant[4:] / f"{spec[0]}.mp3"
+            if candidate.is_file():
+                return FileResponse(str(candidate), media_type="audio/mpeg", headers=kit_headers)
+        return JSONResponse({"err": "no technique sound"}, status_code=404)
+    if req_variant.startswith("kit:"):
+        kit_id = req_variant[4:]
+        base = SOUND_FILE.get(drum)
+        if kit_id in DRUM_KITS and base:
+            stem = base[:-len(".mp3")]
+            kit_dir = DRUM_KITS_DIR / kit_id
+            candidate = kit_dir / f"{stem}-{req_layer}.mp3"
+            if not candidate.is_file():
+                candidate = kit_dir / f"{stem}-normal.mp3"
+            if candidate.is_file():
+                return FileResponse(str(candidate), media_type="audio/mpeg", headers=kit_headers)
+        return JSONResponse({"err": "no sound"}, status_code=404)
+
+    for vid, p in _sound_variant_paths(drum):
+        if vid == req_variant:
+            if p.exists():
+                return FileResponse(str(p), media_type="audio/mpeg")
+            break
+    return JSONResponse({"err": "no sound"}, status_code=404)
+
+
+@app.get("/api/audio")
+def audio(name: str):
+    name = valid_name(name)
+    if not name:
+        return JSONResponse({"err": "bad name"}, status_code=400)
+    mp3 = audio_mp3(name)
+    if not mp3.exists():
+        src = root_video(name)
+        if src.exists():
+            extract_audio(name, src)
+    if mp3.exists():
+        return FileResponse(str(mp3), media_type="audio/mpeg")
+    return JSONResponse({"err": "no audio"}, status_code=404)
+
+
+@app.get("/api/video")
+def video(name: str, request: Request):
+    """Stream the song's source mp4 for the bar video preview. Range-aware
+    (206 partial content) so <video> can seek to a bar's timestamp without
+    downloading the whole file first."""
+    name = valid_name(name)
+    if not name:
+        return JSONResponse({"err": "bad name"}, status_code=400)
+    p = root_video(name)
+    if not p.exists():
+        return JSONResponse({"err": "no video"}, status_code=404)
+    size = p.stat().st_size
+    range_hdr = request.headers.get("range")
+    m = re.match(r"bytes=(\d*)-(\d*)", range_hdr or "")
+    if m and (m.group(1) or m.group(2)):
+        start = int(m.group(1) or 0)
+        end = int(m.group(2)) if m.group(2) else size - 1
+        end = min(end, size - 1)
+        if start >= size or start > end:
+            return Response(status_code=416,
+                            headers={"Content-Range": f"bytes */{size}"})
+        with open(p, "rb") as fh:
+            fh.seek(start)
+            chunk = fh.read(end - start + 1)
+        return Response(content=chunk, status_code=206, media_type="video/mp4",
+                        headers={"Content-Range": f"bytes {start}-{end}/{size}",
+                                 "Accept-Ranges": "bytes"})
+    return FileResponse(str(p), media_type="video/mp4",
+                        headers={"Accept-Ranges": "bytes"})
+
+
+# --- isolated drum-stem playback (Demucs + Jarredou MDX23C) ------------------
+STEM_LABELS = ["kick", "snare", "toms", "hh", "ride", "crash"]
+_JARREDOU_COMPLETE_MARKER = ".jarredou-complete"
+
+
+def drum_kit_dir(name):
+    return song_dir(name) / "drum_kit"
+
+
+def stem_wav(name, label):
+    """Resolve the Jarredou output wav for one stem label. The audio-separator
+    package names files '<input-stem>_(<label>)_MDX23C-DrumSep-aufr33-jarredou.wav';
+    the input stem is 'drums' so the prefix is 'drums_'."""
+    kit = drum_kit_dir(name)
+    if not kit.exists():
+        return None
+    matches = list(kit.glob(f"*({label})_*.wav"))
+    return matches[0] if matches else None
+
+
+def _separate_stems_thread(name, drums_only=False):
+    """Background: Demucs drum separation -> Jarredou 6-stem split. Reports
+    progress via set_status so pollJob can show it. Output wavs land in
+    music/<name>/drum_kit/ (per the feature spec — stems live beside the song).
+    drums_only stops after Demucs (the full separated drum track listeners
+    asked for) and skips the slower Jarredou kit split."""
+    try:
+        set_status(name, "分离鼓件：提取鼓轨（Demucs）", 5)
+        # audio-separator's default model_file_dir is "/tmp/audio-separator-models/",
+        # which on Windows resolves to a drive-relative C:\tmp\... that may differ
+        # from the system temp where models actually get cached. Pin it to the
+        # real system temp so a downloaded Jarredou model is reused, not re-fetched.
+        import tempfile as _tempfile
+        _model_dir = str(Path(_tempfile.gettempdir()) / "audio-separator-models")
+        Path(_model_dir).mkdir(parents=True, exist_ok=True)
+        os.environ["AUDIO_SEPARATOR_MODEL_DIR"] = _model_dir
+        from drummer_adt.separate_drums import separate_drums
+        from drummer_adt.separate_drum_kit import separate_drum_kit
+
+        sdir = song_dir(name)
+        sdir.mkdir(parents=True, exist_ok=True)
+        drums_wav = sdir / "drums.wav"
+        if not drums_wav.exists():
+            src = audio_mp3(name)
+            if not src.exists():
+                set_status(name, "失败：缺少音频", 0, error="no audio")
+                return
+            separate_drums(src, drums_wav)
+
+        if drums_only:
+            set_status(name, "完成", 100)
+            return
+        set_status(name, "分离鼓件：拆分各部件（Jarredou）", 50)
+        kit = drum_kit_dir(name)
+        kit.mkdir(parents=True, exist_ok=True)
+        # cache-guard: a complete kit is never re-split
+        marker = kit / _JARREDOU_COMPLETE_MARKER
+        if marker.exists() and all(stem_wav(name, l) for l in STEM_LABELS):
+            set_status(name, "完成", 100)
+            return
+        marker.unlink(missing_ok=True)
+        separate_drum_kit(drums_wav, kit)
+        marker.touch()
+        set_status(name, "完成", 100)
+    except Exception as e:  # noqa: BLE001
+        set_status(name, "分离失败", 0, error=str(e))
+
+
+@app.get("/api/stem-status")
+def stem_status(name: str):
+    """Which stem wavs are already cached for this song. 'drums' is the full
+    Demucs-separated drum mix (music/<name>/drums.wav), offered alongside the
+    six Jarredou kit stems."""
+    name = valid_name(name)
+    if not name:
+        return JSONResponse({"err": "bad name"}, status_code=400)
+    have = [l for l in STEM_LABELS if stem_wav(name, l)]
+    if (song_dir(name) / "drums.wav").exists():
+        have.append("drums")
+    return {"name": name, "stems": have,
+            "complete": len([l for l in have if l in STEM_LABELS]) == len(STEM_LABELS)}
+
+
+@app.post("/api/separate-stems")
+async def separate_stems(req: Request):
+    """Trigger (idempotent) drum-stem separation. Returns immediately; the
+    frontend polls /api/status for progress. {"stem": "drums"} runs only the
+    Demucs pass (full drum track), skipping the Jarredou kit split."""
+    d = await req.json()
+    name = valid_name(Path(str(d.get("name") or "")).stem)
+    drums_only = str(d.get("stem") or "") == "drums"
+    if not name:
+        return JSONResponse({"ok": False, "error": "名称不合法"}, status_code=400)
+    if not audio_mp3(name).exists() and not root_video(name).exists():
+        return JSONResponse({"ok": False, "error": "缺少音频/视频"}, status_code=404)
+    with LOCK:
+        if JOBS.get(name, {}).get("pct", 100) < 100:
+            return JSONResponse({"ok": False, "error": "该歌曲已有任务进行中"},
+                                status_code=409)
+    # if already complete, nothing to do
+    if drums_only:
+        if (song_dir(name) / "drums.wav").exists():
+            return {"ok": True, "name": name, "cached": True}
+    elif all(stem_wav(name, l) for l in STEM_LABELS):
+        return {"ok": True, "name": name, "cached": True}
+    threading.Thread(target=_separate_stems_thread, args=(name, drums_only),
+                     daemon=True).start()
+    return {"ok": True, "name": name, "cached": False}
+
+
+@app.get("/api/stem")
+def stem(name: str, stem: str):
+    """Stream one isolated drum-stem wav."""
+    name = valid_name(name)
+    stem = (stem or "").strip().lower()
+    if not name or (stem != "drums" and stem not in STEM_LABELS):
+        return JSONResponse({"err": "bad request"}, status_code=400)
+    if stem == "drums":
+        wav = song_dir(name) / "drums.wav"
+    else:
+        wav = stem_wav(name, stem)
+    if wav and wav.exists():
+        return FileResponse(str(wav), media_type="audio/wav")
+    return JSONResponse({"err": "stem not found (POST /api/separate-stems first)"},
+                        status_code=404)
+
+
+@app.get("/api/consensus")
+def consensus(name: str):
+    """Structural-consensus review for the CURRENT grid: groove clusters,
+    near-unanimous fill/prune suggestions, and the contested cells a human
+    should actually look at (with firing-bar evidence). Empirically (see
+    openspec 2026-06-12-consensus-adjudication) auto-applying beyond the
+    near-unanimous suggestions cannot gain accuracy — the value is review
+    FOCUS: ~20-50 cells instead of every cell."""
+    name = valid_name(name)
+    if not name:
+        return JSONResponse({"err": "bad name"}, status_code=400)
+    try:
+        grid, total = load_grid(name)
+    except Exception:
+        return JSONResponse({"err": "no grid"}, status_code=404)
+    eff = _effective_total(name)
+    if eff:
+        total = eff
+    from drummer_adt.consensus import consensus_review
+    cpb = cells_per_bar(name)
+    g01 = [[1 if v else 0 for v in row[: total * cpb]] for row in grid]
+    review = consensus_review(g01, DRUMS, cpb, total)
+    return {"name": name, "total": total, **review}
+
+
+@app.get("/api/detect-tempo")
+def detect_tempo(name: str):
+    name = valid_name(name)
+    if not name:
+        return JSONResponse({"err": "bad name"}, status_code=400)
+    detect_beats(name)            # runs/caches the ADT tracker (slow first time)
+    return get_tempo(name)
+
+
+@app.get("/api/img")
+def img(name: str, bar: int):
+    name = valid_name(name)
+    if not name:
+        return JSONResponse({"err": "bad name"}, status_code=400)
+    d = "bars"
+    p = ROOT / "music" / name / d / f"bar{int(bar):03d}.png"
+    if p.exists():
+        return FileResponse(str(p))
+    return JSONResponse({"err": "no image"}, status_code=404)
+
+
+@app.get("/api/fullscore")
+def fullscore(name: str):
+    name = valid_name(name)
+    if not name:
+        return JSONResponse({"err": "bad name"}, status_code=400)
+    p = build_full_score(name)
+    if p and p.exists():
+        return FileResponse(str(p))
+    return JSONResponse({"err": "no full score"}, status_code=404)
+
+
+_tuplet_span = _notation_data.tuplet_span
+_normalize_tuplet_beats = _notation_data.normalize_tuplet_beats
+_present_tuplets = _notation_data.present_tuplets
+_normalize_dynamics = _notation_data.normalize_dynamics
+_present_dynamics = _notation_data.present_dynamics
+_bar_tuplets_export = _notation_data.bar_tuplets_export
+_normalize_system_breaks = _notation_data.normalize_system_breaks
+
+
+def _saved_dynamics(name, total_bars):
+    """Flat dynamics overlays for a song: top-level annotated 'dynamics',
+    with legacy per-bar bars[].dynamics migrated in when absent."""
+    cpb = cells_per_bar(name)
+    ann = song_dir(name) / "annotated_grid.json"
+    if not ann.exists() and grid_source(name) == "score":
+        ann = song_dir(name) / "omr_grid.json"
+    if not ann.exists():
+        return []
+    try:
+        d = json.loads(ann.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    flat = d.get("dynamics")
+    if isinstance(flat, list) and flat:
+        return _present_dynamics(flat, total_bars, cpb)
+    out = []
+    for bi, b in enumerate(d.get("bars") or []):
+        if not isinstance(b, dict):
+            continue
+        for e in _present_dynamics(b.get("dynamics") or [], 1, cpb):
+            out.append({**e, "start": bi * cpb + e["start"]})
+    out.sort(key=lambda x: x["start"])
+    return out
+
+
+def _system_breaks(name):
+    ann = song_dir(name) / "annotated_grid.json"
+    if not ann.exists() and grid_source(name) == "score":
+        ann = song_dir(name) / "omr_grid.json"
+    if ann.exists():
+        try:
+            return _normalize_system_breaks(
+                json.loads(ann.read_text(encoding="utf-8")).get("systemBreaks"))
+        except Exception:
+            pass
+    return []
+
+
+def _normalize_groove_feel(value):
+    if value is None or value == "":
+        return "straight"
+    if value in ("straight", "shuffle-8"):
+        return value
+    raise ValueError(f"Unsupported grooveFeel: {value}")
+
+
+def _groove_feel(name):
+    for cand in (song_dir(name) / "annotated_grid.json", song_dir(name) / "omr_grid.json"):
+        if not cand.exists():
+            continue
+        try:
+            v = json.loads(cand.read_text(encoding="utf-8")).get("grooveFeel")
+            if v in ("straight", "shuffle-8"):
+                return v
+        except Exception:
+            pass
+    return "straight"
+
+
+_UNSET_SOURCE_TEMPO = object()
+
+
+def _write_annotated(name, grid, total, bpm=None, offsetMs=None, ts=None, barBpm=None,
+                     bars=None, dynamics=None, subtitle=None, author=None,
+                     score_title=None, system_breaks=None, groove_feel=None, meter=None, loop_range=None,
+                     source_tempo=_UNSET_SOURCE_TEMPO):
+    from scripts.studio.meter import bar_widths, checked_meter, grid_stride
+    # The meter decides the grid stride: `ts` alone still means an x/4 meter, so older clients
+    # keep working, while `meter` carries the note value (6/8 stays 6/8).
+    if ts is not None and (type(ts) is not int or not 1 <= ts <= 16):
+        raise ValueError("拍号不合法 / invalid time signature")
+    base = checked_meter(meter, "拍号 / time signature") if meter is not None else [int(ts or 4), 4]
+    if ts is not None and base[0] != ts:
+        raise ValueError("拍号不一致 / ts and timeSignature disagree")
+    if type(total) is not int or total < 1:
+        raise ValueError("网格小节数或鼓件数量不合法")
+    # Every bar's meter: its own override, else the score default. Everything else derives from it.
+    overrides = [(bi, checked_meter(b.get("meter"), f"bar {bi + 1} meter"))
+                 for bi, b in enumerate(bars or []) if isinstance(b, dict) and b.get("meter") is not None]
+    meters = [base] * total
+    for bi, override in overrides:
+        if bi >= total:
+            raise ValueError(f"bar {bi + 1} meter: no such bar")
+        meters[bi] = override
+    widths = bar_widths(meters)
+    # `cellsPerBar` is derived, never trusted: it is always exactly the widest bar.
+    cpb = grid_stride(meters)
+    if len(grid) != len(DRUMS):
+        raise ValueError("网格小节数或鼓件数量不合法")
+    if any(len(row) != total * cpb or any(type(v) is not int or not 0 <= v <= 14 for v in row) for row in grid):
+        raise ValueError("网格长度或音符状态不合法")
+    # A padded column is not part of the bar, so a note there has nowhere to exist.
+    for bi, width in enumerate(widths):
+        if any(any(row[bi * cpb + c] for c in range(width, cpb)) for row in grid):
+            raise ValueError(f"第 {bi + 1} 小节的拍号为 {meters[bi][0]}/{meters[bi][1]}，"
+                             f"该小节只有 {width} 格，填充格内不能有音符 / "
+                             f"bar {bi + 1} is {meters[bi][0]}/{meters[bi][1]} and holds {width} cells")
+    from scripts.performance import song_performance, validate_performance, has_advanced_performance
+    from scripts.studio.meter import bar_meters, quarter_notes_per_bar
+    performance = song_performance(song_dir(name))
+    previous = song_dir(name) / "annotated_grid.json"
+    if has_advanced_performance(performance) and previous.exists():
+        original = json.loads(previous.read_text(encoding="utf-8"))
+        was = bar_meters(original, original.get("total"))
+        # The grid editor can neither draw nor play advanced attacks, so a structural edit that
+        # would leave one outside its bar is refused before anything is written. A bar only puts
+        # an attack at risk when it gets shorter than that attack's position: narrowing a bar that
+        # holds no such attack, and widening any bar, are safe and allowed.
+        from fractions import Fraction
+
+        def cropped(event):
+            bar, q = event.get("bar"), event.get("q")
+            if type(bar) is not int or not 0 <= bar < min(total, len(was)) or not isinstance(q, str):
+                return False
+            try:
+                n, d = map(int, q.split("/"))
+                at = Fraction(n, d)
+            except (ValueError, ZeroDivisionError):
+                return False
+            return at < quarter_notes_per_bar(was[bar]) and at >= quarter_notes_per_bar(meters[bar])
+        events = performance.get("events") if isinstance(performance, dict) else None
+        if total != original.get("total") or any(
+                cropped(event) for event in (events if isinstance(events, list) else [])
+                if isinstance(event, dict)):
+            raise ValueError("高级演奏数据已保留；当前编辑器不支持缩小此谱的小节结构或拍号 / Advanced performance: structural edits that shorten a bar require a compatible editor")
+    # Each attack is checked against the real length of the bar it is in, not just the default
+    # meter, so narrowing one bar cannot leave an attack outside its bar.
+    validate_performance(performance, total, base, bar_meters=meters)
+    ann = song_dir(name) / "annotated_grid.json"
+    payload = {"grid": grid, "total": total, "drums": DRUMS,
+               "savedAt": int(time.time() * 1000), "cellsPerBar": cpb}
+    from scripts.studio.source_tempo import checked_source_tempo
+    if source_tempo is _UNSET_SOURCE_TEMPO:
+        source_tempo = _stored_source_tempo(name, _stored_doc(name))
+    payload["sourceTempo"] = checked_source_tempo(source_tempo, total)
+    if performance is not None:
+        payload["performance"] = performance
+    if bpm:
+        payload["bpm"] = _round_bpm(bpm)
+    if offsetMs is not None:
+        payload["offsetMs"] = int(offsetMs)
+    if ts:
+        payload["ts"] = int(ts)
+    # Written only when the client stated a note value, so an x/4 save keeps its old shape.
+    if meter is not None:
+        payload["timeSignature"] = base
+    if barBpm:
+        payload["barBpm"] = {str(int(k)): _round_bpm(v) for k, v in barBpm.items()}
+    # 力度渐变：全局扁平（可跨小节）。旧客户端把每小节 dynamics 挂在
+    # bars 条目里 —— 拼接迁移成扁平后再入库
+    flat = list(_normalize_dynamics(dynamics or [], total, cpb))
+    from scripts.studio.techniques import stored_techniques, validate_local_techniques
+    if not any("cellTechniques" in b for b in (bars or [])):
+        previous_doc = _stored_doc(name)
+        if previous_doc and stored_techniques(song_dir(name), previous_doc.get("bars") or [],
+                                             grid, DRUMS, cpb, meters):
+            raise ValueError("The score has cell techniques; refresh the editor before saving")
+    if bars:
+        norm_bars = []
+        for bi, b in enumerate(bars):
+            entry = {"imgBar": int(b.get("imgBar", 0) or 0),
+                     "mr": int(b.get("mr", 0)), "ins": bool(b.get("ins", False))}
+            # A bar's own meter is kept only when it differs from the score default, the way
+            # drummer stores `barTimeSignatures`.
+            if bi < total and meters[bi] != base:
+                entry["meter"] = list(meters[bi])
+            width = widths[bi] if bi < total else 0
+            tups = _normalize_tuplet_beats(b.get("tuplets"), grid, bar_index=bi, cpb=cpb, width=width)
+            # mr = 小节跨度（>1 = 一卡跨多小节），跨小节卡无法承载 16-cell
+            # 连音范围；旧数据的 mr=1 等于普通小节，归一为 0 后不冲突
+            entry["mr"] = int(entry["mr"]) if int(entry["mr"]) > 1 else 0
+            if tups and entry["mr"]:
+                raise ValueError(f"bar {bi + 1}: tuplets conflict with multi-rest")
+            if tups:
+                entry["tuplets"] = tups
+            if "cellTechniques" in b:
+                entry["cellTechniques"] = validate_local_techniques(b["cellTechniques"], grid, DRUMS,
+                                                                    bi, cpb, width)
+            legacy = b.get("dynamics")
+            if legacy:
+                for e in _normalize_dynamics(legacy, 1, cpb):
+                    flat.append({**e, "start": bi * cpb + e["start"]})
+            norm_bars.append(entry)
+        payload["bars"] = norm_bars
+    if flat:
+        payload["dynamics"] = _normalize_dynamics(flat, total, cpb)
+    if system_breaks:
+        payload["systemBreaks"] = _normalize_system_breaks(system_breaks)
+    loop = checked_loop_range(loop_range, total)
+    if loop:
+        payload["loopRange"] = loop
+    payload["grooveFeel"] = _normalize_groove_feel(groove_feel) if groove_feel is not None else _groove_feel(name)
+    payload.update(_normalize_score_metadata(subtitle, author, score_title))
+    from scripts.omr_studio_import import atomic_write, encoded
+    atomic_write(ann, encoded(payload))
+    return ann
+
+
+@app.post("/api/save")
+async def save(req: Request):
+    d = await req.json()
+    name = valid_name(d.get("name"))
+    if not name:
+        return JSONResponse({"ok": False, "error": "名称不合法"}, status_code=400)
+    grid = d["grid"]; total = d["total"]
+    try:
+        ann = _write_annotated(name, grid, total, d.get("bpm"), d.get("offsetMs"), d.get("ts"),
+                               d.get("barBpm"), d.get("bars"), dynamics=d.get("dynamics"),
+                               subtitle=d.get("subtitle"), author=d.get("author"),
+                               score_title=d.get("scoreTitle"), system_breaks=d.get("systemBreaks"),
+                               groove_feel=d.get("grooveFeel"), meter=d.get("meter"), loop_range=d.get("loopRange"),
+                               source_tempo=d.get("sourceTempo", _UNSET_SOURCE_TEMPO))
+    except ValueError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    write_manifest(name, annotatedGrid=str(ann.relative_to(ROOT)), reviewStatus="in_review")
+    return {"ok": True}
+
+
+@app.post("/api/export")
+async def export(req: Request):
+    d = await req.json()
+    name = valid_name(d.get("name"))
+    if not name:
+        return JSONResponse({"ok": False, "error": "名称不合法"}, status_code=400)
+    grid = d["grid"]; total = d["total"]
+    try:
+        ann = _write_annotated(name, grid, total, d.get("bpm"), d.get("offsetMs"), d.get("ts"),
+                               d.get("barBpm"), d.get("bars"), dynamics=d.get("dynamics"),
+                               subtitle=d.get("subtitle"), author=d.get("author"),
+                               score_title=d.get("scoreTitle"), system_breaks=d.get("systemBreaks"),
+                               groove_feel=d.get("grooveFeel"), meter=d.get("meter"), loop_range=d.get("loopRange"),
+                               source_tempo=d.get("sourceTempo", _UNSET_SOURCE_TEMPO))
+        out, info = build_zip(name, grid, total,
+                              bpm_override=d.get("bpm"), offset_override=d.get("offsetMs"),
+                              bar_bpm=d.get("barBpm"))
+    except ValueError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=500)
+    write_manifest(name, annotatedGrid=str(ann.relative_to(ROOT)),
+                   reviewStatus="exported", zip=str(out.relative_to(ROOT)),
+                   bpm=info["bpm"], offsetMs=info["offsetMs"])
+    return {"ok": True, "path": str(out.relative_to(ROOT)), "download": "/api/document?name=" + urllib.parse.quote(name, safe=""), **info}
+
+
+@app.post("/api/delete-song")
+async def delete_song(req: Request):
+    """Fully delete a song: video, audio, recognition outputs, human
+    annotation and all per-song caches. Irreversible — the frontend asks
+    for explicit confirmation before calling."""
+    d = await req.json()
+    name = valid_name(Path(str(d.get("name") or "")).stem)
+    if not name:
+        return JSONResponse({"ok": False, "error": "名称不合法"}, status_code=400)
+    import shutil
+    targets = [
+        root_video(name),                        # music/<name>.mp4
+        song_dir(name),                          # music/<name>/ (audio, grids, bars…)
+        upload_video(name),                      # .cache/omr_uploads/<name>.mp4
+        ROOT / ".cache" / "adt_studio" / name,   # ADT workdir (stems/midi/beats)
+        ROOT / ".cache" / "omr_bars" / name,     # Audiveris row cache
+        ROOT / ".cache" / "omr" / name,          # video frames
+        full_score_path(name),                   # stitched full-score render
+    ]
+    removed, errors = [], []
+    for t in targets:
+        try:
+            if t.is_dir():
+                shutil.rmtree(t)
+                removed.append(str(t.relative_to(ROOT)))
+            elif t.exists():
+                t.unlink()
+                removed.append(str(t.relative_to(ROOT)))
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{t.name}: {e}")
+    with LOCK:
+        JOBS.pop(name, None)
+    return {"ok": not errors, "removed": removed, "errors": errors}
+
+
+@app.post("/api/rename")
+async def rename_song(req: Request):
+    """Rename a song: move its video, directory and every per-song cache to a
+    new name. Mirrors the delete-song target list so nothing is orphaned.
+    Refuses if the song is busy (processing) or the new name already exists."""
+    d = await req.json()
+    old = valid_name(Path(str(d.get("old") or "")).stem)
+    new = valid_name(str(d.get("new") or ""))
+    if not old or not new:
+        return JSONResponse({"ok": False, "error": "名称不合法"}, status_code=400)
+    if old == new:
+        return {"ok": True, "new": new}
+    with LOCK:
+        if JOBS.get(old, {}).get("pct", 100) < 100:
+            return JSONResponse({"ok": False, "error": "该歌曲正在处理，无法重命名"},
+                                status_code=409)
+    # reject if the new name already exists (song dir or video)
+    if song_dir(new).exists() or root_video(new).exists():
+        return JSONResponse({"ok": False, "error": "新名称已存在"}, status_code=409)
+    import shutil
+    # music/<old>.audio.mp3 lives INSIDE the song dir; rename it after the dir
+    # move so the inner path stays consistent with the new dir name.
+    targets = [
+        root_video(old),                              # music/<old>.mp4
+        upload_video(old),                            # .cache/omr_uploads/<old>.mp4
+        ROOT / ".cache" / "adt_studio" / old,         # ADT workdir (stems/midi/beats)
+        ROOT / ".cache" / "omr_bars" / old,           # Audiveris row cache
+        ROOT / ".cache" / "omr" / old,                # video frames
+        full_score_path(old),                         # stitched full-score render
+    ]
+    moved, errors = [], []
+    for old_t in targets:
+        if not old_t.exists():
+            continue
+        new_t = old_t.with_name(old_t.name.replace(old, new))
+        try:
+            old_t.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(old_t), str(new_t))
+            moved.append(str(new_t.relative_to(ROOT)))
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{old_t.name}: {e}")
+    # the song directory itself (music/<old>/ -> music/<new>/)
+    if song_dir(old).exists():
+        try:
+            shutil.move(str(song_dir(old)), str(song_dir(new)))
+            moved.append(str(song_dir(new).relative_to(ROOT)))
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{song_dir(old).name}/: {e}")
+    # rename the inner <old>.audio.mp3 -> <new>.audio.mp3 so audio_mp3(new)
+    # resolves correctly. Any other inner artifact keeps its name.
+    old_audio = song_dir(new) / f"{old}.audio.mp3"
+    if old_audio.exists():
+        try:
+            shutil.move(str(old_audio), str(audio_mp3(new)))
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{old_audio.name}: {e}")
+    if not errors:
+        # rewrite path references inside omr_manifest.json so mp3/grid/zip/etc.
+        # point at the new name. write_manifest() takes `name` positionally to
+        # locate the file, so do the string rewrite on the loaded dict instead
+        # of passing a conflicting `name=` kwarg.
+        import json as _json
+        mpath = song_dir(new) / "omr_manifest.json"
+        if mpath.exists():
+            try:
+                mdata = _json.loads(mpath.read_text(encoding="utf-8"))
+                rewrote = False
+                for k, v in list(mdata.items()):
+                    if isinstance(v, str) and old in v:
+                        mdata[k] = v.replace(old, new)
+                        rewrote = True
+                if rewrote:
+                    mdata["updatedAt"] = int(time.time() * 1000)
+                    mpath.write_text(_json.dumps(mdata, ensure_ascii=False, indent=2),
+                                     encoding="utf-8")
+            except Exception:  # noqa: BLE001
+                pass
+        # 曲名与动态鼓谱标题保持一致：重命名后同步 annotated_grid 里的标题
+        ann_path = song_dir(new) / "annotated_grid.json"
+        if ann_path.exists():
+            try:
+                adata = _json.loads(ann_path.read_text(encoding="utf-8"))
+                if adata.get("scoreTitle") != new:
+                    adata["scoreTitle"] = new
+                    ann_path.write_text(
+                        _json.dumps(adata, ensure_ascii=False, indent=2),
+                        encoding="utf-8")
+            except Exception:  # noqa: BLE001
+                pass
+        with LOCK:
+            JOBS.pop(old, None)
+    return {"ok": not errors, "new": new, "moved": moved, "errors": errors}
+
+
+@app.post("/api/delete-annotated")
+async def delete_annotated(req: Request):
+    d = await req.json()
+    name = valid_name(d.get("name"))
+    if not name:
+        return JSONResponse({"ok": False, "error": "名称不合法"}, status_code=400)
+    from scripts import omr_studio_original as originals
+    try:
+        return originals.restore_original(sys.modules[__name__], name)
+    except originals.ImportFailure as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=exc.status)
+    except (OSError, ValueError, KeyError) as exc:
+        return JSONResponse({"ok": False, "error": "原始文件读取或恢复失败：" + str(exc)}, status_code=500)
+
+
+@app.post("/api/lan/receive/start")
+def lan_receive_start():
+    from scripts.studio import lan_share
+    studio = sys.modules[__name__]
+    return lan_share.get_manager(studio).receiver.start(studio)
+
+
+@app.post("/api/lan/receive/stop")
+def lan_receive_stop():
+    from scripts.studio import lan_share
+    studio = sys.modules[__name__]
+    return lan_share.get_manager(studio).receiver.stop()
+
+
+@app.get("/api/lan/receive/status")
+def lan_receive_status():
+    from scripts.studio import lan_share
+    studio = sys.modules[__name__]
+    return lan_share.get_manager(studio).receiver.status()
+
+
+@app.post("/api/lan/receive/respond")
+async def lan_receive_respond(req: Request):
+    from scripts.studio import lan_share
+    d = await req.json()
+    offer_id = str(d.get("offerId") or "")
+    accept = bool(d.get("accept"))
+    studio = sys.modules[__name__]
+    ok = lan_share.get_manager(studio).receiver.respond(offer_id, accept)
+    if not ok:
+        return JSONResponse({"ok": False, "error": "无效或已过期的接收请求"}, status_code=404)
+    return {"ok": True}
+
+
+@app.post("/api/lan/broadcast/start")
+async def lan_broadcast_start(req: Request):
+    from scripts.studio import lan_share
+    d = await req.json()
+    name = valid_name(d.get("name"))
+    if not name:
+        return JSONResponse({"error": "名称不合法"}, status_code=400)
+    studio = sys.modules[__name__]
+    mgr = lan_share.get_manager(studio)
+    try:
+        return mgr.broadcaster.start(studio, name, exclude_token=mgr.receiver.status().get("token", ""))
+    except FileNotFoundError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+
+
+@app.get("/api/lan/broadcast/status")
+def lan_broadcast_status(jobId: str):
+    from scripts.studio import lan_share
+    studio = sys.modules[__name__]
+    st = lan_share.get_manager(studio).broadcaster.status(jobId)
+    if st is None:
+        return JSONResponse({"error": "广播任务不存在"}, status_code=404)
+    return st
+
+
+@app.post("/api/lan/broadcast/cancel")
+async def lan_broadcast_cancel(req: Request):
+    from scripts.studio import lan_share
+    try:
+        d = await req.json()
+    except Exception:  # noqa: BLE001
+        d = {}
+    studio = sys.modules[__name__]
+    ok = lan_share.get_manager(studio).broadcaster.cancel(d.get("jobId"))
+    return {"ok": ok}
+
+
+from scripts.desktop_api import install as install_desktop
+install_desktop(app, sys.modules[__name__])
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "8731"))
+    print(f"OMR Studio -> http://127.0.0.1:{port}")
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

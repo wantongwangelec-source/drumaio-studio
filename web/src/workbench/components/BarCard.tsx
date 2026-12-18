@@ -1,0 +1,427 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Image as ImageIcon, MoreHorizontal, Play, Square } from "lucide-react";
+import {
+  type CellState,
+  type DynamicsMode,
+  type PatternDynamics,
+  type PatternTuplet,
+  type TimeSignature,
+  type TupletHitKind,
+} from "../../drummer-shared/types/pattern";
+import type { CursorStepMode } from "../../drummer-shared/utils/cursor";
+import { sameMeter, sixteenthSteps } from "../../drummer-shared/domain/meter";
+import { barNotationDynamics, type NotationDynamic } from "../../drummer-shared/utils/notationDynamics";
+import { TECHNIQUE_MARKS, type DrumTechnique } from "../../drummer-shared/domain/techniques";
+import { DrumGrid, type MarqueeRange } from "../../drummer-shared/components/DrumGrid/DrumGrid";
+import { VexFlowStave } from "../../drummer-shared/components/VexFlowStave/VexFlowStave";
+import { studioApi, type BarMeta } from "../api/client";
+import { tPair, tr, type Lang } from "../i18n";
+import { Badge, Button, ModalDialog } from "../ui";
+import { BarSourceVideo } from "./BarSourceVideo";
+import { MeterPopover, meterLabel } from "./MeterPopover";
+
+const EDITOR_STAVE_HEIGHT = 168;
+const EMPTY_TUPLETS: PatternTuplet[] = [];
+const EMPTY_NOTATION_DYNAMICS: NotationDynamic[] = [];
+
+export interface BarCardProps {
+  lang: Lang;
+  songName: string;
+  barIndex: number;
+  barMeta: BarMeta;
+  drums: string[];
+  barGrid: CellState[][];
+  cellsPerBar: number;
+  timeSignature: TimeSignature;
+  prevTimeSignature?: TimeSignature;
+  hasMeterOverride?: boolean;
+  totalBars?: number;
+  globalBpm: number;
+  barBpm?: number;
+  dynamics: PatternDynamics[];
+  showNotation: boolean;
+  naturalSpacing?: boolean;
+  showSource: boolean;
+  sourceKind?: "image" | "video";
+  sourceStart?: number;
+  readSourceTime?: () => number | undefined;
+  playRate?: number;
+  playingCell: number | null;
+  cursorStep?: CursorStepMode;
+  readCursorCell?: () => number | null;
+  auditioning: boolean;
+  selectedCell: { drum: number; cell: number } | null;
+  marquee: MarqueeRange | null;
+  consensusMarks?: Record<string, "add" | "drop">;
+  canPaste?: boolean;
+  canDelete?: boolean;
+  compact?: boolean;
+  showDrumIcons?: boolean;
+  isFocused?: boolean;
+  hasSystemBreak?: boolean;
+  onBarBpmChange: (barIndex: number, bpm: number | undefined) => void;
+  onBarMeterChange?: (barIndex: number, meter: TimeSignature | null) => void;
+  onAuditionBar: (barIndex: number) => void;
+  onCopyBar?: (barIndex: number) => void;
+  onPasteBar?: (barIndex: number) => void;
+  onInsertBarAfter?: (barIndex: number) => void;
+  onDeleteBar?: (barIndex: number) => void;
+  onCellChange: (barIndex: number, drumIdx: number, cellIdx: number, nextState: CellState) => void;
+  onTupletSlotChange: (
+    barIndex: number,
+    tupletIdx: number,
+    slot: number,
+    drum: string,
+    nextKind: TupletHitKind | 0,
+  ) => void;
+  onApplyTuplet?: (count: number) => void;
+  onApplyDynamics?: (mode: DynamicsMode) => void;
+  onSelectCell: (barIndex: number, drumIdx: number, cellIdx: number) => void;
+  onMarqueeChange: (range: MarqueeRange | null) => void;
+  onPreviewDrum: (drum: string) => void;
+  onSeekCell: (barIndex: number, cellIdx: number) => void;
+  onBarContextMenu?: (barIndex: number, e: React.MouseEvent) => void;
+  onCellContextMenu?: (barIndex: number, drumIdx: number, cellIdx: number, e: React.MouseEvent) => void;
+  onDrumLabelContextMenu?: (barIndex: number, drumIdx: number, drum: string, e: React.MouseEvent) => void;
+  onFocusBar?: (barIndex: number) => void;
+}
+
+export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
+  lang,
+  songName,
+  barIndex,
+  barMeta,
+  drums,
+  barGrid,
+  cellsPerBar,
+  timeSignature,
+  prevTimeSignature,
+  hasMeterOverride = false,
+  totalBars,
+  globalBpm,
+  barBpm,
+  dynamics,
+  showNotation,
+  naturalSpacing = false,
+  showSource,
+  sourceKind,
+  sourceStart = 0,
+  readSourceTime,
+  playRate = 1,
+  showDrumIcons = false,
+  playingCell,
+  cursorStep = "sixteenth",
+  readCursorCell,
+  auditioning,
+  selectedCell,
+  marquee,
+  consensusMarks,
+  compact = true,
+  isFocused = false,
+  hasSystemBreak = false,
+  onBarBpmChange,
+  onBarMeterChange,
+  onAuditionBar,
+  onCellChange,
+  onTupletSlotChange,
+  onApplyTuplet,
+  onApplyDynamics,
+  onSelectCell,
+  onMarqueeChange,
+  onPreviewDrum,
+  onSeekCell,
+  onBarContextMenu,
+  onCellContextMenu,
+  onDrumLabelContextMenu,
+  onFocusBar,
+}) {
+  const tuplets: PatternTuplet[] = barMeta.tuplets?.length ? barMeta.tuplets : EMPTY_TUPLETS;
+  const formatTechnique = useCallback((technique: DrumTechnique) =>
+    tPair(lang, TECHNIQUE_MARKS[technique][0], TECHNIQUE_MARKS[technique][1]), [lang]);
+  const notationDynamics = useMemo(
+    () => (dynamics.length ? barNotationDynamics(dynamics, barIndex, cellsPerBar, sixteenthSteps(timeSignature)) : EMPTY_NOTATION_DYNAMICS),
+    [dynamics, barIndex, cellsPerBar, timeSignature],
+  );
+  const isPlayingBar = playingCell !== null;
+  const showMeterSign = barIndex === 0 || (prevTimeSignature != null && !sameMeter(timeSignature, prevTimeSignature));
+  const isLastBar = typeof totalBars === "number" ? barIndex === totalBars - 1 : false;
+  const displayBarNum = barMeta.bar ?? barIndex + 1;
+  const [sourceOverride, setSourceOverride] = useState<boolean | null>(null);
+  const [enlargedSource, setEnlargedSource] = useState<
+    { kind: "image" } | { kind: "video"; startTime: number; autoPlay: boolean; playbackRate: number } | null
+  >(null);
+  const viewModeKey = `${showSource}:${showNotation}:${naturalSpacing}`;
+  const prevViewModeRef = useRef(viewModeKey);
+  useEffect(() => {
+    if (prevViewModeRef.current !== viewModeKey) {
+      prevViewModeRef.current = viewModeKey;
+      setSourceOverride(null);
+    }
+  }, [viewModeKey]);
+  const imageUrl = sourceKind === "image" && barMeta.img && barMeta.imgBar > 0
+    ? studioApi.barImgUrl(songName, barMeta.imgBar) : undefined;
+  const hasSource = Boolean(imageUrl || sourceKind === "video");
+  const sourceVisible = (sourceOverride ?? showSource) && hasSource;
+  const showPreview = showNotation || showSource || sourceVisible;
+  const notationWidth = compact ? Math.max(368, cellsPerBar * 23) : Math.max(480, cellsPerBar * 28);
+  const sourceLabel = tPair(lang, `第 ${displayBarNum} 小节原图／视频`, `Bar ${displayBarNum} original image or video`);
+  const enlargeSourceLabel = tPair(lang, `放大第 ${displayBarNum} 小节原图／视频`, `Enlarge bar ${displayBarNum} source`);
+  const unavailableVideo = tPair(lang, "原视频加载失败", "Original video could not load");
+
+  function enlargeSource(event: React.MouseEvent<HTMLButtonElement>) {
+    if (imageUrl) {
+      setEnlargedSource({ kind: "image" });
+      return;
+    }
+    const video = event.currentTarget.querySelector("video");
+    setEnlargedSource({
+      kind: "video",
+      startTime: video && video.readyState > 0 ? video.currentTime : (readSourceTime?.() ?? sourceStart),
+      autoPlay: Boolean(video && !video.paused),
+      playbackRate: video?.playbackRate ?? playRate,
+    });
+  }
+
+  const handleGridCellChange = useCallback(
+    (di: number, ci: number, st: CellState) => onCellChange(barIndex, di, ci, st),
+    [barIndex, onCellChange],
+  );
+  const handleGridTupletSlotChange = useCallback(
+    (ti: number, slot: number, drum: string, kind: TupletHitKind | 0) =>
+      onTupletSlotChange(barIndex, ti, slot, drum, kind),
+    [barIndex, onTupletSlotChange],
+  );
+  const handleGridSelectCell = useCallback(
+    (di: number, ci: number) => onSelectCell(barIndex, di, ci),
+    [barIndex, onSelectCell],
+  );
+  const handleGridSeekCell = useCallback(
+    (ci: number) => onSeekCell(barIndex, ci),
+    [barIndex, onSeekCell],
+  );
+  const handleGridCellContextMenu = useCallback(
+    (di: number, ci: number, e: React.MouseEvent) => onCellContextMenu?.(barIndex, di, ci, e),
+    [barIndex, onCellContextMenu],
+  );
+  const handleGridDrumLabelContextMenu = useCallback(
+    (di: number, drum: string, e: React.MouseEvent) => onDrumLabelContextMenu?.(barIndex, di, drum, e),
+    [barIndex, onDrumLabelContextMenu],
+  );
+
+  return (
+    <article
+      className={`wb-bar-card ${compact ? "compact" : ""} ${isPlayingBar ? "playing" : ""} ${isFocused ? "focused" : ""}`}
+      data-bar={barIndex + 1}
+    >
+      <div
+        className="wb-bar-head"
+        title={tPair(lang, "点击循环播放当前小节", "Click to loop this bar")}
+        onClick={(e) => {
+          if ((e.target as HTMLElement).closest("button, input, label, select, [role='menu'], [role='dialog']")) {
+            return;
+          }
+          onFocusBar?.(barIndex);
+          onAuditionBar(barIndex);
+        }}
+        onContextMenu={
+          onBarContextMenu
+            ? (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onBarContextMenu(barIndex, e);
+              }
+            : undefined
+        }
+      >
+        <div className="wb-bar-title">
+          <div className="wb-bar-timing">
+            <button type="button" className="wb-bar-num-pill" onClick={() => {
+              onFocusBar?.(barIndex);
+              onAuditionBar(barIndex);
+            }}>
+              {compact ? `#${displayBarNum}` : `${tr(lang, "barPrefix")} #${displayBarNum}`}
+            </button>
+            <div className="wb-bar-timing-controls">
+              {onBarMeterChange && (
+                <MeterPopover
+                  lang={lang}
+                  meter={timeSignature}
+                  hasOverride={hasMeterOverride}
+                  triggerClassName={`wb-bar-meter-btn ${hasMeterOverride ? "is-override" : ""}`.trim()}
+                  ariaLabel={tPair(
+                    lang,
+                    `第 ${barIndex + 1} 小节拍号 ${meterLabel(timeSignature)}`,
+                    `Bar ${barIndex + 1} time signature ${meterLabel(timeSignature)}`,
+                  )}
+                  title={tPair(lang, "自定义此小节拍号", "Customize time signature for this bar")}
+                  onChange={(m) => onBarMeterChange(barIndex, m)}
+                  onReset={() => onBarMeterChange(barIndex, null)}
+                >
+                  {meterLabel(timeSignature)}
+                </MeterPopover>
+              )}
+              <label className="wb-field" title={tPair(lang, "小节 BPM", "Bar BPM")}>
+                <input
+                  type="number"
+                  className="wb-bar-bpm-input"
+                  aria-label={tPair(lang, `第 ${barIndex + 1} 小节 BPM`, `Bar ${barIndex + 1} BPM`)}
+                  min={20}
+                  max={360}
+                  step={0.5}
+                  placeholder={String(globalBpm)}
+                  value={barBpm ?? ""}
+                  onChange={(e) => {
+                    const raw = e.target.value.trim();
+                    onBarBpmChange(barIndex, raw ? Math.max(20, Number(raw) || globalBpm) : undefined);
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+          {hasSystemBreak && (
+            <Badge
+              variant="ok"
+              title={tPair(lang, "强制换行（演奏谱从此小节新起一行）", "System break (starts a new row in score)")}
+            >
+              ↵
+            </Badge>
+          )}
+          {barMeta.rhythmBroken && (
+            <Badge variant="warn" title={tPair(lang, "需复核", "Check rhythm")}>
+              {compact ? "!" : tPair(lang, "需复核", "Check rhythm")}
+            </Badge>
+          )}
+          {barMeta.copied && !compact && (
+            <Badge>
+              {tPair(lang, "视觉复用", "Copied")}
+            </Badge>
+          )}
+        </div>
+
+        <div className="wb-bar-tools">
+          {showPreview && hasSource && (
+            <Button size="xs" className="wb-bar-icon-btn wb-bar-source-btn"
+              variant="ghost" active={sourceVisible} aria-pressed={sourceVisible} aria-label={sourceLabel}
+              title={sourceVisible ? tPair(lang, "显示五线谱", "Show notation") : sourceLabel}
+              onClick={() => setSourceOverride(!sourceVisible)}>
+              <ImageIcon size={12} aria-hidden="true" />
+            </Button>
+          )}
+          <Button
+            size="xs"
+            className="wb-bar-icon-btn wb-bar-audition-btn"
+            variant={auditioning ? "accent" : "ghost"}
+            title={`${tr(lang, "auditionBar")} (P)`}
+            aria-label={tr(lang, "auditionBar")}
+            onClick={() => onAuditionBar(barIndex)}
+          >
+            {auditioning ? (
+              <Square size={11} fill="currentColor" aria-hidden="true" />
+            ) : (
+              <Play size={11} fill="currentColor" style={{ marginLeft: 1 }} aria-hidden="true" />
+            )}
+          </Button>
+          <Button
+            size="xs"
+            className="wb-bar-icon-btn wb-bar-menu-btn"
+            variant="ghost"
+            title={tPair(lang, "小节操作", "Bar actions")}
+            aria-label={tPair(lang, `第 ${barIndex + 1} 小节操作`, `Bar ${barIndex + 1} actions`)}
+            aria-haspopup="menu"
+            onClick={(e) => {
+              e.stopPropagation();
+              onBarContextMenu?.(barIndex, e);
+            }}
+          >
+            <MoreHorizontal size={13} aria-hidden="true" />
+          </Button>
+        </div>
+      </div>
+
+      <div className="wb-bar-body">
+        {showPreview && (
+          <div
+            className={`wb-bar-preview ${naturalSpacing ? "" : `wb-notation-surface-grid ${showDrumIcons ? "has-drum-icons" : ""}`}`}
+            style={{ "--bar-preview-aspect": `${notationWidth} / ${EDITOR_STAVE_HEIGHT}` } as React.CSSProperties}
+          >
+            {sourceVisible ? (
+              <button type="button" className="wb-source-strip" aria-haspopup="dialog"
+                aria-label={enlargeSourceLabel} title={enlargeSourceLabel} onClick={enlargeSource}>
+                {imageUrl ? (
+                  <img className="wb-source-img" src={imageUrl} alt={sourceLabel} loading="lazy" />
+                ) : (
+                  <BarSourceVideo src={studioApi.videoUrl(songName)} label={sourceLabel}
+                    unavailable={unavailableVideo}
+                    startTime={sourceStart} readTime={readSourceTime} playbackRate={playRate} />
+                )}
+              </button>
+            ) : <div className="wb-notation-surface">
+              <VexFlowStave
+                barGrid={barGrid}
+                drums={drums}
+                timeSignature={timeSignature}
+                tuplets={tuplets}
+                cellTechniques={barMeta.cellTechniques}
+                dynamics={notationDynamics}
+                showClef={naturalSpacing}
+                showTimeSignature={naturalSpacing && showMeterSign}
+                isLastBar={isLastBar}
+                spacingMode={naturalSpacing ? "natural" : "grid"}
+                cursorCell={playingCell}
+                cursorStep={cursorStep}
+                readCursorCell={naturalSpacing ? readCursorCell : undefined}
+                cellsPerBar={cellsPerBar}
+                width={notationWidth}
+                height={EDITOR_STAVE_HEIGHT}
+              />
+            </div>}
+          </div>
+        )}
+
+        <DrumGrid
+          barIndex={barIndex}
+          drums={drums}
+          barGrid={barGrid}
+          cellsPerBar={cellsPerBar}
+          meter={timeSignature}
+          tuplets={tuplets}
+          cellTechniques={barMeta.cellTechniques}
+          formatTechnique={formatTechnique}
+          dynamics={dynamics}
+          playingCell={playingCell}
+          cursorStep={cursorStep}
+          selectedCell={selectedCell}
+          marquee={marquee}
+          consensusMarks={consensusMarks}
+          hideDrumGutter={!showDrumIcons}
+          onCellChange={handleGridCellChange}
+          onTupletSlotChange={handleGridTupletSlotChange}
+          onApplyTuplet={onApplyTuplet}
+          onApplyDynamics={onApplyDynamics}
+          onSelectCell={handleGridSelectCell}
+          onMarqueeChange={onMarqueeChange}
+          onPreviewDrum={onPreviewDrum}
+          onSeekCell={handleGridSeekCell}
+          onCellContextMenu={handleGridCellContextMenu}
+          onDrumLabelContextMenu={handleGridDrumLabelContextMenu}
+        />
+      </div>
+      {enlargedSource && (
+        <ModalDialog open onOpenChange={(open) => { if (!open) setEnlargedSource(null); }}
+          className="wb-lightbox-card" bodyClassName="wb-lightbox-body" backdropClassName="wb-lightbox-backdrop"
+          closeLabel={tr(lang, "close")}
+          title={enlargedSource.kind === "image"
+            ? tPair(lang, `第 ${displayBarNum} 小节原图`, `Bar ${displayBarNum} original image`)
+            : tPair(lang, `第 ${displayBarNum} 小节原视频`, `Bar ${displayBarNum} original video`)}>
+          {enlargedSource.kind === "image" ? (
+            <img className="wb-lightbox-img" src={imageUrl} alt={sourceLabel} />
+          ) : (
+            <BarSourceVideo src={studioApi.videoUrl(songName)} label={sourceLabel}
+              unavailable={unavailableVideo} startTime={enlargedSource.startTime} playbackRate={enlargedSource.playbackRate}
+              controls autoPlay={enlargedSource.autoPlay} />
+          )}
+        </ModalDialog>
+      )}
+    </article>
+  );
+});

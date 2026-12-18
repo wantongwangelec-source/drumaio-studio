@@ -1,0 +1,21 @@
+# Verification: Visual Alignment with Drummer & Desktop UX
+
+- **TDD RED -> GREEN (`web/src/workbench/desktopUx.test.tsx`)**:
+  - Initially failed to compile before `editor/keyboard.ts` and `ContextMenu.tsx` existed; after implementation all 6 unit & integration suites pass (`moveCellCursor`, `extendMarqueeFromKeyboard`, `toggleGhostPreserving32`/`toggleAccentPreserving32`, `insertBarBefore`/`duplicateBarAfter`/`clearBarAt`/`fillDrumRowInBar`/`transformDrumRowInBar`, `ContextMenu` keyboard navigation, 4-zone right-click menus, `Shift+Arrow` marquee batch edits, `Ctrl+K` command palette, `?` shortcuts cheat sheet).
+- **Web / TypeScript Build (`npm run build`)**: passed (`vite build` exit code 0, 155 modules transformed).
+- **Node & Vitest Suite (`npm test`)**:
+  - Node tests: **122 passed, 0 failed**.
+  - Vitest tests: **43 passed, 0 failed** across 5 files (`desktopUx.test.tsx` 6, `uiOverlay.test.tsx` 15, `drummerShared.test.tsx` 9, `agentDock.test.tsx` 7, `workbench.test.tsx` 6).
+- **Backend / Studio Python Suite (`assets\tools\uv.exe run --frozen --project backend --group dev python -m pytest tests scripts -q -p no:cacheprovider`)**: **109 passed, 0 failed**.
+- **Shared Fixed Runtime, Game-Style Loading HUD, Custom Scrollbars, Menu Suppression & Rounded Icon**:
+  - Added TDD coverage in `tests/runtime.test.mjs` (`resolveSharedRuntimeRoot`, shared `runtimeRoot` reuse across independent `dataRoot` dirs, `createSetupProgressTracker` + `parseUvProgressLine`) and `tests/setup-language.test.mjs` (zh/en single-language setup step copy).
+  - Re-ran `npm run build` (exit 0, 155 modules), `npm test` (Node **125 passed, 0 failed**; Vitest 5 files **43 passed, 0 failed**), and `pytest` (**109 passed, 0 failed**).
+  - Executed completely cold first-launch Electron smoke test with fresh temporary `DRUMAIO_DATA_DIR` & `DRUMAIO_RUNTIME_DIR` (`DRUMAIO_SMOKE_EXIT=1`): exited `0` (`READY_MARKER_EXISTS=true`, `BRIDGE_EXISTS_AFTER_EXIT=false`, `SMOKE_PASSED={"version":"0.3.0","title":"Drumaio 鼓谱工作台","spa":true,"mcpRunning":true}`).
+  - Visually verified generated 512×512 rounded-corner PNG (`assets/icon.png`) alongside matching `assets/icon.{ico,icns,svg}`.
+- **Drumaio 1.8.6 `Light` Default Theme, `WheelSelect`, & Flat No-Glow/No-Gradient Alignment**:
+  - Updated `web/src/drummer-shared/drummerShared.test.tsx` (11 themes, `Light` default `#F7F7F7` / `#0171E3` / `#176E3B` / `--save-green: #2B9C52` / `--score-paper: #FFFFFF`, `colorScheme: light`) and `web/src/workbench/desktopUx.test.tsx` (`<App />` defaults to `Light`, `WheelSelect` wheel/keyboard/listbox/proxy interaction).
+  - Verified zero `linear-gradient`, `radial-gradient`, `text-shadow`, or `accent-glow` in `web/src/workbench/styles/workbench.css` and `desktop/setup.html` via `Select-String`.
+  - Re-ran `npm run build` (`vite v6.4.6` exited `0`, 156 modules transformed), `npm test` (Node **125 passed, 0 failed**; Vitest 5 files **45 passed, 0 failed**, `desktopUx.test.tsx` 8/8), and `assets\tools\uv.exe run --frozen --project backend --group dev python -m pytest tests scripts -q -p no:cacheprovider` (**109 passed, 0 failed**, 2 deprecation warnings from `rotary_embedding_torch`).
+- **Isolation & Safety Constraints**:
+  - Zero runtime, test, or build imports referencing sibling `../drummer`.
+  - All existing protected DOM IDs (`#drumaio-spa-ready`, `#desktopLanguage`, `#desktopUpdates`, `#agentToggle`, `#save`, `#play`, `#stop`, `#bpmIn`, `#grooveFeel`, `#naturalSpacingBtn`, etc.) preserved and verified in `workbench.test.tsx` and `desktopUx.test.tsx`.

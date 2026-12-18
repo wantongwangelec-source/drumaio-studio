@@ -1,0 +1,635 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, fireEvent, waitFor, act, within } from "@testing-library/react";
+import { ApprovalModal } from "./ApprovalModal";
+import { AgentDock, type AgentBridgeAPI } from "./AgentDock";
+import type {
+  AgentApprovalRequest,
+  AgentAuditEntry,
+  AgentChatEvent,
+  AgentPolicyState,
+  AgentPublicSettings,
+  DetectedLocalCli,
+  McpStatus,
+  SkillRecord,
+  UIPatchOp,
+  WorkspaceUIState,
+} from "../ui-overlay/types";
+
+function createDefaultUIState(): WorkspaceUIState {
+  return {
+    revision: 2,
+    safeMode: false,
+    spec: {
+      schemaVersion: 1,
+      density: "default",
+      themeTokens: {
+        "--color-primary": "#bd93f9",
+        "--bg-color": "#282a36",
+      },
+      slots: {
+        "topbar.extra": { nodeIds: [], hiddenControls: [] },
+        "toolbar.extra": { nodeIds: [], hiddenControls: [] },
+        "workspace.top": { nodeIds: [], hiddenControls: [] },
+        "rightDock.widgets": { nodeIds: [], hiddenControls: [] },
+      },
+      nodes: {},
+      state: {},
+      computed: {},
+      shortcuts: {},
+      macros: {},
+      widgets: {},
+    },
+    history: [
+      {
+        revision: 2,
+        updatedAt: "2026-12-03T10:05:00.000Z",
+        summary: "Set primary color",
+        source: "ui-studio",
+      },
+      {
+        revision: 1,
+        updatedAt: "2026-12-03T10:00:00.000Z",
+        summary: "Compact density",
+        source: "chat-agent",
+      },
+    ],
+  };
+}
+
+function createMockBridge() {
+  let currentUI = createDefaultUIState();
+  let currentSettings: AgentPublicSettings = {
+    provider: "openai-compatible",
+    endpoint: "https://api.example.com/v1/chat/completions",
+    model: "gpt-4o-mini",
+    hasKey: true,
+    cliPreset: "claude",
+    cliCommand: "",
+    cliArgs: "",
+    mcpEnabled: true,
+    activeSkills: ["drum-score-review"],
+  };
+  let currentPolicy: AgentPolicyState = {
+    rules: {
+      "read.library": "allow",
+      "ui.theme": "allow",
+      "editor.mutate": "ask",
+      "library.destructive": "deny",
+    },
+    maxPatchOps: 25,
+    hardDeny: ["secrets", "updater", "policy", "shell", "fs-outside-data"],
+    sessionAllows: [],
+  };
+  let currentMcp: McpStatus = {
+    running: true,
+    url: "http://127.0.0.1:41234/mcp",
+    token: "secret-token",
+    bridgePath: "/tmp/mcp-bridge.json",
+    clientConfig: {
+      mcpServers: {
+        drumaio: {
+          command: "node",
+          args: ["build/mcp-stdio.cjs"],
+        },
+      },
+    },
+  };
+  const skillsStore = new Map<string, SkillRecord>([
+    [
+      "drum-score-review",
+      {
+        id: "drum-score-review",
+        name: "Drum Score Review",
+        description: "Inspect bar tuplets and groove density",
+        tags: ["review", "dmo"],
+        recommendedTools: ["get_workbench_state"],
+        origin: "builtin",
+        body: "Always inspect tuplets before editing.",
+      },
+    ],
+    [
+      "custom-jazz-comping",
+      {
+        id: "custom-jazz-comping",
+        name: "Jazz Comping",
+        description: "Check ride cymbal swing patterns",
+        tags: ["jazz"],
+        recommendedTools: ["edit_cells"],
+        origin: "user",
+        body: "Keep ride pattern on quarters and skip beats.",
+      },
+    ],
+  ]);
+  const auditEntries: AgentAuditEntry[] = [
+    {
+      ts: "2026-12-03T10:01:00.000Z",
+      source: "chat-agent",
+      tool: "get_workbench_state",
+      category: "read.workbench",
+      decision: "allow",
+      ok: true,
+      summary: "Inspected DemoBeat",
+    },
+  ];
+  const clis: DetectedLocalCli[] = [
+    { id: "claude", available: true, command: "/usr/local/bin/claude" },
+    { id: "codex", available: false, command: "" },
+    { id: "gemini", available: true, command: "/usr/local/bin/gemini" },
+    { id: "opencode", available: false, command: "" },
+  ];
+
+  const eventListeners = new Set<(event: AgentChatEvent) => void>();
+
+  const bridge: AgentBridgeAPI = {
+    readWorkspaceUI: vi.fn(async () => structuredClone(currentUI)),
+    patchWorkspaceUI: vi.fn(async (ops: UIPatchOp[]) => {
+      const next = structuredClone(currentUI);
+      next.revision += 1;
+      for (const op of ops) {
+        if (op.op === "setDensity") {
+          next.spec.density = op.density;
+        } else if (op.op === "setThemeTokens") {
+          for (const [k, v] of Object.entries(op.tokens)) {
+            if (v === null) delete next.spec.themeTokens[k];
+            else next.spec.themeTokens[k] = v;
+          }
+        }
+      }
+      next.history.unshift({
+        revision: next.revision,
+        updatedAt: "2026-12-03T10:10:00.000Z",
+        summary: `Patch (${ops.length} ops)`,
+        source: "ui-studio",
+      });
+      currentUI = next;
+      return structuredClone(currentUI);
+    }),
+    rollbackWorkspaceUI: vi.fn(async (revision: number) => {
+      const next = structuredClone(currentUI);
+      next.revision += 1;
+      next.spec.density = revision === 1 ? "compact" : "default";
+      next.history.unshift({
+        revision: next.revision,
+        updatedAt: "2026-12-03T10:15:00.000Z",
+        summary: `Rollback to rev ${revision}`,
+        source: "rollback",
+      });
+      currentUI = next;
+      return structuredClone(currentUI);
+    }),
+    resetWorkspaceUI: vi.fn(async () => {
+      const next = createDefaultUIState();
+      next.revision = currentUI.revision + 1;
+      next.spec.themeTokens = {};
+      next.spec.density = "default";
+      currentUI = next;
+      return structuredClone(currentUI);
+    }),
+    listSkills: vi.fn(async () =>
+      Array.from(skillsStore.values()).map(({ body: _body, ...meta }) => meta),
+    ),
+    readSkill: vi.fn(async (id: string) => {
+      const found = skillsStore.get(id);
+      if (!found) throw new Error(`Skill ${id} not found`);
+      return structuredClone(found);
+    }),
+    saveUserSkill: vi.fn(async (skill) => {
+      const saved: SkillRecord = {
+        id: skill.id,
+        name: skill.name,
+        description: skill.description,
+        tags: skill.tags,
+        recommendedTools: skill.recommendedTools || [],
+        origin: "user",
+        body: skill.body,
+      };
+      skillsStore.set(skill.id, saved);
+      return structuredClone(saved);
+    }),
+    deleteUserSkill: vi.fn(async (id: string) => {
+      skillsStore.delete(id);
+      return { deleted: true, id };
+    }),
+    readAgentPolicy: vi.fn(async () => structuredClone(currentPolicy)),
+    writeAgentPolicy: vi.fn(async (next) => {
+      if (next.rules) {
+        currentPolicy = {
+          ...currentPolicy,
+          rules: { ...currentPolicy.rules, ...next.rules },
+        };
+      }
+      return structuredClone(currentPolicy);
+    }),
+    readAgentAudit: vi.fn(async () => structuredClone(auditEntries)),
+    readMcpStatus: vi.fn(async () => structuredClone(currentMcp)),
+    toggleMcp: vi.fn(async (enabled: boolean) => {
+      currentMcp = { ...currentMcp, running: enabled };
+      return structuredClone(currentMcp);
+    }),
+    readAgentSettings: vi.fn(async () => structuredClone(currentSettings)),
+    writeAgentSettings: vi.fn(async (patch) => {
+      currentSettings = {
+        ...currentSettings,
+        ...(patch.provider !== undefined ? { provider: patch.provider } : {}),
+        ...(patch.endpoint !== undefined ? { endpoint: patch.endpoint } : {}),
+        ...(patch.model !== undefined ? { model: patch.model } : {}),
+        ...(patch.clearKey ? { hasKey: false } : {}),
+        ...(patch.key ? { hasKey: true } : {}),
+        ...(patch.cliPreset !== undefined ? { cliPreset: patch.cliPreset } : {}),
+        ...(patch.cliCommand !== undefined ? { cliCommand: patch.cliCommand } : {}),
+        ...(patch.cliArgs !== undefined ? { cliArgs: patch.cliArgs } : {}),
+        ...(patch.mcpEnabled !== undefined ? { mcpEnabled: patch.mcpEnabled } : {}),
+        ...(patch.activeSkills !== undefined ? { activeSkills: [...patch.activeSkills] } : {}),
+      };
+      return structuredClone(currentSettings);
+    }),
+    detectLocalClis: vi.fn(async () => structuredClone(clis)),
+    sendAgentMessage: vi.fn(async ({ runId }) => ({
+      runId: runId || "run-1",
+    })),
+    cancelAgentRun: vi.fn(async () => true),
+    onAgentEvent: vi.fn((cb: (event: AgentChatEvent) => void) => {
+      eventListeners.add(cb);
+      return () => {
+        eventListeners.delete(cb);
+      };
+    }),
+  };
+
+  const emitEvent = (event: AgentChatEvent) => {
+    for (const cb of eventListeners) {
+      cb(event);
+    }
+  };
+
+  return { bridge, emitEvent };
+}
+
+describe("ApprovalModal", () => {
+  it("renders request details and triggers allow-once, allow-session, and deny", () => {
+    const onRespond = vi.fn();
+    const request: AgentApprovalRequest = {
+      requestId: "req-42",
+      source: "mcp",
+      tool: "edit_cells",
+      category: "editor.mutate",
+      summary: "Toggle kick drum on bar 1 beat 1",
+      diff: {
+        summaryLines: ["Bar 1: Kick cell 0 -> 1"],
+        categories: ["editor.mutate"],
+      },
+    };
+
+    render(<ApprovalModal lang="en" request={request} onRespond={onRespond} />);
+
+    expect(screen.getByText("Agent Action Approval")).toBeInTheDocument();
+    expect(screen.getByText("mcp")).toBeInTheDocument();
+    expect(screen.getByText("edit_cells")).toBeInTheDocument();
+    expect(screen.getByText("editor.mutate")).toBeInTheDocument();
+    expect(screen.getByText("Toggle kick drum on bar 1 beat 1")).toBeInTheDocument();
+    expect(screen.getByText("Bar 1: Kick cell 0 -> 1")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Allow Once" }));
+    expect(onRespond).toHaveBeenNthCalledWith(1, "allow-once");
+
+    fireEvent.click(screen.getByRole("button", { name: "Allow for Session" }));
+    expect(onRespond).toHaveBeenNthCalledWith(2, "allow-session");
+
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+    expect(onRespond).toHaveBeenNthCalledWith(3, "deny");
+  });
+
+  it("renders Chinese labels and args preview when diff summaryLines are absent", () => {
+    const onRespond = vi.fn();
+    const request: AgentApprovalRequest = {
+      requestId: "req-43",
+      source: "chat-agent",
+      tool: "set_tempo",
+      category: "editor.mutate",
+      summary: "设置速度为 135 BPM",
+      args: { bpm: 135 },
+    };
+
+    render(<ApprovalModal lang="zh" request={request} onRespond={onRespond} />);
+
+    expect(screen.getByText("需要 Agent 操作确认")).toBeInTheDocument();
+    expect(screen.getByText(/"bpm": 135/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "仅本次允许" }));
+    expect(onRespond).toHaveBeenCalledWith("allow-once");
+  });
+});
+
+describe("AgentDock", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("switches across all 3 tabs (Chat, Connect & Safety, Skills), collapses configured settings, and hides UI strip when rev #0", async () => {
+    const { bridge } = createMockBridge();
+    const zeroUi = createDefaultUIState();
+    zeroUi.revision = 0;
+    zeroUi.history = [];
+    vi.mocked(bridge.readWorkspaceUI!).mockResolvedValueOnce(zeroUi);
+
+    const { container } = render(<AgentDock lang="en" bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(bridge.readAgentSettings).toHaveBeenCalled();
+    });
+
+    const toggleBtn = container.querySelector(".wb-agent-dock-head .wb-agent-dock-toggle") as HTMLButtonElement;
+    expect(toggleBtn).toBeInTheDocument();
+    expect(toggleBtn.querySelector("svg")).toBeInTheDocument();
+    expect(toggleBtn.textContent?.trim()).toBe("");
+    expect(toggleBtn).toHaveAttribute("aria-label", "Collapse");
+
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.map((t) => t.textContent)).toEqual(["Chat", "Connect & Safety", "Skills"]);
+    expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true");
+
+    // Configured AI settings start collapsed into a compact bar with a Configure button
+    expect(screen.queryByLabelText("Provider")).not.toBeInTheDocument();
+    expect(screen.getByText(/gpt-4o-mini/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Configure" })).toBeInTheDocument();
+
+    // When uiState.revision === 0 && !safeMode, AI UI Overlay strip is hidden
+    expect(screen.queryByText(/AI UI Overlay/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Connect & Safety" }));
+    expect(await screen.findByText(/Copy Config/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Skills" }));
+    expect(await screen.findByText("Drum Score Review")).toBeInTheDocument();
+    expect(screen.getByText("Built-in")).toBeInTheDocument();
+    expect(screen.getByText("Custom")).toBeInTheDocument();
+  });
+
+  it("Chat tab: expands config to switch provider, streams messages, and hides starter chips once sent", async () => {
+    const { bridge, emitEvent } = createMockBridge();
+    render(<AgentDock lang="en" bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(bridge.readAgentSettings).toHaveBeenCalled();
+      expect(bridge.detectLocalClis).toHaveBeenCalled();
+    });
+
+    // Starter prompt chips are visible before first message
+    expect(screen.getAllByRole("button").some((b) => /rhythm|layout|theme|tuplets/i.test(b.textContent || ""))).toBe(true);
+
+    // Expand config
+    fireEvent.click(screen.getByRole("button", { name: "Configure" }));
+
+    // Switch to local-cli and save settings
+    const providerSelect = screen.getByLabelText("Provider");
+    fireEvent.change(providerSelect, { target: { value: "local-cli" } });
+
+    expect(screen.getAllByText("claude").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("Available").length).toBeGreaterThanOrEqual(1);
+
+    const presetSelect = screen.getByLabelText("CLI Preset");
+    fireEvent.change(presetSelect, { target: { value: "gemini" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Settings" }));
+    await waitFor(() => {
+      expect(bridge.writeAgentSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: "local-cli",
+          cliPreset: "gemini",
+        }),
+      );
+    });
+
+    // Re-open config, switch back to openai-compatible
+    fireEvent.click(screen.getByRole("button", { name: "Configure" }));
+    fireEvent.change(screen.getByLabelText("Provider"), { target: { value: "openai-compatible" } });
+    expect(
+      screen.getByText(/API keys stay encrypted in Electron Main/i),
+    ).toBeInTheDocument();
+
+    const input = screen.getByLabelText("Agent Prompt");
+    fireEvent.change(input, { target: { value: "Check bar 1 groove" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    // Starter prompt chips hide once conversation starts
+    expect(screen.queryByText(/Try asking/i)).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(bridge.sendAgentMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: "Check bar 1 groove",
+        }),
+      );
+    });
+
+    const sentCall = vi.mocked(bridge.sendAgentMessage!).mock.calls[0][0];
+    const runId = sentCall.runId || "run-1";
+
+    act(() => {
+      emitEvent({
+        runId,
+        type: "tool-call",
+        tool: "get_workbench_state",
+        args: { includeBars: true },
+      });
+      emitEvent({
+        runId,
+        type: "tool-result",
+        tool: "get_workbench_state",
+        ok: true,
+        result: { name: "DemoBeat" },
+      });
+      emitEvent({
+        runId,
+        type: "assistant-message",
+        text: "Bar 1 has a standard rock beat at 120 BPM.",
+      });
+      emitEvent({
+        runId,
+        type: "done",
+      });
+    });
+
+    expect(screen.getByText("Check bar 1 groove")).toBeInTheDocument();
+    expect(screen.getByText("tool-call")).toBeInTheDocument();
+    expect(screen.getByText("tool-result")).toBeInTheDocument();
+    expect(screen.getAllByText(/get_workbench_state/).length).toBe(2);
+    expect(screen.getByText("Bar 1 has a standard rock beat at 120 BPM.")).toBeInTheDocument();
+  });
+
+  it("Chat tab integrates AI UI customization prompts and inline revision rollback/reset when rev > 0", async () => {
+    const { bridge } = createMockBridge();
+    render(<AgentDock lang="en" bridge={bridge} />);
+
+    await screen.findByText(/rev #2/i);
+
+    // Quick AI UI prompt chip fills composer
+    const quickChip = screen.getAllByRole("button").find((b) =>
+      /compact|theme|layout|rhythm|布局|配色|节奏/i.test(b.textContent || ""),
+    );
+    expect(quickChip).toBeInTheDocument();
+    fireEvent.click(quickChip!);
+    const promptInput = screen.getByLabelText("Agent Prompt") as HTMLTextAreaElement;
+    expect(promptInput.value.trim().length).toBeGreaterThan(0);
+
+    // Inline UI revision history: expand/inspect & rollback or reset
+    fireEvent.click(screen.getByRole("button", { name: /History|版本历史/i }));
+    const rev1Row = (screen.getByText("Compact density").closest("li") ||
+      screen.getByText("Compact density").parentElement!) as HTMLElement;
+    fireEvent.click(within(rev1Row).getByRole("button", { name: "Rollback" }));
+
+    await waitFor(() => {
+      expect(bridge.rollbackWorkspaceUI).toHaveBeenCalledWith(1);
+    });
+    expect(await screen.findByText(/rev #3/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset to Default" }));
+    await waitFor(() => {
+      expect(bridge.resetWorkspaceUI).toHaveBeenCalled();
+    });
+    expect(await screen.findByText(/rev #4/i)).toBeInTheDocument();
+  });
+
+  it("Connect & Safety tab hides empty JSON and raw policy controls in browser-only preview", async () => {
+    const { container } = render(<AgentDock lang="en" bridge={{}} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Connect & Safety" }));
+    expect(await screen.findByText("Desktop App Only")).toBeInTheDocument();
+    expect(container.querySelector("pre.wb-pre")).toBeNull();
+    expect(container.querySelector(".wb-policy-table")).toBeNull();
+    expect(screen.queryByText("secrets")).not.toBeInTheDocument();
+  });
+
+  it("Connect & Safety tab: tucks raw JSON and advanced permissions behind collapsibles", async () => {
+    const { bridge } = createMockBridge();
+    const { container } = render(<AgentDock lang="en" bridge={bridge} />);
+
+    fireEvent.click(screen.getByRole("tab", { name: "Connect & Safety" }));
+    expect(await screen.findByText(/Running/)).toBeInTheDocument();
+
+    // Raw JSON & advanced permissions start collapsed
+    expect(container.querySelector("pre.wb-pre")).toBeNull();
+    expect(container.querySelector(".wb-policy-table")).toBeNull();
+
+    const toggleBtn = screen.getByRole("button", { name: /Stop MCP|Disable MCP/i });
+    fireEvent.click(toggleBtn);
+
+    await waitFor(() => {
+      expect(bridge.toggleMcp).toHaveBeenCalledWith(false);
+    });
+
+    // Expand JSON snippet
+    fireEvent.click(screen.getByRole("button", { name: /Show JSON/i }));
+    expect(container.querySelector("pre.wb-pre")).toHaveTextContent(/mcp-stdio\.cjs/);
+
+    // Expand Advanced Permissions & Audit
+    fireEvent.click(screen.getByRole("button", { name: /Advanced Permissions & Audit/i }));
+    const editorPolicySelect = screen.getByLabelText("editor.mutate");
+    fireEvent.change(editorPolicySelect, { target: { value: "allow" } });
+
+    await waitFor(() => {
+      expect(bridge.writeAgentPolicy).toHaveBeenCalledWith({
+        rules: { "editor.mutate": "allow" },
+      });
+    });
+
+    expect(screen.getByText(/Secrets & keys \(secrets\)/)).toBeInTheDocument();
+    expect(screen.getByText(/fs-outside-data/i)).toBeInTheDocument();
+
+    // Open audit log inside advanced section
+    fireEvent.click(screen.getByRole("button", { name: "Audit Log" }));
+    await waitFor(() => {
+      expect(bridge.readAgentAudit).toHaveBeenCalled();
+    });
+    expect(await screen.findByText("Inspected DemoBeat")).toBeInTheDocument();
+  });
+
+  it("Skills tab: hides form by default, opens simplified 2-field form, supports auto-ID and More options", async () => {
+    const { bridge } = createMockBridge();
+    render(<AgentDock lang="en" bridge={bridge} />);
+
+    fireEvent.click(screen.getByRole("tab", { name: "Skills" }));
+    await screen.findByText("Drum Score Review");
+
+    // Form is hidden until + New Custom Skill is clicked
+    expect(screen.queryByLabelText("Skill Name")).not.toBeInTheDocument();
+
+    // Inspect built-in skill
+    fireEvent.click(screen.getByRole("button", { name: "Drum Score Review" }));
+    await waitFor(() => {
+      expect(bridge.readSkill).toHaveBeenCalledWith("drum-score-review");
+    });
+    expect(await screen.findByText("Always inspect tuplets before editing.")).toBeInTheDocument();
+
+    // Toggle active state on custom-jazz-comping
+    const jazzRow = (screen.getByText("Jazz Comping").closest(".wb-skill-item") ||
+      screen.getByText("Jazz Comping").parentElement!) as HTMLElement;
+    fireEvent.click(within(jazzRow).getByRole("button", { name: /Activate/i }));
+
+    await waitFor(() => {
+      expect(bridge.writeAgentSettings).toHaveBeenCalledWith({
+        activeSkills: ["drum-score-review", "custom-jazz-comping"],
+      });
+    });
+
+    // Open simplified form: only Name & Body visible initially
+    fireEvent.click(screen.getByRole("button", { name: /New Custom Skill/i }));
+    expect(screen.getByLabelText("Skill Name")).toBeInTheDocument();
+    expect(screen.getByLabelText("Skill Body")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Skill ID")).not.toBeInTheDocument();
+
+    // Create skill with More options expanded
+    fireEvent.change(screen.getByLabelText("Skill Name"), { target: { value: "Blast Beat Check" } });
+    fireEvent.change(screen.getByLabelText("Skill Body"), {
+      target: { value: "Check kick/snare alternation across all bars." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /More options/i }));
+    fireEvent.change(screen.getByLabelText("Skill ID"), { target: { value: "blast-beat-check" } });
+    fireEvent.change(screen.getByLabelText("Skill Description"), {
+      target: { value: "Verify 16th-note alternating kick and snare" },
+    });
+    fireEvent.change(screen.getByLabelText("Skill Tags"), { target: { value: "metal, speed" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Skill" }));
+
+    await waitFor(() => {
+      expect(bridge.saveUserSkill).toHaveBeenCalledWith({
+        id: "blast-beat-check",
+        name: "Blast Beat Check",
+        description: "Verify 16th-note alternating kick and snare",
+        tags: ["metal", "speed"],
+        body: "Check kick/snare alternation across all bars.",
+      });
+    });
+
+    const matches = await screen.findAllByText("Blast Beat Check");
+    expect(matches.length).toBeGreaterThanOrEqual(1);
+
+    // Delete created user skill
+    const createdRow = screen
+      .getByRole("button", { name: "Blast Beat Check" })
+      .closest(".wb-skill-item") as HTMLElement;
+    fireEvent.click(within(createdRow).getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      expect(bridge.deleteUserSkill).toHaveBeenCalledWith("blast-beat-check");
+    });
+
+    // Auto-generated ID when Skill ID is left empty
+    fireEvent.click(screen.getByRole("button", { name: /New Custom Skill/i }));
+    fireEvent.change(screen.getByLabelText("Skill Name"), { target: { value: "Auto Groove Check" } });
+    fireEvent.change(screen.getByLabelText("Skill Body"), { target: { value: "Verify pocket feel." } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Skill" }));
+
+    await waitFor(() => {
+      expect(bridge.saveUserSkill).toHaveBeenLastCalledWith({
+        id: "auto-groove-check",
+        name: "Auto Groove Check",
+        description: "",
+        tags: [],
+        body: "Verify pocket feel.",
+      });
+    });
+  });
+});

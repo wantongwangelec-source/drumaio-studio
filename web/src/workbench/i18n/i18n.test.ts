@@ -1,0 +1,21 @@
+import { expect, it } from "vitest";
+import { DRUMMER_LANGUAGE_OPTIONS, languageTag, resolveUiLang, tPair, tr } from "./index";
+
+it("retains the selected locale and loads native toolbar vocabulary", () => {
+  for (const { code } of DRUMMER_LANGUAGE_OPTIONS) {
+    expect(resolveUiLang(code)).toBe(code === "zh-CN" ? "zh" : code);
+    expect(tr(code, "play")).toBeTruthy();
+    expect(tr(code, "save")).toBeTruthy();
+  }
+  expect(tr("fr", "save")).not.toBe(tr("en", "save"));
+  expect(tPair("ja", "设置", "Settings")).not.toBe("Settings");
+  expect(tPair("ar", "关闭", "Close")).toMatch(/[\u0600-\u06ff]/);
+  expect(tr("zh-TW", "save")).not.toBe("保存");
+});
+
+it("resolves the actual system locale while accepting legacy preferences", () => {
+  expect(resolveUiLang("system", "pt-BR")).toBe("pt");
+  expect(resolveUiLang("system", "zh-Hant-HK")).toBe("zh-TW");
+  expect(resolveUiLang("system", "en-US")).toBe("en");
+  expect(languageTag(resolveUiLang("zh"))).toBe("zh-CN");
+});

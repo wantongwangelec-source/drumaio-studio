@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wantongwangelec-source/drumaio-studio/blob/main/schema/performance-v1.schema.json",
+  "title": "DMO advanced performance overlay v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "version",
+    "mode",
+    "instruments",
+    "techniques",
+    "events"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "const": "drumaio.performance"
+    },
+    "version": {
+      "const": 1
+    },
+    "mode": {
+      "const": "overlay"
+    },
+    "instruments": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": {
+        "$ref": "#/$defs/definition"
+      }
+    },
+    "techniques": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": {
+        "$ref": "#/$defs/definition"
+      }
+    },
+    "events": {
+      "type": "array",
+      "maxItems": 100000,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "bar",
+          "q",
+          "instrumentId"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "bar": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "q": {
+            "type": "string",
+            "maxLength": 40,
+            "pattern": "^(0|[1-9][0-9]*)/[1-9][0-9]*$"
+          },
+          "instrumentId": {
+            "$ref": "#/$defs/id"
+          },
+          "techniqueId": {
+            "$ref": "#/$defs/id"
+          },
+          "velocity": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "definition": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "$comment": "Semantic validators additionally check reduced q, bar/meter bounds, unique IDs, references, finite JSON, nesting <=32 and UTF-8 payload <=8 MiB. Future positive versions are opaque, not v1-valid."
+}

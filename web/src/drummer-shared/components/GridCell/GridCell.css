@@ -1,0 +1,220 @@
+/* Aligned 1:1 with drummer/src/components/PatternEditor/GridCell.css */
+.grid-cell {
+  width: 100%;
+  height: var(--grid-cell-size);
+  min-width: 0;
+  min-height: var(--grid-cell-size);
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  position: relative;
+  border-radius: 0;
+  box-sizing: border-box;
+  touch-action: manipulation;
+  user-select: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: none;
+}
+
+.grid-cell:hover:not(:disabled) {
+  background: transparent;
+  border-color: transparent;
+}
+
+.grid-cell:active:not(:disabled) {
+  transform: none;
+}
+
+.grid-cell:focus-visible {
+  outline: 1px solid var(--color-primary);
+  outline-offset: -1px;
+}
+
+/* Drummer per-drum lane color pad (::after) */
+.grid-cell::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: calc(100% - 3px);
+  height: var(--grid-cell-real-size);
+  background-color: color-mix(in srgb, var(--drum-color, var(--color-secondary)) 20%, transparent);
+  border-radius: var(--border-radius-sm);
+  z-index: 0;
+}
+
+.grid-cell:hover::after {
+  background-color: color-mix(in srgb, var(--drum-color, var(--color-secondary)) 34%, transparent);
+  filter: none;
+}
+
+/* Row family tone alternation (Hi-Hat / Tom rows softened to 0.72 matching MobileCanvas) */
+.grid-cell.row-tone-alt::after {
+  opacity: 0.72;
+}
+
+/* 4-column beat group alternation */
+.grid-cell.alt-beat::after {
+  background-color: color-mix(in srgb, var(--drum-color, var(--color-secondary)) 11.6%, transparent);
+}
+
+/* Beat divider line at start of every beat (subdivision % 4 === 0 && > 0) */
+.grid-cell.beat-start {
+  border-left: 1px solid color-mix(in srgb, var(--grid-border) 45%, transparent);
+}
+
+/* Active note block (::before) */
+.grid-cell.active::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: calc(100% - 3px);
+  height: var(--grid-cell-real-size);
+  background: var(--drum-color, var(--color-secondary));
+  border-radius: var(--border-radius-sm);
+  z-index: 1;
+}
+
+/* Active cell focus shimmer without hiding underlying pad squares (smooth .drum-grid-playhead glides across rows). */
+.grid-cell.current-beat.active::before {
+  filter: brightness(1.08);
+}
+
+/* Keyboard selection ring (desktop extension) */
+.grid-cell.selected {
+  box-shadow: inset 0 0 0 1.5px var(--color-primary);
+  z-index: 3;
+}
+
+/* Ghost note: 40% opacity */
+.grid-cell.ghost::before {
+  opacity: 0.4;
+}
+
+/* Grace / flam: horizontal gradient from 40% to 100% lane color */
+.grid-cell.grace::before {
+  background: linear-gradient(
+    to right,
+    color-mix(in srgb, var(--drum-color, var(--color-secondary)) 40%, transparent) 0%,
+    var(--drum-color, var(--color-secondary)) 100%
+  );
+}
+
+/* Accent: crisp contrast border + chevron mark */
+.grid-cell.accent::before {
+  box-shadow: inset 0 0 0 1.5px var(--color-text);
+}
+
+.grid-cell .cell-accent-mark {
+  position: absolute;
+  z-index: 3;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+  color: #111827;
+  pointer-events: none;
+}
+
+/* 32nd-note split dots */
+.grid-cell.thirty-second::after,
+.grid-cell.thirty-second::before {
+  background: transparent;
+  box-shadow: none;
+}
+
+.grid-cell .cell-32-dots {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2;
+  pointer-events: none;
+  width: calc(100% - 3px);
+  height: var(--grid-cell-real-size);
+  background: var(--bg-color);
+  border-radius: var(--border-radius-sm);
+}
+
+.grid-cell .cell-32-dots.double {
+  justify-content: space-between;
+}
+
+.grid-cell .cell-32-dots.first {
+  justify-content: flex-start;
+}
+
+.grid-cell .cell-32-dots.second {
+  justify-content: flex-end;
+}
+
+.grid-cell .cell-32-dots .dot {
+  width: calc(50% - 1.5px);
+  height: 100%;
+  background: var(--drum-color, var(--color-secondary));
+  flex-shrink: 0;
+  border-radius: var(--border-radius-sm);
+}
+
+.grid-cell.ghost .cell-32-dots .dot {
+  opacity: 0.4;
+}
+
+.grid-cell.accent .cell-32-dots .dot {
+  box-shadow: inset 0 0 0 1.5px var(--color-text);
+}
+
+/* Roll (state 14): diagonal stripe */
+.grid-cell.roll::before {
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--drum-color, var(--color-secondary)) 40%, transparent) 0 4px,
+    var(--drum-color, var(--color-secondary)) 4px 8px
+  );
+}
+
+/* Covered by tuplet overlay: transparent so overlay shines through cleanly */
+.grid-cell.tuplet-covered {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* Optional OMR consensus diff outline */
+.grid-cell.consensus-add::after {
+  box-shadow: inset 0 0 0 1.5px var(--color-beat-line);
+}
+.grid-cell.consensus-drop::before {
+  box-shadow: inset 0 0 0 1.5px var(--color-danger);
+}
+.grid-cell .cell-technique-mark {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  color: #111827;
+  pointer-events: none;
+}
+
+.grid-cell.ghost .cell-technique-mark {
+  color: var(--color-text);
+}
+
+.grid-cell.accent .cell-technique-mark {
+  transform: translateX(3.5px);
+}
+
+.grid-cell.accent:has(.cell-technique-mark) .cell-accent-mark {
+  transform: translateX(-3.5px);
+}

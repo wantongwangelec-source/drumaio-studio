@@ -1,0 +1,22 @@
+# Tasks: Visual Alignment with Drummer & Desktop UX
+
+- [x] 1. 创建 OpenSpec 文档 (`proposal.md`, `design.md`, `tasks.md`) 并先在 `web/src/workbench/desktopUx.test.tsx` 编写纯函数、ContextMenu、快捷键、右键菜单、CommandPalette 与 ShortcutsModal TDD 测试，确认红灯失败
+- [x] 2. 扩展 `web/src/workbench/editor/history.ts` 与新建 `web/src/workbench/editor/keyboard.ts` 实现纯小节编辑、光标导航、Shift+方向键框选与保留 32 分时值批处理函数
+- [x] 3. 新增 `web/src/workbench/components/{ContextMenu, CommandPalette, ShortcutsModal}.tsx` 及 `web/src/workbench/i18n/index.ts` 双语文案
+- [x] 4. 更新 `GridCell.tsx`、`DrumGrid.tsx`、`BarCard.tsx`、`LibrarySidebar.tsx`、`EditorToolbar.tsx`、`TopBar.tsx` 与 `App.tsx`，打通四区域右键菜单、Drummer 风格胶囊播放栏/BeatDots/Hero BPM、键盘工作流与底部状态栏
+- [x] 5. 更新 `web/src/drummer-shared/styles/variables.css` 与 `web/src/workbench/styles/workbench.css`，在全 10 套主题下统一 Drummer 终端霓虹视觉规范
+- [x] 6. 运行全量 `npm run build`、`npm test`、`pytest` 与 `git status -s` 校验并输出 `verification.md`
+- [x] 7. 固定每用户共享依赖与模型缓存目录 (`desktop/runtime.cjs`, `desktop/main.cjs`) 并补充 TDD 单测 (`tests/runtime.test.mjs`)
+- [x] 8. 隐藏 Electron 原生菜单栏、改造游戏资源加载风格进度条页面 (`setup.html`/`setup.js`/`setup-copy.mjs`)、全局自定义滚动条 (`workbench.css`) 与圆角 Drummer 图标 (`assets/icon.*`)
+- [x] 9. 运行全量构建/测试与隔离目录 Electron 启动校验，更新 `verification.md` 并汇报
+- [x] 10. 同步 `drummer` 1.8.6 `Light` 主题（`themes.ts`, `variables.css`, `desktopBridge.ts`, `App.tsx`, `main.cjs`）并设为默认主题，先补充 `drummerShared.test.tsx` 与 `desktopUx.test.tsx` TDD 单测
+- [x] 11. 实现 Drummer 风格滚轮选择器 `WheelSelect.tsx` 并接入顶栏/工具栏，清理 `workbench.css` 与 `setup.html` 全部额外光晕与渐变（按钮/滑块/胶囊播控/滚轮严格扁平对齐）
+- [x] 12. 运行全量 `npm run build`、`npm test`、`pytest` 验证并更新 `verification.md`
+- [x] 13. 窄视口 chrome 对齐 Drummer：先在 `web/src/workbench/desktopUx.test.tsx` 编写 TopBar 单行/右对齐、工具栏「▶ 胶囊靠右 + Drummer Header 式 `[◀][−][大号 BPM][+][▶]`」、`WheelSelect` 不截字、侧栏无缝隙、ImportHub 路由行上移/移除重复快捷键按钮/提示文案以 DMO 开头的 TDD 测试，确认红灯
+- [x] 14. 更新 `TopBar.tsx`、`EditorToolbar.tsx`、`ImportHub.tsx`、`WheelSelect.tsx`、`App.tsx` 与 `workbench.css`、`i18n/index.ts`，保持全部受保护 DOM ID 不变（`#playRate` 由下拉选择器改为 `aria` 可见的按钮组，值仍可读）
+- [x] 15. TopBar 窄视口不再换行：`.wb-topbar`/`.wb-topbar-actions` 改为 `flex-wrap: nowrap` 并以容器查询分级折叠按钮文字（保留 `#save` 文字、分隔线 `1px` 不归零、折叠按钮保留 `title`），`#convertFormat` 以 `wide={false}` 按当前选项定宽；补充「顶栏不换行 / 导出选择器按当前标签定宽 / 折叠后按钮仍可识别」TDD 测试
+- [x] 16. 首页/顶栏精简（先补 TDD 测试）：ImportHub 仅在 OMR 路由显示单行不折叠的帧步进、URL 占位符去掉平台名、上传按钮不截字、去掉空状态装饰图标；移除侧栏 `#sidebarImportBtn`、顶栏 `#aiImport` 与 `#commandPaletteBtn`；品牌标题点击回首页（自动保存）；`.wb-tempo-btn` 圆角用 `--ui-radius-control`；`Offset (ms)` 移到音量滑块前
+- [x] 17. 导出/保存移到操作栏末尾：`SplitExportButton.tsx` + `exportFormats.ts`，主按钮默认导出 DMO，右侧箭头弹出全部格式菜单（`handleConvertExport` 的系统保存对话框）；修复 `WheelSelect` 行高被 sizer 撑高（`inline-grid` + 固定行高）及弹窗内 `position: fixed` 被 `transform`/`overflow` 裁切（`usePortalContainer`）
+- [x] 18. 设置弹窗去原生控件（`WheelSelect` + Base UI `Switch`）；状态栏改为系统状态区（LED / 曲名 / 小节跳转 / 进度与错误 `role="status"` 常驻 `aria-live`），去掉 Shuffle·Grid·Route 徽章，空状态不再显示品牌副标题；快捷键入口改名「Keyboard Shortcuts / 快捷操作说明」
+- [x] 19. CommandPalette 以节奏/鼓件编辑为主（先补 TDD 测试）：新增 Rhythm / Drum / Bar 三组共 27 条命令，作用于框选或活动格（无选区时回退到谱面起点并显示目标），每条命令标注目标，仅自身前提不满足时禁用并说明原因；未打开鼓谱时不列出编辑命令；移除主题命令（经「Settings」进入）
+- [x] 20. Beat Dots 点击自定义拍号（beats + note value 滚轮选择，对齐 Drummer 1.8.6 固定十六分网格拍号模型）。共享 TS/Python 拍号模型（`web/src/drummer-shared/domain/meter.ts`、`meterReflow.ts`、`scripts/studio/meter.py`）：`timeSignature` 为 `[beats, denominator]`，beats 1..16、denominator ∈ {2,4,8,16}；网格恒为十六分格（`sixteenthSteps = beats * 16 / denominator`），整谱统一步长 `cellsPerBar = max(barSteps)`，短小节以惰性填充列补齐（不播放、不编辑、不选中、不导出）。后端按拍号推导 `cellsPerBar`、保存每小节 `bars[i].meter`，并修复导入拒绝非 x/4 拍号及 DMO/GP/GTP/MIDI/MusicXML 导出器携带真实分母与每小节真实长度（6/8 导出为 6/8；此前 GTP 导出 6/8 直接报 `GP2 incomplete bar`，混合拍号中的 7/8 小节被伪造成 4/4）。前端 `SongPayload`/API、`DrumGrid`（填充列 + 每拍起始格编号）、VexFlow 谱面（声部时间线按真实格数）、播放引擎（每小节真实格数调度）、Undo/Redo 快照（携带 `meter` + `cellsPerBar`）全部按每小节拍号工作。`MeterPopover.tsx` 提供两列 `WheelSelect`（beats 1..16 / note value 2,4,8,16）+ Apply，改变默认拍号触发 `reflowSongMeter`（速度边界保护，不跨速度变化合并小节）。先写测试后实现：`tests/test_meter.py`、`test_meter_storage.py`、`test_meter_formats.py`、`test_ai.py`（AI 导入提示词改为描述固定十六分网格并要求 `barTimeSignatures`，不再拒绝非 x/4 拍号；6/8 与混合拍号候选可导入，越界事件与不可表示的小节拍号被拒绝）、`web/src/workbench/editor/history.test.ts`、`drummerShared.test.tsx`、`desktopUx.test.tsx`（含 4/4 → 6/8 整谱重排 + 撤销的端到端用例）。校验：`tsc --noEmit` 0 错误，Vitest 134 通过，pytest 149 通过，`npm run build` 通过。浏览器实测（内置浏览器 + 隔离 `DRUMAIO_DATA_DIR`）：Beat Dots 打开两列滚轮，4/4 → 6/8 后 2 小节 16 格重排为 4 小节 12 格，激活格 13+13 → 10+3+10+3（26 = 26，音符零丢失），Undo/Redo 完整往返。**未验证**：Electron 打包应用内的端到端保存（新后端需认证会话，内置浏览器标签页无凭据）；保存路径由 `test_meter_storage.py` 及用浏览器真实 payload 调用 `_write_annotated` 覆盖

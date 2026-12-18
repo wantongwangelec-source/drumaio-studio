@@ -1,0 +1,730 @@
+/* Semantic Owned UI Layer — Modern Shadcn / Linear + Pro DAW Studio Surface System */
+
+:root {
+  --warning-text: #8a4b08;
+  --warning-bg: #fff8e6;
+  --warning-border: #e5c36b;
+
+  --ui-surface-canvas: var(--bg-color);
+  --ui-surface-elevated: var(--card-bg);
+  --ui-surface-muted: color-mix(in srgb, var(--color-bg-secondary) 52%, var(--bg-color));
+  --ui-surface-hover: color-mix(in srgb, var(--color-text) 8%, transparent);
+  --ui-surface-hover-elevated: color-mix(in srgb, var(--color-text) 7%, var(--ui-surface-elevated));
+  --ui-border-subtle: color-mix(in srgb, var(--color-border) 58%, transparent);
+  --ui-on-primary: #ffffff;
+  --ui-on-secondary: #ffffff;
+
+  --ui-radius-control: 6px;
+  --ui-radius-card: 10px;
+  --ui-radius-modal: 12px;
+
+  --ui-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 1px rgba(15, 23, 42, 0.03);
+  --ui-shadow-popover: 0 10px 30px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
+}
+
+:root[data-theme]:not([data-theme="Light"]) {
+  --warning-text: var(--color-warning);
+  --warning-bg: color-mix(in srgb, var(--color-warning) 12%, var(--bg-color));
+  --warning-border: color-mix(in srgb, var(--color-warning) 35%, var(--color-border));
+
+  --ui-surface-muted: color-mix(in srgb, var(--color-bg-secondary) 68%, var(--bg-color));
+  --ui-surface-hover: color-mix(in srgb, var(--color-text) 10%, transparent);
+  --ui-surface-hover-elevated: color-mix(in srgb, var(--color-text) 10%, var(--ui-surface-elevated));
+  --ui-border-subtle: color-mix(in srgb, var(--color-border) 72%, transparent);
+
+  --ui-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.28);
+  --ui-shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.5);
+}
+
+/* Dark themes with bright pastel primary/secondary tokens use dark ink on filled buttons for WCAG AA+ contrast. */
+:root[data-theme="Dracula"],
+:root[data-theme="Monokai"],
+:root[data-theme="Nord"],
+:root[data-theme="Night"],
+:root[data-theme="Rose"],
+:root[data-theme="Yellow"] {
+  --ui-on-primary: #0f172a;
+}
+
+:root[data-theme="Dracula"],
+:root[data-theme="One"],
+:root[data-theme="Gruvbox"],
+:root[data-theme="Nord"],
+:root[data-theme="Night"],
+:root[data-theme="Yellow"] {
+  --ui-on-secondary: #0f172a;
+}
+
+.ui-mono {
+  font-family: var(--font-family);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Buttons (Shadcn variants eliminating border-box wall) ---------- */
+/* Bare `button` fallback is wrapped in :where() (zero specificity) so custom buttons such as
+   Switch, Tabs, chips, choice cards, and menu items are never hijacked by global hover styles. */
+.ui-btn,
+:where(button) {
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--color-text);
+  background: var(--ui-surface-elevated);
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-control);
+  padding: 5px 10px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  text-decoration: none;
+  transition:
+    border-color 0.14s ease,
+    background-color 0.14s ease,
+    color 0.14s ease,
+    box-shadow 0.14s ease,
+    transform 0.08s ease,
+    opacity 0.12s ease;
+  white-space: nowrap;
+}
+
+.ui-btn svg,
+:where(button) svg,
+.wb-field svg,
+.wb-notices-summary svg,
+.wb-input-icon svg,
+.wb-cmd-prefix svg,
+.wb-context-check svg {
+  flex-shrink: 0;
+  display: block;
+}
+
+.ui-btn-xs {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.ui-btn-sm {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
+.ui-btn-md {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 11px;
+  font-size: 12px;
+}
+
+.ui-btn-icon {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+}
+
+.ui-btn:hover:not(:disabled),
+:where(button:hover:not(:disabled)) {
+  background: var(--ui-surface-hover-elevated);
+  border-color: var(--color-border);
+  color: var(--color-text);
+}
+
+.ui-btn:active:not(:disabled),
+:where(button:active:not(:disabled)) {
+  transform: scale(0.97);
+}
+
+.ui-btn:focus-visible,
+:where(button:focus-visible) {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-glow);
+}
+
+.ui-btn:disabled,
+:where(button:disabled) {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+/* Ghost: transparent at rest, soft rounded surface on hover */
+.ui-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--color-text-secondary);
+}
+
+.ui-btn-ghost:hover:not(:disabled) {
+  background: var(--ui-surface-hover);
+  border-color: transparent;
+  color: var(--color-text);
+}
+
+/* Toggle: clean pill with subtle tinted or elevated active state */
+.ui-btn-toggle {
+  background: transparent;
+  border-color: transparent;
+  color: var(--color-text-secondary);
+}
+
+.ui-btn-toggle:hover:not(:disabled) {
+  background: var(--ui-surface-hover);
+  border-color: transparent;
+  color: var(--color-text);
+}
+
+button.primary,
+.ui-btn.primary,
+.ui-btn[data-variant="primary"] {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--ui-on-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-primary) 28%, transparent);
+}
+
+button.primary:hover:not(:disabled),
+.ui-btn.primary:hover:not(:disabled),
+.ui-btn[data-variant="primary"]:hover:not(:disabled) {
+  background: var(--color-primary-hover);
+  border-color: var(--color-primary-hover);
+  color: var(--ui-on-primary);
+}
+
+button.save-btn,
+.ui-btn.save-btn,
+.ui-btn[data-variant="save"] {
+  background: var(--save-green, var(--color-secondary));
+  border-color: var(--save-green, var(--color-secondary));
+  color: var(--ui-on-secondary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--save-green, var(--color-secondary)) 28%, transparent);
+}
+
+button.save-btn:hover:not(:disabled),
+.ui-btn.save-btn:hover:not(:disabled),
+.ui-btn[data-variant="save"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--save-green, var(--color-secondary)) 84%, #000000);
+  border-color: color-mix(in srgb, var(--save-green, var(--color-secondary)) 84%, #000000);
+  color: var(--ui-on-secondary);
+}
+
+button.accent-ok,
+.ui-btn.accent-ok,
+.ui-btn[data-variant="accent"] {
+  background: var(--color-secondary);
+  border-color: var(--color-secondary);
+  color: var(--ui-on-secondary);
+  font-weight: 600;
+}
+
+button.accent-ok:hover:not(:disabled),
+.ui-btn.accent-ok:hover:not(:disabled),
+.ui-btn[data-variant="accent"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-secondary) 84%, #000000);
+  border-color: color-mix(in srgb, var(--color-secondary) 84%, #000000);
+  color: var(--ui-on-secondary);
+}
+
+button.danger,
+.ui-btn.danger,
+.ui-btn[data-variant="danger"] {
+  border-color: transparent;
+  color: var(--color-danger);
+  background: transparent;
+}
+
+button.danger:hover:not(:disabled),
+.ui-btn.danger:hover:not(:disabled),
+.ui-btn[data-variant="danger"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-danger) 12%, transparent);
+  border-color: color-mix(in srgb, var(--color-danger) 32%, transparent);
+  color: var(--color-danger);
+}
+
+button.active-toggle,
+.ui-btn.active-toggle,
+.ui-btn[data-active="true"] {
+  border-color: color-mix(in srgb, var(--color-primary) 34%, transparent);
+  background: color-mix(in srgb, var(--color-primary) 12%, var(--card-bg));
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+button.active-toggle:hover:not(:disabled),
+.ui-btn.active-toggle:hover:not(:disabled),
+.ui-btn[data-active="true"]:hover:not(:disabled),
+.ui-btn-toggle[data-active="true"]:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--color-primary) 54%, transparent);
+  background: color-mix(in srgb, var(--color-primary) 18%, var(--card-bg));
+  color: var(--color-primary);
+}
+
+/* ---------- Inputs & Selects ---------- */
+.ui-input,
+input,
+select {
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--color-text);
+  background: var(--ui-surface-muted);
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-control);
+  padding: 5px 9px;
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+select:not(.wb-wheel-native-proxy) {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 28px;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 11px 11px;
+}
+
+.ui-input-xs {
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.ui-input-sm {
+  height: 28px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+}
+
+.ui-input-md {
+  height: 30px;
+  padding: 4px 10px;
+}
+
+input::placeholder,
+.ui-input::placeholder {
+  color: var(--color-text-secondary);
+  opacity: 0.72;
+}
+
+input:focus,
+select:focus,
+.ui-input:focus {
+  outline: none;
+  background: var(--ui-surface-elevated);
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 2px var(--accent-glow);
+}
+
+input[type="file"] {
+  padding: 3px 6px;
+  font-size: 11.5px;
+  color: var(--color-text-secondary);
+}
+
+input[type="file"]::file-selector-button {
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--color-text);
+  background: var(--ui-surface-elevated);
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: 5px;
+  height: 22px;
+  padding: 0 9px;
+  margin-right: 8px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+input[type="file"]::file-selector-button:hover {
+  background: var(--ui-surface-hover);
+  border-color: var(--color-border);
+}
+
+/* ---------- Badges & Kbd ---------- */
+.ui-badge,
+.wb-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 20px;
+  font-family: var(--font-family);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--ui-surface-muted);
+  border: 1px solid transparent;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.ui-badge[data-variant="ok"],
+.wb-badge.ok {
+  background: color-mix(in srgb, var(--color-secondary) 13%, var(--card-bg));
+  border-color: color-mix(in srgb, var(--color-secondary) 24%, transparent);
+  color: var(--color-secondary);
+}
+
+.ui-badge[data-variant="warn"],
+.wb-badge.warn {
+  background: var(--warning-bg);
+  border-color: color-mix(in srgb, var(--warning-border) 65%, transparent);
+  color: var(--warning-text);
+}
+
+.ui-badge[data-variant="primary"],
+.wb-badge.primary {
+  background: color-mix(in srgb, var(--color-primary) 13%, var(--card-bg));
+  border-color: color-mix(in srgb, var(--color-primary) 26%, transparent);
+  color: var(--color-primary);
+}
+
+.ui-kbd,
+.wb-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 5px;
+  font-family: var(--font-family);
+  font-size: 10px;
+  line-height: 1;
+  color: var(--color-text-secondary);
+  background: var(--ui-surface-muted);
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* ---------- Separator (Base UI) ---------- */
+.ui-sep-v {
+  width: 1px;
+  height: 18px;
+  background: var(--ui-border-subtle);
+  flex-shrink: 0;
+  margin: 0 3px;
+}
+
+.ui-sep-h {
+  width: 100%;
+  height: 1px;
+  background: var(--ui-border-subtle);
+  flex-shrink: 0;
+}
+
+/* ---------- Slider (Base UI, Drumaio Pro DAW track) ---------- */
+.ui-slider-root {
+  display: inline-flex;
+  align-items: center;
+  width: 74px;
+  margin: 0 7px;
+  user-select: none;
+  touch-action: none;
+}
+
+.ui-slider-root[data-disabled] {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.ui-slider-control {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 20px;
+  cursor: pointer;
+}
+
+.ui-slider-root[data-disabled] .ui-slider-control {
+  cursor: not-allowed;
+}
+
+.ui-slider-track {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-border) 62%, var(--ui-surface-muted));
+  overflow: visible;
+}
+
+.ui-slider-indicator {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--color-primary);
+}
+
+.ui-slider-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--color-primary);
+  border: 2px solid var(--card-bg);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+  cursor: grab;
+  transition: transform 0.1s ease, background-color 0.12s ease;
+}
+
+.ui-slider-thumb:hover {
+  background: var(--color-primary-hover);
+  transform: scale(1.1);
+}
+
+.ui-slider-thumb:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-glow);
+}
+
+/* ---------- Switch (Base UI) ---------- */
+/* Preference toggle. Same tokens and corner language as the slider thumb / primary buttons. */
+.ui-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  width: 34px;
+  height: 20px;
+  padding: 2px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-border) 42%, var(--ui-surface-muted));
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.ui-switch-checked {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+}
+
+.ui-switch:hover:not([data-disabled]) {
+  border-color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-border) 56%, var(--ui-surface-muted));
+}
+
+.ui-switch-checked:hover:not([data-disabled]) {
+  background: var(--color-primary-hover);
+  border-color: var(--color-primary-hover);
+}
+
+.ui-switch[data-disabled] {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.ui-switch:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-glow);
+}
+
+.ui-switch-thumb {
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--ui-surface-elevated);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+  transition: transform 0.14s ease;
+}
+
+.ui-switch-checked .ui-switch-thumb {
+  background: #fff;
+  transform: translateX(14px);
+}
+
+/* ---------- Dialog (Base UI) ---------- */
+.ui-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(4px);
+  z-index: 1000;
+}
+
+.ui-dialog-popup {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1001;
+  background: var(--ui-surface-elevated);
+  color: var(--color-text);
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-modal);
+  box-shadow: var(--ui-shadow-popover);
+  width: min(680px, 92vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  outline: none;
+}
+
+.ui-dialog-popup.wide {
+  width: min(1160px, 95vw);
+}
+
+.ui-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 20px;
+  background: var(--ui-surface-elevated);
+  border-bottom: 1px solid var(--ui-border-subtle);
+  flex-shrink: 0;
+}
+
+.ui-dialog-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--color-text);
+}
+
+.ui-dialog-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ui-dialog-body {
+  padding: 18px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ui-dialog-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  background: var(--ui-surface-muted);
+  border-top: 1px solid var(--ui-border-subtle);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+/* ---------- Tabs (Base UI — Shadcn segmented track) ---------- */
+.ui-tabs-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ui-tabs-list {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+  padding: 3px;
+  margin: 8px 10px 4px;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: 8px;
+  background: var(--ui-surface-muted);
+  flex-shrink: 0;
+}
+
+.ui-tabs-trigger {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-secondary);
+}
+
+.ui-tabs-trigger:hover:not(:disabled) {
+  background: var(--ui-surface-hover);
+  border-color: transparent;
+  color: var(--color-text);
+}
+
+.ui-tabs-trigger[data-active],
+.ui-tabs-trigger[aria-selected="true"] {
+  border-color: var(--ui-border-subtle);
+  background: var(--ui-surface-elevated);
+  color: var(--color-text);
+  font-weight: 600;
+  box-shadow: var(--ui-shadow-card);
+}
+
+.ui-tabs-trigger[data-active]:hover:not(:disabled),
+.ui-tabs-trigger[aria-selected="true"]:hover:not(:disabled) {
+  border-color: var(--color-border);
+  background: var(--ui-surface-elevated);
+  color: var(--color-text);
+}
+
+.ui-tabs-panel {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.ui-tabs-panel[hidden] {
+  display: none;
+}
+
+/* ---------- Tooltip (Base UI) ---------- */
+.ui-tooltip-positioner {
+  z-index: 2800;
+}
+
+.ui-tooltip-popup {
+  padding: 5px 9px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--color-text);
+  background: var(--ui-surface-elevated);
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: 6px;
+  box-shadow: var(--ui-shadow-popover);
+  max-width: 280px;
+  pointer-events: none;
+}
+
+@media print {
+  .ui-dialog-backdrop,
+  .ui-tooltip-positioner {
+    display: none !important;
+  }
+
+  .ui-dialog-popup {
+    position: static !important;
+    transform: none !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    height: auto !important;
+    overflow: visible !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+}

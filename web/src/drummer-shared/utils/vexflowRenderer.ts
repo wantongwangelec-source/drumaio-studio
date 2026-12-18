@@ -1,0 +1,1312 @@
+import {
+  Barline,
+  Beam,
+  Dot,
+  Formatter,
+  Fraction,
+  GhostNote,
+  MultiMeasureRest,
+  Renderer,
+  Stave,
+  StaveNote,
+  Stem,
+  Tremolo,
+  Tuplet,
+  Voice,
+  type RenderContext,
+} from "vexflow";
+import { CELL_ACCENT, CELL_GHOST, CELL_GRACE, CELL_NORMAL, CELL_ROLL, type CellState, type PatternTuplet, type TimeSignature } from "../types/pattern";
+import {
+  buildVoiceTimeline,
+  DRUM_TO_VEXFLOW,
+  gridToVexflowEvents,
+  prepareTupletGrid,
+  splitGapIntoDurationTokens,
+  tupletNotationSpec,
+  type TimelineItem,
+  type VexflowNoteEvent,
+} from "./vexflowNotation";
+import { tupletRangeOf } from "./specialNotes";
+import { sixteenthSteps } from "../domain/meter";
+import type { CellTechniques, DrumTechnique } from "../domain/techniques";
+import type { NotationDynamic } from "./notationDynamics";
+
+export interface RenderBarOptions {
+  width?: number;
+  height?: number;
+  timeSignature?: [number, number];
+  showClef?: boolean;
+  showTimeSignature?: boolean;
+  isLastBar?: boolean;
+  tuplets?: PatternTuplet[];
+  cellTechniques?: CellTechniques;
+  dynamics?: NotationDynamic[];
+  inkColor?: string;
+  spacingMode?: "grid" | "natural";
+}
+
+export interface BarNotationAnchor {
+  cell: number;
+  x: number;
+}
+
+export interface BarNotationMetrics {
+  width: number;
+  height: number;
+  noteStartX: number;
+  noteEndX: number;
+  cellsPerBar: number;
+  spacingMode: "grid" | "natural";
+  anchors: BarNotationAnchor[];
+}
+
+export interface ScoreMeasure {
+  startBar: number;
+  endBar: number;
+  grid: CellState[][];
+  meter: TimeSignature;
+  tuplets?: PatternTuplet[];
+  cellTechniques?: CellTechniques;
+  dynamics?: NotationDynamic[];
+  width: number;
+  bpmChange?: number;
+  showTimeSignature: boolean;
+  isLastBar: boolean;
+}
+
+export const SCORE_SYSTEM_INSET = 58;
+const SCORE_STAFF_Y = 10;
+const TUPLET_LABEL_CLEARANCE = 14;
+const OPEN_HIHAT_RADIUS = 3;
+const OPEN_HIHAT_STEM_GAP = 4;
+
+interface VerticalBounds {
+  top: number;
+  bottom: number;
+  lowerBottom?: number;
+}
+
+interface AccentMeta {
+  isLower: boolean;
+  allGhost: boolean;
+}
+
+export interface ScoreLegendEntry {
+  drum: string;
+  variant: "normal" | "ghost" | "grace" | "accent" | "roll";
+  label: string;
+  technique?: DrumTechnique;
+}
+
+const HEAD_FILLED_CODE = 57508;
+const HEAD_X_CODE = 57513;
+const GHOST_HEAD_SCALE = 0.75;
+const GHOST_COLOR = "rgba(80,80,90,0.55)";
+const STEM_PATH = /^M([\d.+-]+) ([\d.+-]+)L([\d.+-]+) ([\d.+-]+)$/;
+const HEAD_WIDTH: Partial<Record<number, number>> = {
+  [HEAD_FILLED_CODE]: 11.8,
+  [HEAD_X_CODE]: 11.6,
+};
+const NOTE_STEP_RANK: Record<string, number> = { c: 0, d: 1, e: 2, f: 3, g: 4, a: 5, b: 6 };
+
+function pitchRank(key: string): number {
+  const match = /^([a-g])\/(\d+)/i.exec(key);
+  if (!match) return 0;
+  return Number(match[2]) * 7 + (NOTE_STEP_RANK[match[1].toLowerCase()] ?? 0);
+}
+
+function renderedHeadsMap(svg: SVGElement) {
+  return new Map(
+    Array.from(svg.querySelectorAll(".vf-notehead")).map((group) => [
+      group.getAttribute("id"),
+      group.querySelector("text"),
+    ]),
+  );
+}
+
+function renderedStemsMap(svg: SVGElement) {
+  return new Map(
+    Array.from(svg.querySelectorAll(".vf-stem")).map((group) => [
+      group.getAttribute("id"),
+      group.querySelector("path"),
+    ]),
+  );
+}
+
+function parseStemSpan(stemPath: SVGPathElement | null | undefined): { x: number; topY: number; bottomY: number } | null {
+  const line = stemPath?.getAttribute("d")?.match(STEM_PATH);
+  if (!line) return null;
+  const y1 = Number(line[2]);
+  const y2 = Number(line[4]);
+  return { x: Number(line[1]), topY: Math.min(y1, y2), bottomY: Math.max(y1, y2) };
+}
+
+function getNoteStemSpan(
+  note: StaveNote,
+  stems: Map<string | null, SVGPathElement | null>,
+): { x: number; topY: number; bottomY: number } | null {
+  if (note.isRest() || !note.hasStem()) return null;
+  const stemObj = (note as unknown as {
+    getStem?: () => { getAttribute?: (k: string) => string; getVisibility?: () => boolean; hide?: boolean } | null;
+  }).getStem?.();
+  if (!stemObj || stemObj.hide) return null;
+  const stemGroupId = stemObj.getAttribute?.("id");
+  const fromDom = parseStemSpan(stemGroupId ? stems.get("vf-" + stemGroupId) : null);
+  if (fromDom) return fromDom;
+  const ext = note.getStemExtents();
+  if (Number.isFinite(ext.topY) && Number.isFinite(ext.baseY)) {
+    return {
+      x: note.getStemX(),
+      topY: Math.min(ext.topY, ext.baseY),
+      bottomY: Math.max(ext.topY, ext.baseY),
+    };
+  }
+  return null;
+}
+
+function getNoteVisualBox(
+  note: StaveNote,
+  heads: Map<string | null, SVGTextElement | null>,
+  stems: Map<string | null, SVGPathElement | null>,
+): { centerX: number; topY: number; bottomY: number; minHeadY: number; maxHeadY: number } | null {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const head of note.noteHeads) {
+    const glyph = heads.get("vf-" + head.getAttribute("id"));
+    if (!glyph) continue;
+    const code = (glyph.textContent ?? "").charCodeAt(0);
+    const width = HEAD_WIDTH[code] ?? 11.4;
+    const gx = Number(glyph.getAttribute("x"));
+    const gy = Number(glyph.getAttribute("y"));
+    if (Number.isFinite(gx)) xs.push(gx + width / 2);
+    if (Number.isFinite(gy)) ys.push(gy);
+  }
+  if (!xs.length || !ys.length) return null;
+  const centerX = xs.reduce((a, b) => a + b, 0) / xs.length;
+  const minHeadY = Math.min(...ys);
+  const maxHeadY = Math.max(...ys);
+  const stem = getNoteStemSpan(note, stems);
+  const beamed = note.hasBeam();
+  const topY = stem ? Math.min(minHeadY - 5, stem.topY - (beamed ? 1 : 0)) : minHeadY - 5;
+  const bottomY = stem ? Math.max(maxHeadY + 5, stem.bottomY + (beamed ? 1 : 0)) : maxHeadY + 5;
+  return { centerX, topY, bottomY, minHeadY, maxHeadY };
+}
+
+const techniqueMarksByNote = new WeakMap<StaveNote, Map<string, DrumTechnique>>();
+const graceKeysByNote = new WeakMap<StaveNote, Set<string>>();
+const ghostAllByNote = new WeakMap<StaveNote, boolean>();
+const ABOVE_STAFF_TECHNIQUES: Partial<Record<DrumTechnique, string>> = {
+  "ride-bell": "M0 -3.5L4 0L0 3.5L-4 0Z",
+  "cymbal-choke": "M-3.2 0H3.2M0 -3.2V3.2",
+  "hihat-half": "M-3 0A3 3 0 1 1 3 0A3 3 0 1 1 -3 0M-4.2 3.8L4.2 -3.8",
+};
+
+function drawTechniqueMarks(
+  svg: SVGElement | null,
+  notes: StaveNote[],
+  ink: string,
+  bounds?: VerticalBounds,
+  aboveTopByNote?: Map<StaveNote, number>,
+) {
+  if (!svg || !notes.some((note) => techniqueMarksByNote.has(note))) return;
+  const heads = renderedHeadsMap(svg);
+  const stems = renderedStemsMap(svg);
+  for (const note of notes) {
+    const map = techniqueMarksByNote.get(note);
+    if (!map) continue;
+    const box = getNoteVisualBox(note, heads, stems);
+    for (const [key, technique] of map) {
+      const index = note.getKeys().indexOf(key);
+      const head = note.noteHeads[index];
+      const glyph = head && heads.get("vf-" + head.getAttribute("id"));
+      if (!glyph) continue;
+      const code = (glyph.textContent ?? "").charCodeAt(0);
+      const width = HEAD_WIDTH[code] ?? 11.6;
+      const cx = Number(glyph.getAttribute("x")) + width / 2;
+      const headY = Number(glyph.getAttribute("y"));
+      if (technique === "snare-rimshot") {
+        const marker = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        marker.setAttribute("class", "vf-technique-snare-rimshot");
+        marker.setAttribute("data-x", String(cx));
+        marker.setAttribute("data-y", String(headY));
+        marker.setAttribute("d", "M-9 7L9 -7");
+        marker.setAttribute("transform", `translate(${cx} ${headY})`);
+        marker.setAttribute("fill", "none");
+        marker.setAttribute("stroke", ink);
+        marker.setAttribute("stroke-linecap", "round");
+        marker.setAttribute("stroke-width", "1.8");
+        marker.setAttribute("pointer-events", "none");
+        svg.appendChild(marker);
+        continue;
+      }
+      const d = ABOVE_STAFF_TECHNIQUES[technique];
+      if (!d) continue;
+      const anchorTop = Math.min(aboveTopByNote?.get(note) ?? Infinity, box?.topY ?? headY - 6);
+      const cy = anchorTop - 7;
+      aboveTopByNote?.set(note, cy - 4);
+      if (bounds) bounds.top = Math.min(bounds.top, Math.floor(cy - 6));
+      const marker = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      marker.setAttribute("class", `vf-technique-${technique}`);
+      marker.setAttribute("data-x", String(cx));
+      marker.setAttribute("data-y", String(cy));
+      marker.setAttribute("d", d);
+      marker.setAttribute("transform", `translate(${cx} ${cy})`);
+      marker.setAttribute("fill", "none");
+      marker.setAttribute("stroke", ink);
+      marker.setAttribute("stroke-linecap", "round");
+      marker.setAttribute("stroke-linejoin", "round");
+      marker.setAttribute("stroke-width", "1.4");
+      marker.setAttribute("pointer-events", "none");
+      svg.appendChild(marker);
+    }
+  }
+}
+
+function drawOpenHiHats(
+  svg: SVGElement | null,
+  notes: Set<StaveNote>,
+  ink: string,
+  bounds?: VerticalBounds,
+  aboveTopByNote?: Map<StaveNote, number>,
+) {
+  if (!svg || !notes.size) return;
+  const heads = renderedHeadsMap(svg);
+  const stems = renderedStemsMap(svg);
+  for (const note of notes) {
+    const index = note.getKeys().indexOf(DRUM_TO_VEXFLOW["Hi-Hat Open"].keys[0]);
+    const head = note.noteHeads[index];
+    const glyph = head && heads.get("vf-" + head.getAttribute("id"));
+    if (!glyph) continue;
+    const headY = note.getYs()[index];
+    const stem = getNoteStemSpan(note, stems);
+    const stemTop = stem ? stem.topY - (note.hasBeam() ? 1 : 0) : headY - 1;
+    const top = Math.min(aboveTopByNote?.get(note) ?? Infinity, stemTop);
+    const y = Math.max(Math.min(5, top - OPEN_HIHAT_RADIUS - 2), top - OPEN_HIHAT_RADIUS - OPEN_HIHAT_STEM_GAP);
+    aboveTopByNote?.set(note, y - OPEN_HIHAT_RADIUS);
+    if (bounds) bounds.top = Math.min(bounds.top, Math.floor(y - OPEN_HIHAT_RADIUS - 2));
+    const marker = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    marker.setAttribute("class", "vf-open-hihat-marker");
+    marker.setAttribute("cx", String(Number(glyph.getAttribute("x")) + (HEAD_WIDTH[HEAD_X_CODE] ?? 11.6) / 2));
+    marker.setAttribute("cy", String(y));
+    marker.setAttribute("r", String(OPEN_HIHAT_RADIUS));
+    marker.setAttribute("fill", "none");
+    marker.setAttribute("stroke", ink);
+    marker.setAttribute("stroke-width", "1.2");
+    marker.setAttribute("pointer-events", "none");
+    svg.appendChild(marker);
+  }
+}
+
+function drawGhostParentheses(
+  svg: SVGElement | null,
+  notes: StaveNote[],
+  ghostKeysByNote: Map<StaveNote, Set<string>>,
+  ink: string,
+  left: number,
+) {
+  if (!svg || !ghostKeysByNote.size) return;
+  const heads = renderedHeadsMap(svg);
+  for (const note of notes) {
+    const ghostSet = ghostKeysByNote.get(note);
+    if (!ghostSet?.size) continue;
+    const allGhost = ghostAllByNote.get(note) ?? false;
+    const stroke = allGhost ? "rgba(80,80,90,0.68)" : ink;
+    const stemX = (note as unknown as { getStemX?: () => number }).getStemX?.();
+    note.getKeys().forEach((key, idx) => {
+      if (!ghostSet.has(key)) return;
+      const head = note.noteHeads[idx];
+      const glyph = head && heads.get("vf-" + head.getAttribute("id"));
+      if (!glyph) return;
+      const code = (glyph.textContent ?? "").charCodeAt(0);
+      const width = HEAD_WIDTH[code] ?? 11.4;
+      const gx = Number(glyph.getAttribute("x"));
+      const gy = Number(glyph.getAttribute("y"));
+      if (!Number.isFinite(gx) || !Number.isFinite(gy)) return;
+      const pivot =
+        Number.isFinite(stemX) && stemX! >= gx - 1 && stemX! <= gx + width + 1
+          ? stemX!
+          : gx + width / 2;
+      const scaledLeft = pivot + (gx - pivot) * GHOST_HEAD_SCALE;
+      const scaledRight = pivot + (gx + width - pivot) * GHOST_HEAD_SCALE;
+      const lx = Math.max(left + 0.8, scaledLeft - 1.7);
+      const rx = scaledRight + 1.7;
+
+      const group = document.createElementNS("http://www.w3.org/2000/svg", "g");
+      group.setAttribute("class", "vf-ghost-parens");
+      group.setAttribute("data-left-x", lx.toFixed(2));
+      group.setAttribute("data-right-x", rx.toFixed(2));
+      group.setAttribute("data-y", gy.toFixed(2));
+      group.setAttribute("pointer-events", "none");
+
+      const leftArc = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      leftArc.setAttribute("d", `M${(lx + 1.5).toFixed(2)} ${(gy - 4.7).toFixed(2)}Q${(lx - 1.3).toFixed(2)} ${gy.toFixed(2)} ${(lx + 1.5).toFixed(2)} ${(gy + 4.7).toFixed(2)}`);
+      leftArc.setAttribute("fill", "none");
+      leftArc.setAttribute("stroke", stroke);
+      leftArc.setAttribute("stroke-width", "1.15");
+      leftArc.setAttribute("stroke-linecap", "round");
+
+      const rightArc = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      rightArc.setAttribute("d", `M${(rx - 1.5).toFixed(2)} ${(gy - 4.7).toFixed(2)}Q${(rx + 1.3).toFixed(2)} ${gy.toFixed(2)} ${(rx - 1.5).toFixed(2)} ${(gy + 4.7).toFixed(2)}`);
+      rightArc.setAttribute("fill", "none");
+      rightArc.setAttribute("stroke", stroke);
+      rightArc.setAttribute("stroke-width", "1.15");
+      rightArc.setAttribute("stroke-linecap", "round");
+
+      group.appendChild(leftArc);
+      group.appendChild(rightArc);
+      svg.appendChild(group);
+    });
+  }
+}
+
+function drawAccents(
+  svg: SVGElement | null,
+  accentNotes: Map<StaveNote, AccentMeta>,
+  ink: string,
+  bounds?: VerticalBounds,
+  aboveTopByNote?: Map<StaveNote, number>,
+  belowBottomByNote?: Map<StaveNote, number>,
+) {
+  if (!svg || !accentNotes.size) return;
+  const heads = renderedHeadsMap(svg);
+  const stems = renderedStemsMap(svg);
+  const placed: Array<{ note: StaveNote; meta: AccentMeta; cx: number; cy: number }> = [];
+
+  for (const [note, meta] of accentNotes) {
+    const box = getNoteVisualBox(note, heads, stems);
+    if (!box) continue;
+    let cy: number;
+    if (meta.isLower) {
+      const anchorBottom = Math.max(belowBottomByNote?.get(note) ?? -Infinity, box.bottomY);
+      cy = anchorBottom + 6.5;
+      belowBottomByNote?.set(note, cy + 3);
+      if (bounds) {
+        bounds.bottom = Math.max(bounds.bottom, Math.ceil(cy + 5));
+        bounds.lowerBottom = Math.max(bounds.lowerBottom ?? 0, cy + 4);
+      }
+    } else {
+      const anchorTop = Math.min(aboveTopByNote?.get(note) ?? Infinity, box.topY);
+      cy = anchorTop - 6.5;
+      aboveTopByNote?.set(note, cy - 3);
+      if (bounds) bounds.top = Math.min(bounds.top, Math.floor(cy - 5));
+    }
+    placed.push({ note, meta, cx: box.centerX, cy });
+  }
+
+  // Slightly narrow chevron width when consecutive 32nd-note accents sit < 12px apart.
+  for (const voiceLower of [false, true]) {
+    const items = placed
+      .filter((p) => p.meta.isLower === voiceLower)
+      .sort((a, b) => a.cx - b.cx);
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const prevGap = i > 0 ? item.cx - items[i - 1].cx : Infinity;
+      const nextGap = i + 1 < items.length ? items[i + 1].cx - item.cx : Infinity;
+      const compact = Math.min(prevGap, nextGap) < 12;
+      const hw = compact ? 3.4 : 4.5;
+      const hh = compact ? 2.2 : 2.6;
+      const stroke = item.meta.allGhost ? GHOST_COLOR : ink;
+      const marker = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      marker.setAttribute("class", "vf-accent-marker");
+      marker.setAttribute("data-x", item.cx.toFixed(2));
+      marker.setAttribute("data-y", item.cy.toFixed(2));
+      marker.setAttribute("data-voice", voiceLower ? "lower" : "upper");
+      marker.setAttribute(
+        "d",
+        `M${(item.cx - hw).toFixed(2)} ${(item.cy - hh).toFixed(2)}L${(item.cx + hw).toFixed(2)} ${item.cy.toFixed(2)}L${(item.cx - hw).toFixed(2)} ${(item.cy + hh).toFixed(2)}`,
+      );
+      marker.setAttribute("fill", "none");
+      marker.setAttribute("stroke", stroke);
+      marker.setAttribute("stroke-width", "1.45");
+      marker.setAttribute("stroke-linecap", "round");
+      marker.setAttribute("stroke-linejoin", "round");
+      marker.setAttribute("pointer-events", "none");
+      svg.appendChild(marker);
+    }
+  }
+}
+
+function drawGraceNotes(
+  svg: SVGElement | null,
+  notes: StaveNote[],
+  ink: string,
+  left: number,
+  bounds?: VerticalBounds,
+) {
+  if (!svg || !notes.some((note) => graceKeysByNote.has(note))) return;
+  const heads = renderedHeadsMap(svg);
+  for (const note of notes) {
+    const keys = graceKeysByNote.get(note);
+    if (!keys) continue;
+    for (const [index, key] of note.getKeys().entries()) {
+      if (!keys.has(key)) continue;
+      const head = heads.get("vf-" + note.noteHeads[index].getAttribute("id"));
+      if (!head) continue;
+      const headX = Number(head.getAttribute("x"));
+      const headY = Number(head.getAttribute("y"));
+      if (!Number.isFinite(headX) || !Number.isFinite(headY)) continue;
+
+      // Pure SVG vector acciaccatura (tilted small notehead + stem + flag + slash + subtle slur)
+      // rendered strictly in `ink` on the exact parent drum pitch line (never U+266A emoji fallback).
+      const gx = Math.max(left + 3.1, headX - 8.2);
+      const sx = gx + 2.5;
+      const stemBottom = headY - 0.5;
+      const stemTop = headY - 13.5;
+      if (bounds) bounds.top = Math.min(bounds.top, Math.floor(stemTop - 2));
+
+      const group = document.createElementNS("http://www.w3.org/2000/svg", "g");
+      group.setAttribute("class", "vf-grace-marker");
+      group.setAttribute("data-x", gx.toFixed(2));
+      group.setAttribute("data-y", headY.toFixed(2));
+      group.setAttribute("pointer-events", "none");
+
+      const ellipse = document.createElementNS("http://www.w3.org/2000/svg", "ellipse");
+      ellipse.setAttribute("class", "vf-grace-head");
+      ellipse.setAttribute("cx", gx.toFixed(2));
+      ellipse.setAttribute("cy", headY.toFixed(2));
+      ellipse.setAttribute("rx", "2.8");
+      ellipse.setAttribute("ry", "2.0");
+      ellipse.setAttribute("transform", `rotate(-22 ${gx.toFixed(2)} ${headY.toFixed(2)})`);
+      ellipse.setAttribute("fill", ink);
+      ellipse.setAttribute("stroke", "none");
+
+      const stem = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      stem.setAttribute("class", "vf-grace-stem");
+      stem.setAttribute("d", `M${sx.toFixed(2)} ${stemBottom.toFixed(2)}L${sx.toFixed(2)} ${stemTop.toFixed(2)}`);
+      stem.setAttribute("fill", "none");
+      stem.setAttribute("stroke", ink);
+      stem.setAttribute("stroke-width", "1.05");
+      stem.setAttribute("stroke-linecap", "round");
+
+      const flag = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      flag.setAttribute("class", "vf-grace-flag");
+      flag.setAttribute(
+        "d",
+        `M${sx.toFixed(2)} ${stemTop.toFixed(2)}C${(sx + 3.1).toFixed(2)} ${(stemTop + 1.8).toFixed(2)} ${(sx + 4.2).toFixed(2)} ${(stemTop + 5.0).toFixed(2)} ${(sx + 2.8).toFixed(2)} ${(stemTop + 8.0).toFixed(2)}`,
+      );
+      flag.setAttribute("fill", "none");
+      flag.setAttribute("stroke", ink);
+      flag.setAttribute("stroke-width", "1.2");
+      flag.setAttribute("stroke-linecap", "round");
+
+      const slash = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      slash.setAttribute("class", "vf-grace-slash");
+      slash.setAttribute(
+        "d",
+        `M${(sx - 2.4).toFixed(2)} ${(stemTop + 6.0).toFixed(2)}L${(sx + 4.3).toFixed(2)} ${(stemTop + 1.6).toFixed(2)}`,
+      );
+      slash.setAttribute("fill", "none");
+      slash.setAttribute("stroke", ink);
+      slash.setAttribute("stroke-width", "1.15");
+      slash.setAttribute("stroke-linecap", "round");
+
+      const slurTargetX = Math.max(gx + 3.2, headX + 1.6);
+      const slur = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      slur.setAttribute("class", "vf-grace-slur");
+      slur.setAttribute(
+        "d",
+        `M${(gx + 0.8).toFixed(2)} ${(headY + 3.1).toFixed(2)}Q${((gx + 0.8 + slurTargetX) / 2).toFixed(2)} ${(headY + 5.7).toFixed(2)} ${slurTargetX.toFixed(2)} ${(headY + 2.8).toFixed(2)}`,
+      );
+      slur.setAttribute("fill", "none");
+      slur.setAttribute("stroke", ink);
+      slur.setAttribute("stroke-width", "0.95");
+      slur.setAttribute("stroke-linecap", "round");
+
+      group.appendChild(ellipse);
+      group.appendChild(stem);
+      group.appendChild(flag);
+      group.appendChild(slash);
+      group.appendChild(slur);
+      svg.appendChild(group);
+    }
+  }
+}
+
+/** Adjust the head-facing stem endpoint so cymbal X heads and ghost noteheads connect cleanly without gaps. */
+function joinDrumStems(
+  svg: SVGElement | null,
+  notes: StaveNote[],
+  ghostKeysByNote: Map<StaveNote, Set<string>>,
+): void {
+  if (!svg) return;
+  const heads = renderedHeadsMap(svg);
+  const stems = new Map(
+    Array.from(svg.querySelectorAll(".vf-stem")).map((group) => [
+      group.getAttribute("id"),
+      group.querySelector("path"),
+    ]),
+  );
+  for (const staveNote of notes) {
+    if (staveNote.isRest() || !staveNote.hasStem()) continue;
+    const stemGroupId = (staveNote as unknown as { getStem?: () => { getAttribute?: (k: string) => string } | null }).getStem?.()?.getAttribute?.("id");
+    const stemPath = stemGroupId ? stems.get("vf-" + stemGroupId) : null;
+    const line = stemPath?.getAttribute("d")?.match(STEM_PATH);
+    if (!stemPath || !line) continue;
+
+    const x = Number(line[1]);
+    const up = staveNote.getStemDirection() === Stem.UP;
+    const noteAny = staveNote as unknown as {
+      noteHeads?: Array<{ getAttribute?: (k: string) => string }>;
+      getKeys?: () => string[];
+      getStemX?: () => number;
+    };
+    const noteKeys = noteAny.getKeys?.() ?? [];
+    const ghostSet = ghostKeysByNote.get(staveNote);
+    let candidate: { y: number; offset: number } | undefined;
+
+    (noteAny.noteHeads ?? []).forEach((head, idx) => {
+      const glyph = heads.get("vf-" + head.getAttribute?.("id"));
+      if (!glyph) return;
+      const code = (glyph.textContent ?? "").charCodeAt(0);
+      const width = HEAD_WIDTH[code];
+      if (!width) return;
+      const glyphX = Number(glyph.getAttribute("x"));
+      const y = Number(glyph.getAttribute("y"));
+      const delta = x - glyphX;
+      if (delta < -Stem.WIDTH / 2 || delta > width + Stem.WIDTH / 2) return;
+
+      const isGhostHead = Boolean(ghostSet && noteKeys[idx] && ghostSet.has(noteKeys[idx]));
+      if (isGhostHead && !glyph.getAttribute("transform")) {
+        const stemX = noteAny.getStemX?.();
+        const pivot =
+          Number.isFinite(stemX) && stemX! >= glyphX - 1 && stemX! <= glyphX + width + 1
+            ? stemX!
+            : glyphX + width / 2;
+        glyph.setAttribute(
+          "transform",
+          `translate(${pivot}, ${y}) scale(${GHOST_HEAD_SCALE}) translate(${-pivot}, ${-y})`,
+        );
+        if (!ghostAllByNote.get(staveNote)) {
+          glyph.setAttribute("fill-opacity", "0.72");
+        }
+      }
+
+      if (candidate && (up ? y <= candidate.y : y >= candidate.y)) return;
+      const offset =
+        code === HEAD_X_CODE
+          ? up
+            ? -4.2
+            : 4.2
+          : delta > width / 2
+            ? -1.5
+            : 1.5;
+      const scale = glyph.getAttribute("transform") ? GHOST_HEAD_SCALE : 1;
+      candidate = { y, offset: offset * scale };
+    });
+
+    if (candidate) {
+      const join = Number((candidate.y + candidate.offset).toFixed(3));
+      stemPath.setAttribute("d", `M${line[1]} ${join}L${line[3]} ${line[4]}`);
+    }
+  }
+}
+
+export function cursorFractionForBarMetrics(
+  metrics: BarNotationMetrics,
+  cellIndex: number,
+  cellsPerBar: number,
+): number {
+  const cpb = Math.max(1, cellsPerBar || metrics.cellsPerBar || 16);
+  const clampedCell = Math.max(0, Math.min(cpb - 0.001, cellIndex));
+  if (metrics.spacingMode !== "natural") {
+    return (clampedCell + 0.5) / cpb;
+  }
+  const targetCell = clampedCell + 0.5;
+  const pts: BarNotationAnchor[] = [
+    { cell: 0, x: metrics.noteStartX },
+    ...metrics.anchors,
+    { cell: cpb, x: metrics.noteEndX },
+  ].sort((a, b) => a.cell - b.cell || a.x - b.x);
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    if (targetCell >= a.cell && targetCell <= b.cell) {
+      const span = b.cell - a.cell;
+      const t = span > 1e-6 ? (targetCell - a.cell) / span : 0.5;
+      const x = a.x + t * (b.x - a.x);
+      return Math.max(0, Math.min(1, x / Math.max(1, metrics.width)));
+    }
+  }
+  return Math.max(0, Math.min(1, metrics.noteStartX / Math.max(1, metrics.width)));
+}
+
+function durationString(base: number, dots: number, isRest = false): string {
+  return `${base}${"d".repeat(dots)}${isRest ? "r" : ""}`;
+}
+
+function createVoiceNote(
+  item: TimelineItem,
+  isLower: boolean,
+  inkColor: string,
+  ghostKeysByNote: Map<StaveNote, Set<string>>,
+  openHiHats: Set<StaveNote>,
+  accentNotes: Map<StaveNote, AccentMeta>,
+): StaveNote {
+  if (item.type === "rest" || !item.event) {
+    const rest = new StaveNote({
+      keys: [isLower ? "d/4" : "b/4"],
+      duration: durationString(item.duration.base, item.duration.dots, true),
+      clef: "percussion",
+      stemDirection: isLower ? Stem.DOWN : Stem.UP,
+    });
+    rest.setStyle({ fillStyle: inkColor, strokeStyle: inkColor });
+    return rest;
+  }
+
+  const ev: VexflowNoteEvent = item.event;
+  const keys: string[] = [];
+  const ghostKeys = new Set<string>();
+  const graceKeys = new Set<string>();
+  const techniqueMarks = new Map<string, DrumTechnique>();
+  let hasOpenHH = false;
+
+  for (const d of ev.drums) {
+    const spec = DRUM_TO_VEXFLOW[d.drum];
+    if (!spec) continue;
+    if (d.drum === "Hi-Hat Open" && d.technique !== "hihat-half") hasOpenHH = true;
+    const pitches = d.technique === "snare-cross-stick" ? ["c/5/x"]
+      : d.technique === "hihat-pedal" ? ["d/4/x"] : spec.keys;
+    for (const k of pitches) {
+      if (ev.graceDrums?.some((grace) => grace.drum === d.drum)) graceKeys.add(k);
+      if (d.technique && d.technique !== "snare-cross-stick" && d.technique !== "hihat-pedal") techniqueMarks.set(k, d.technique);
+      if (!keys.includes(k)) {
+        keys.push(k);
+        if (d.kind === "ghost") ghostKeys.add(k);
+      }
+    }
+  }
+  if (!keys.length) keys.push(isLower ? "f/4" : "c/5");
+  // VexFlow StaveNote expects chord keys sorted ascending (bottom-to-top) for stem/modifier stability.
+  keys.sort((a, b) => pitchRank(a) - pitchRank(b));
+
+  const note = new StaveNote({
+    keys,
+    duration: durationString(item.duration.base, item.duration.dots, false),
+    clef: "percussion",
+    stemDirection: isLower ? Stem.DOWN : Stem.UP,
+  });
+  const allGhost = ev.drums.every((d) => d.kind === "ghost");
+  if (techniqueMarks.size) techniqueMarksByNote.set(note, techniqueMarks);
+  if (graceKeys.size) graceKeysByNote.set(note, graceKeys);
+  if (ghostKeys.size) {
+    ghostKeysByNote.set(note, ghostKeys);
+    ghostAllByNote.set(note, allGhost);
+  }
+
+  for (let d = 0; d < item.duration.dots; d++) {
+    Dot.buildAndAttach([note], { all: true });
+  }
+
+  const noteColor = allGhost ? GHOST_COLOR : inkColor;
+  note.setStyle({ fillStyle: noteColor, strokeStyle: noteColor });
+
+  if (ev.kind === "accent" || ev.drums.some((d) => d.kind === "accent")) {
+    accentNotes.set(note, { isLower, allGhost });
+  }
+  if (hasOpenHH) openHiHats.add(note);
+  if (ev.kind === "roll") {
+    const trem = new Tremolo(3);
+    const stockDraw = trem.draw.bind(trem);
+    trem.draw = () => {
+      const stockAbsX = note.getAbsoluteX.bind(note);
+      const shift = typeof note.getXShift === "function" ? note.getXShift() : 0;
+      note.getAbsoluteX = () => stockAbsX() + shift;
+      try {
+        stockDraw();
+      } finally {
+        note.getAbsoluteX = stockAbsX;
+      }
+    };
+    note.addModifier(trem, 0);
+  }
+  return note;
+}
+
+function buildSpacerNotes(units32: number): GhostNote[] {
+  if (units32 <= 0) return [];
+  return splitGapIntoDurationTokens(units32).map(
+    (tok) => new GhostNote({ duration: durationString(tok.base, tok.dots, false) }),
+  );
+}
+
+export function renderBarNotation(
+  container: HTMLElement,
+  barGrid: CellState[][],
+  drums: string[],
+  opts: RenderBarOptions = {},
+): BarNotationMetrics {
+  container.innerHTML = "";
+  const cpb = opts.timeSignature ? sixteenthSteps(opts.timeSignature) : (barGrid[0]?.length || 16);
+  const width = Math.max(240, opts.width ?? cpb * 28 + 64);
+  const height = opts.height ?? 130;
+  const { ctx, svg } = createNotationSurface(container, width, height);
+  const spacingMode = opts.spacingMode === "natural" ? "natural" : "grid";
+  const inset = spacingMode === "grid" ? 1 : 8;
+  const extraTop = Math.max(0, (height - 130) / 2);
+  const stave = new Stave(inset, 10 + extraTop, width - 2 * inset);
+  stave.setBegBarType(Barline.type.SINGLE);
+  stave.setEndBarType(opts.isLastBar ? Barline.type.END : Barline.type.SINGLE);
+  if (spacingMode === "natural" && opts.showClef !== false) stave.addClef("percussion");
+  if (spacingMode === "natural" && opts.showTimeSignature) {
+    stave.addTimeSignature(`${opts.timeSignature?.[0] ?? Math.max(1, Math.round(cpb / 4))}/${opts.timeSignature?.[1] ?? 4}`);
+  }
+  const bounds = { top: 0, bottom: height };
+  const metrics = drawBarNotation(ctx, svg, stave, barGrid, drums, { ...opts, width, height }, bounds);
+  drawHairpins(svg, stave, metrics, opts.dynamics, opts.inkColor, bounds);
+  fitNotationHeight(svg, width, height, bounds);
+  return metrics;
+}
+
+function fitNotationHeight(svg: SVGSVGElement | null, width: number, height: number, bounds: VerticalBounds) {
+  if (!svg || (bounds.top === 0 && bounds.bottom === height)) return;
+  svg.setAttribute("viewBox", `0 ${bounds.top} ${width} ${bounds.bottom - bounds.top}`);
+  // Keep the card height and the grid's horizontal note alignment while fitting annotations.
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.style.aspectRatio = `${width} / ${height}`;
+}
+
+function createNotationSurface(container: HTMLElement, width: number, height: number) {
+  const renderer = new Renderer(container as HTMLDivElement, Renderer.Backends.SVG);
+  renderer.resize(width, height);
+  const svg = container.querySelector("svg") as SVGSVGElement | null;
+  if (svg) {
+    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    svg.setAttribute("preserveAspectRatio", "xMinYMid meet");
+    svg.style.width = "100%";
+    svg.style.height = "auto";
+    svg.style.display = "block";
+  }
+  return { ctx: renderer.getContext(), svg };
+}
+
+export function renderScoreSystem(
+  container: HTMLElement, measures: ScoreMeasure[], drums: string[],
+  options: { width: number; height: number; spacingMode: "grid" | "natural"; omitInitialBarNumber?: boolean },
+): BarNotationMetrics[] {
+  container.replaceChildren();
+  const { ctx, svg } = createNotationSurface(container, options.width, options.height);
+  const bounds = { top: 0, bottom: options.height };
+  let x = SCORE_SYSTEM_INSET;
+  const metrics = measures.map((bar, index) => {
+    const group: SVGGElement = ctx.openGroup("score-measure");
+    group.setAttribute("data-measure", String(bar.startBar + 1));
+    const stave = new Stave(index === 0 ? 0 : x, SCORE_STAFF_Y, bar.width + (index === 0 ? SCORE_SYSTEM_INSET : 0));
+    stave.setBegBarType(index === 0 ? Barline.type.SINGLE : Barline.type.NONE);
+    stave.setEndBarType(bar.isLastBar ? Barline.type.END : Barline.type.SINGLE);
+    if (index === 0) stave.addClef("percussion");
+    if (bar.showTimeSignature) stave.addTimeSignature(`${bar.meter[0]}/${bar.meter[1]}`);
+    const metrics = drawBarNotation(ctx, group, stave, bar.grid, drums, {
+      timeSignature: bar.meter, tuplets: bar.tuplets, cellTechniques: bar.cellTechniques, width: bar.width, height: options.height,
+      spacingMode: options.spacingMode,
+    }, bounds, { startX: x, measureCount: bar.endBar - bar.startBar + 1 });
+    drawHairpins(group, stave, metrics, bar.dynamics, undefined, bounds);
+    styleScoreStave(group);
+    const multi = bar.endBar > bar.startBar;
+    const label = multi ? `${bar.startBar + 1}–${bar.endBar + 1}` : String(bar.startBar + 1);
+    const labelX = index === 0 ? 4 : x + 4;
+    const labelY = stave.getYForLine(0) - 7;
+    if (multi || (index === 0 && !(options.omitInitialBarNumber && bar.startBar === 0))) {
+      const number = addScoreLabel(group, label, labelX, labelY, multi ? "vf-covered-bars-label" : "vf-bar-number");
+      if (multi) {
+        number.setAttribute("fill", "#4f4c45");
+        number.setAttribute("stroke", "#4f4c45");
+        number.setAttribute("stroke-width", "0.14");
+      }
+    }
+    if (bar.bpmChange) addScoreLabel(group, `♩ = ${bar.bpmChange}`, index === 0 ? SCORE_SYSTEM_INSET : x + 16, labelY, "vf-bpm-change");
+    ctx.closeGroup();
+    x += bar.width;
+    return metrics;
+  });
+  fitNotationHeight(svg, options.width, options.height, bounds);
+  return metrics;
+}
+
+function drawHairpins(svg: SVGElement | null, stave: Stave, metrics: BarNotationMetrics,
+                      dynamics: NotationDynamic[] | undefined, ink = "#1f1e1b", bounds: VerticalBounds) {
+  if (!svg || !dynamics?.length) return;
+  const anchors = [{ cell: 0, x: metrics.noteStartX }, ...metrics.anchors,
+    { cell: metrics.cellsPerBar, x: metrics.noteEndX }];
+  const xAt = (cell: number) => {
+    if (metrics.spacingMode === "natural") {
+      const index = anchors.findIndex((anchor) => anchor.cell > cell);
+      if (index > 0) {
+        const left = anchors[index - 1];
+        const right = anchors[index];
+        return left.x + (right.x - left.x) * (cell - left.cell) / (right.cell - left.cell);
+      }
+    }
+    return metrics.noteStartX + cell / metrics.cellsPerBar * (metrics.noteEndX - metrics.noteStartX);
+  };
+  const baseline = Math.max(stave.getYForLine(4) + 26, (bounds.lowerBottom ?? 0) + 10);
+  const laneEnds: number[] = [];
+  for (const entry of [...dynamics].sort((a, b) => a.start - b.start)) {
+    let lane = laneEnds.findIndex((end) => end <= entry.start);
+    if (lane < 0) lane = laneEnds.length;
+    laneEnds[lane] = entry.start + entry.len;
+    const y = baseline + lane * 12;
+    const left = xAt(entry.start);
+    const right = xAt(entry.start + entry.len);
+    const a = 4 * (entry.openingStart ?? (entry.mode === "cresc" ? 0 : 1));
+    const b = 4 * (entry.openingEnd ?? (entry.mode === "cresc" ? 1 : 0));
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("class", `vf-dynamics-${entry.mode}`);
+    path.setAttribute("d", `M${left} ${y - a}L${right} ${y - b}M${left} ${y + a}L${right} ${y + b}`);
+    path.setAttribute("stroke", ink);
+    path.setAttribute("stroke-width", "1.1");
+    path.setAttribute("fill", "none");
+    svg.appendChild(path);
+    bounds.bottom = Math.max(bounds.bottom, y + 6);
+  }
+}
+
+function styleScoreStave(group: SVGElement) {
+  group.querySelectorAll(".vf-stave").forEach((staff) => staff.setAttribute("stroke", "#aaa"));
+  group.querySelectorAll(".vf-stavebarline rect").forEach((line) => {
+    line.setAttribute("stroke", "transparent");
+    line.setAttribute("fill", "#333");
+  });
+}
+
+function addScoreLabel(group: SVGElement, label: string, x: number, y: number, className: string) {
+  const text = document.createElementNS("http://www.w3.org/2000/svg", "text");
+  text.setAttribute("class", className);
+  text.setAttribute("x", String(x));
+  text.setAttribute("y", String(y));
+  text.setAttribute("font-family", 'Arial, Helvetica, "Noto Sans SC", sans-serif');
+  text.setAttribute("font-size", "10.5");
+  text.setAttribute("font-weight", "700");
+  text.setAttribute("fill", "#302f2b");
+  text.setAttribute("stroke", "#302f2b");
+  text.setAttribute("stroke-width", "0.18");
+  text.setAttribute("paint-order", "stroke fill");
+  text.textContent = label;
+  group.appendChild(text);
+  return text;
+}
+
+export function renderScoreLegend(container: HTMLElement, entries: ScoreLegendEntry[], width: number, height: number) {
+  container.replaceChildren();
+  if (!entries.length) return;
+  const { ctx, svg } = createNotationSurface(container, width, height);
+  if (!svg) return;
+  const stave = new Stave(0, 0, width).setBegBarType(Barline.type.NONE).setEndBarType(Barline.type.NONE);
+  stave.setContext(ctx).draw();
+  const slot = width / entries.length;
+  const states = { normal: CELL_NORMAL, ghost: CELL_GHOST, grace: CELL_GRACE, accent: CELL_ACCENT, roll: CELL_ROLL };
+  const ghosts = new Map<StaveNote, Set<string>>();
+  const openHiHats = new Set<StaveNote>();
+  const accentNotes = new Map<StaveNote, AccentMeta>();
+  const notes = entries.map(({ drum, variant, technique }, index) => {
+    const kind = variant === "grace" ? "normal" : variant;
+    const hit = { drum, cellState: states[variant], kind, technique };
+    const note = createVoiceNote({ type: "note", startUnits32: index * 8,
+      duration: { base: 4, dots: 0, units32: 8 },
+      event: { subdivision: index * 4, subPosition: 0, is32nd: false, kind, drums: [hit],
+        graceDrums: variant === "grace" ? [hit] : undefined } },
+    technique === "hihat-pedal" || DRUM_TO_VEXFLOW[drum]?.isLowerVoice === true, "#302f2b", ghosts, openHiHats, accentNotes);
+    if (variant !== "accent" && variant !== "roll") note.getStem()?.setVisibility(false);
+    return note;
+  });
+  const voice = new Voice({ numBeats: entries.length, beatValue: 4 }).setStrict(false).addTickables(notes);
+  new Formatter().joinVoices([voice]).format([voice], width - 20);
+  notes.forEach((note, index) => {
+    note.setStave(stave);
+    note.setXShift((index + 0.5) * slot - 5 - note.getAbsoluteX());
+  });
+  voice.draw(ctx, stave);
+  styleScoreStave(svg);
+  const bounds: VerticalBounds = { top: 0, bottom: height };
+  const aboveTopByNote = new Map<StaveNote, number>();
+  const belowBottomByNote = new Map<StaveNote, number>();
+  joinDrumStems(svg, notes, ghosts);
+  drawGhostParentheses(svg, notes, ghosts, "#302f2b", 1);
+  drawTechniqueMarks(svg, notes, "#302f2b", bounds, aboveTopByNote);
+  drawOpenHiHats(svg, openHiHats, "#302f2b", bounds, aboveTopByNote);
+  drawAccents(svg, accentNotes, "#302f2b", bounds, aboveTopByNote, belowBottomByNote);
+  drawGraceNotes(svg, notes, "#302f2b", 1, bounds);
+  fitNotationHeight(svg, width, height, bounds);
+}
+
+function drawBarNotation(
+  ctx: RenderContext, svgGroup: SVGElement | null, stave: Stave, barGrid: CellState[][],
+  drums: string[], opts: RenderBarOptions & { width: number; height: number },
+  bounds: VerticalBounds,
+  system?: { startX: number; measureCount: number },
+): BarNotationMetrics {
+  const { width, height } = opts;
+  const cpb = opts.timeSignature ? sixteenthSteps(opts.timeSignature) : (barGrid[0]?.length || 16);
+  const beats = opts.timeSignature?.[0] ?? Math.max(1, Math.round(cpb / 4));
+  const beatValue = opts.timeSignature?.[1] ?? 4;
+  const inkColor = opts.inkColor ?? "#1f1e1b";
+  const spacingMode: "grid" | "natural" = opts.spacingMode === "natural" ? "natural" : "grid";
+  const isGridMode = spacingMode === "grid";
+  ctx.setFillStyle(inkColor);
+  ctx.setStrokeStyle(inkColor);
+  stave.setStyle({ fillStyle: inkColor, strokeStyle: inkColor });
+  stave.setContext(ctx).draw();
+  const noteStartX = system ? Math.max(system.startX + 12, stave.getNoteStartX() + 6) : (isGridMode ? 1 : stave.getNoteStartX() + 6);
+  const noteEndX = isGridMode && !system ? width - 1 : Math.max(noteStartX + 40, stave.getNoteEndX() - (system ? 12 : 6));
+  if (system && system.measureCount > 1) {
+    new MultiMeasureRest(system.measureCount, { numberOfMeasures: system.measureCount, paddingLeft: noteStartX - stave.getX(), paddingRight: 15 })
+      .setStave(stave).setContext(ctx).draw();
+    return { width, height, noteStartX, noteEndX, cellsPerBar: cpb, spacingMode, anchors: [] };
+  }
+
+  const cleaned = prepareTupletGrid(barGrid, drums, opts.tuplets);
+  const { upper, lower } = gridToVexflowEvents(cleaned, drums, opts.cellTechniques);
+  if (system && !upper.length && !lower.length && !opts.tuplets?.length) {
+    const rest = new StaveNote({ keys: ["c/5"], duration: "1r", clef: "percussion" });
+    const voice = new Voice({ numBeats: beats, beatValue }).setStrict(false).addTickable(rest);
+    new Formatter().joinVoices([voice]).format([voice], noteEndX - noteStartX);
+    rest.setStave(stave);
+    rest.setXShift((noteStartX + noteEndX) / 2 - 5 - rest.getAbsoluteX());
+    voice.draw(ctx, stave);
+    return { width, height, noteStartX, noteEndX, cellsPerBar: cpb, spacingMode, anchors: [] };
+  }
+
+  // Scope blocked cells per voice based on tuplet rows so unscoped voices stay intact
+  const upperBlocked = new Set<number>();
+  const lowerBlocked = new Set<number>();
+  for (const t of opts.tuplets || []) {
+    const r = tupletRangeOf(t, cpb);
+    if (!r) continue;
+    const rows = t.rows?.length ? t.rows : drums;
+    const touchesUpper = rows.some((d) => DRUM_TO_VEXFLOW[d] && !DRUM_TO_VEXFLOW[d].isLowerVoice);
+    const touchesLower = rows.some((d) => DRUM_TO_VEXFLOW[d]?.isLowerVoice);
+    for (let c = r.start; c < r.start + r.len; c++) {
+      if (touchesUpper) upperBlocked.add(c);
+      if (touchesLower) lowerBlocked.add(c);
+    }
+  }
+
+  const voices: Voice[] = [];
+  const beams: Beam[] = [];
+  const vfTuplets: Array<{ tuplet: Tuplet; isLower: boolean }> = [];
+  const renderedNotes: StaveNote[] = [];
+  const ghostKeysByNote = new Map<StaveNote, Set<string>>();
+  const openHiHats = new Set<StaveNote>();
+  const accentNotes = new Map<StaveNote, AccentMeta>();
+  const gridTargets: Array<{
+    note: StaveNote;
+    subdivision: number;
+    subPosition: number;
+    onset: number;
+    rod: number;
+    centerUnits32: number;
+    isRest: boolean;
+    isTuplet: boolean;
+  }> = [];
+  const cells32 = new Set<number>();
+  for (const voiceEvents of [upper, lower]) {
+    for (const ev of voiceEvents) {
+      if (ev.subPosition === 1) cells32.add(ev.subdivision);
+    }
+  }
+
+  const buildAndRegister = (
+    events: VexflowNoteEvent[],
+    isLower: boolean,
+    blocked: Set<number>,
+  ) => {
+    const items = buildVoiceTimeline(events, cpb, blocked, beatValue);
+    const tickables: (StaveNote | GhostNote)[] = items.map((item) => {
+      if (item.type === "rest" && blocked.has(Math.floor(item.startUnits32 / 2))) {
+        return new GhostNote({
+          duration: durationString(item.duration.base, item.duration.dots, false),
+        });
+      }
+      const note = createVoiceNote(item, isLower, inkColor, ghostKeysByNote, openHiHats, accentNotes);
+      renderedNotes.push(note);
+      gridTargets.push({
+        note,
+        subdivision: item.event?.subdivision ?? Math.floor(item.startUnits32 / 2),
+        subPosition: item.event?.subPosition ?? (item.startUnits32 % 2),
+        onset: item.startUnits32 / 2,
+        rod: (item.event?.graceDrums?.length ? 0.35 : 0) + (item.duration.dots ? 0.18 : 0) + (item.event?.is32nd ? 0.15 : 0),
+        centerUnits32: item.startUnits32 + item.duration.units32 / 2,
+        isRest: item.type === "rest",
+        isTuplet: false,
+      });
+      return note;
+    });
+    if (!tickables.length) return;
+    const voice = new Voice({ numBeats: beats, beatValue }).setStrict(false);
+    voice.addTickables(tickables);
+    voices.push(voice);
+
+    const stemDir = isLower ? -1 : 1;
+    const beamEntries = items
+      .map((item, idx) => ({ item, tickable: tickables[idx] }))
+      .filter(
+        (entry): entry is { item: TimelineItem; tickable: StaveNote } =>
+          entry.item.type === "note" &&
+          entry.tickable instanceof StaveNote &&
+          Number.parseInt(entry.tickable.getDuration().replace(/[rd]/g, ""), 10) >= 8,
+      );
+
+    if (beamEntries.length > 0) {
+      const barUnits32 = cpb * 2;
+      const halfUnits32 = barUnits32 / 2;
+      const beatUnits32 = Math.max(2, (16 / beatValue) * 2);
+      for (const halfIdx of [0, 1] as const) {
+        const halfNotes = beamEntries.filter((e) =>
+          halfIdx === 0 ? e.item.startUnits32 < halfUnits32 : e.item.startUnits32 >= halfUnits32,
+        );
+        if (halfNotes.length === 0) continue;
+        const has16th = halfNotes.some(
+          (e) => Number.parseInt(e.tickable.getDuration().replace(/[rd]/g, ""), 10) >= 16,
+        );
+        if (has16th) {
+          const byBeat = new Map<number, StaveNote[]>();
+          for (const e of halfNotes) {
+            const b = Math.floor(e.item.startUnits32 / beatUnits32);
+            const list = byBeat.get(b) || [];
+            list.push(e.tickable);
+            byBeat.set(b, list);
+          }
+          for (const grp of byBeat.values()) {
+            if (grp.length < 2) continue;
+            try {
+              const generated = Beam.generateBeams(grp, {
+                stemDirection: stemDir,
+                flatBeams: true,
+                groups: [new Fraction(1, 4)],
+              });
+              generated.forEach((b) => {
+                b.setStyle({ fillStyle: inkColor, strokeStyle: inkColor });
+                beams.push(b);
+              });
+            } catch {
+              // skip degenerate beam
+            }
+          }
+        } else if (halfNotes.length >= 2) {
+          try {
+            const generated = Beam.generateBeams(
+              halfNotes.map((e) => e.tickable),
+              {
+                stemDirection: stemDir,
+                flatBeams: true,
+                groups: [new Fraction(1, 2)],
+              },
+            );
+            generated.forEach((b) => {
+              b.setStyle({ fillStyle: inkColor, strokeStyle: inkColor });
+              beams.push(b);
+            });
+          } catch {
+            // skip degenerate beam
+          }
+        }
+      }
+    }
+  };
+
+  buildAndRegister(upper, false, upperBlocked);
+  if (lower.length > 0) {
+    buildAndRegister(lower, true, lowerBlocked);
+  }
+
+  // Each sounding layer gets its own VexFlow voice; exact ghost padding preserves mid-bar position.
+  for (const tuplet of opts.tuplets ?? []) {
+    const range = tupletRangeOf(tuplet, cpb);
+    if (!range || tuplet.count < 2) continue;
+    const { duration, notesOccupied } = tupletNotationSpec(tuplet.count, range.len);
+    const slotSpan = range.len / tuplet.count;
+    const base = Number(duration);
+    const slots = Array.from({ length: tuplet.count }, (_, slot) =>
+      Object.entries(tuplet.hits.find((hit) => hit.slot === slot)?.drums ?? {}));
+    const sounding = slots.flat();
+    const scoped = tuplet.rows?.length ? tuplet.rows : drums;
+    const emptyOnLower = scoped.length > 0 && scoped.every((drum) => DRUM_TO_VEXFLOW[drum]?.isLowerVoice);
+
+    for (const isLower of [false, true]) {
+      const shouldDraw = sounding.length
+        ? sounding.some(([drum]) => DRUM_TO_VEXFLOW[drum]?.isLowerVoice === isLower)
+        : isLower === emptyOnLower;
+      if (!shouldDraw) continue;
+      const standard = isLower ? lower : upper;
+      const tupletNotes = slots.map((hits, slot) => {
+        const onset = range.start + slot * slotSpan;
+        const notes = hits.filter(([drum]) => DRUM_TO_VEXFLOW[drum]?.isLowerVoice === isLower)
+          .map(([drum, kind]) => ({
+            drum,
+            cellState: kind === 2 ? CELL_GHOST : kind === 3 ? CELL_ACCENT : CELL_NORMAL,
+            kind: kind === 2 ? "ghost" as const : kind === 3 ? "accent" as const : "normal" as const,
+          }));
+        const event: VexflowNoteEvent | undefined = notes.length
+          ? { subdivision: onset, subPosition: 0, drums: notes, is32nd: false, kind: notes[0].kind }
+          : undefined;
+        const note = createVoiceNote({
+          type: event ? "note" : "rest", event, startUnits32: onset * 2,
+          duration: { base, dots: 0, units32: 32 / base },
+        }, isLower, inkColor, ghostKeysByNote, openHiHats, accentNotes);
+        // A conventional hit at the same position remains visible over an overlay rest.
+        if (!event && standard.some((entry) => entry.subdivision + entry.subPosition / 2 === onset)) {
+          note.setStyle({ fillStyle: "transparent", strokeStyle: "transparent" });
+        }
+        renderedNotes.push(note);
+        const center = onset + slotSpan / 2;
+        gridTargets.push({
+          note, subdivision: center, subPosition: 0, onset, rod: slotSpan <= 0.5 ? 0.15 : 0,
+          centerUnits32: center * 2, isRest: !event, isTuplet: true,
+        });
+        return note;
+      });
+
+      if (tuplet.count !== notesOccupied) {
+        vfTuplets.push({
+          tuplet: new Tuplet(tupletNotes, {
+            numNotes: tuplet.count, notesOccupied, ratioed: false,
+            location: isLower ? Tuplet.LOCATION_BOTTOM : Tuplet.LOCATION_TOP,
+          }),
+          isLower,
+        });
+      }
+      const voice = new Voice({ numBeats: beats, beatValue }).setStrict(false);
+      voice.addTickables([
+        ...buildSpacerNotes(range.start * 2), ...tupletNotes,
+        ...buildSpacerNotes((cpb - range.start - range.len) * 2),
+      ]);
+      voices.push(voice);
+      const beamNotes = tupletNotes.filter((note) => !note.isRest());
+      if (base >= 8 && beamNotes.length >= 2) {
+        for (const beam of Beam.generateBeams(beamNotes, {
+          stemDirection: isLower ? Stem.DOWN : Stem.UP, flatBeams: true,
+          groups: [new Fraction(range.len, 16)],
+        })) {
+          beam.setStyle({ fillStyle: inkColor, strokeStyle: inkColor });
+          beams.push(beam);
+        }
+      }
+    }
+  }
+
+  const anchorBuckets = new Map<number, number[]>();
+  const opticalPositions = new Map<number, number>();
+  if (system && spacingMode === "natural") {
+    const rods = new Map<number, number>([[0, 0], [cpb, 0]]);
+    for (const target of gridTargets) rods.set(target.onset, Math.max(rods.get(target.onset) ?? 0, target.rod));
+    const beats = [...rods.keys()].sort((a, b) => a - b);
+    const distances = [0];
+    for (let index = 1; index < beats.length; index++) {
+      const previous = beats[index - 1];
+      const gap = Math.max(0.25, (beats[index] - previous) * 2);
+      distances.push(distances[index - 1] + 0.55 + (rods.get(previous) ?? 0) + Math.pow(gap, 0.6));
+    }
+    const total = distances[distances.length - 1];
+    beats.forEach((beat, i) => opticalPositions.set(beat, noteStartX + distances[i] / total * (noteEndX - noteStartX)));
+  }
+
+  if (voices.length) {
+    const availWidth = Math.max(120, noteEndX - noteStartX);
+    const formatter =
+      spacingMode === "natural"
+        ? new Formatter({ softmaxFactor: 5, globalSoftmax: true })
+        : new Formatter();
+    formatter.joinVoices(voices).format(voices, availWidth);
+    if (isGridMode || opticalPositions.size > 0) {
+      const span = Math.max(40, noteEndX - noteStartX);
+      const cellW = span / cpb;
+      // VexFlow standard noteheads are ~10 SVG user units wide; offset by half so centers match grid cells.
+      const headOffset = Math.min(5, cellW * 0.35);
+      for (const target of gridTargets) {
+        let desiredX: number;
+        if (opticalPositions.size) {
+          desiredX = (opticalPositions.get(target.onset) ?? noteStartX) - headOffset;
+        } else if (target.isTuplet) {
+          desiredX = noteStartX + target.subdivision * cellW - headOffset;
+        } else if (target.isRest) {
+          desiredX = noteStartX + (target.centerUnits32 / (cpb * 2)) * span - headOffset;
+        } else {
+          const baseX = noteStartX + (target.subdivision + 0.5) * cellW - headOffset;
+          if (cells32.has(target.subdivision)) {
+            const off = cellW * 0.22;
+            desiredX = target.subPosition === 0 ? baseX - off : baseX + off;
+          } else {
+            desiredX = baseX;
+          }
+        }
+        target.note.setStave(stave);
+        const curShift = typeof target.note.getXShift === "function" ? target.note.getXShift() : 0;
+        target.note.setXShift(curShift + (desiredX - target.note.getAbsoluteX()));
+      }
+    }
+    voices.forEach((v) => v.draw(ctx, stave));
+    beams.forEach((b) => b.setContext(ctx).draw());
+    for (const target of gridTargets) {
+      const shift = typeof target.note.getXShift === "function" ? target.note.getXShift() : 0;
+      const centerX = target.note.getAbsoluteX() + shift + 5;
+      const cellPos = target.subdivision + (target.isTuplet ? 0 : 0.5);
+      const bucket = anchorBuckets.get(cellPos) || [];
+      bucket.push(centerX);
+      anchorBuckets.set(cellPos, bucket);
+    }
+  }
+
+  const aboveTopByNote = new Map<StaveNote, number>();
+  const belowBottomByNote = new Map<StaveNote, number>();
+  joinDrumStems(svgGroup, renderedNotes, ghostKeysByNote);
+  // Record lower-voice stem/beam extents so dynamics hairpins always clear kick beams & stems.
+  if (svgGroup) {
+    const heads = renderedHeadsMap(svgGroup);
+    const stems = renderedStemsMap(svgGroup);
+    for (const note of renderedNotes) {
+      if (note.isRest() || note.getStemDirection() !== Stem.DOWN) continue;
+      const box = getNoteVisualBox(note, heads, stems);
+      if (box) {
+        bounds.lowerBottom = Math.max(bounds.lowerBottom ?? 0, box.bottomY);
+      }
+    }
+  }
+  drawGhostParentheses(svgGroup, renderedNotes, ghostKeysByNote, inkColor, stave.getX() + 1);
+  drawTechniqueMarks(svgGroup, renderedNotes, inkColor, bounds, aboveTopByNote);
+  drawOpenHiHats(svgGroup, openHiHats, inkColor, bounds, aboveTopByNote);
+  drawAccents(svgGroup, accentNotes, inkColor, bounds, aboveTopByNote, belowBottomByNote);
+
+  // Draw tuplets after open hi-hat / techniques / accents so brackets & numbers clear them cleanly.
+  for (const { tuplet, isLower } of vfTuplets) {
+    const tupletNotes = tuplet.getNotes() as StaveNote[];
+    tuplet.setBracketed(tupletNotes.some((note) => !note.hasBeam()));
+    const rawY = tuplet.getYPosition();
+    const optsRef = (tuplet as unknown as { options?: { yOffset?: number } }).options;
+    if (!isLower) {
+      const minTop = Math.min(...tupletNotes.map((n) => aboveTopByNote.get(n) ?? Infinity));
+      if (optsRef && Number.isFinite(minTop) && rawY > minTop - 10) {
+        optsRef.yOffset = (optsRef.yOffset ?? 0) + (minTop - 10 - rawY);
+      }
+    } else {
+      const maxBottom = Math.max(...tupletNotes.map((n) => belowBottomByNote.get(n) ?? -Infinity));
+      if (optsRef && Number.isFinite(maxBottom) && rawY < maxBottom + 16) {
+        optsRef.yOffset = (optsRef.yOffset ?? 0) + (maxBottom + 16 - rawY);
+      }
+    }
+    tuplet.setContext(ctx).draw();
+    const finalY = tuplet.getYPosition();
+    bounds.top = Math.min(bounds.top, Math.floor(finalY - TUPLET_LABEL_CLEARANCE));
+    bounds.bottom = Math.max(bounds.bottom, Math.ceil(finalY + TUPLET_LABEL_CLEARANCE));
+    if (isLower) {
+      bounds.lowerBottom = Math.max(bounds.lowerBottom ?? 0, finalY + 4);
+    }
+  }
+
+  drawGraceNotes(svgGroup, renderedNotes, inkColor, stave.getX() + 1, bounds);
+
+  const anchors: BarNotationAnchor[] = opticalPositions.size ? Array.from(opticalPositions, ([cell, x]) => ({ cell, x })) : Array.from(anchorBuckets.entries())
+    .map(([cell, xs]) => ({
+      cell,
+      x: xs.reduce((acc, v) => acc + v, 0) / xs.length,
+    }))
+    .sort((a, b) => a.cell - b.cell);
+
+  return {
+    width,
+    height,
+    noteStartX,
+    noteEndX,
+    cellsPerBar: cpb,
+    spacingMode,
+    anchors,
+  };
+}

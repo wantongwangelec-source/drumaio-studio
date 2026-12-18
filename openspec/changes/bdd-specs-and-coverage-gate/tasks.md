@@ -1,0 +1,19 @@
+# Tasks
+- [x] 1. 审计全部 OpenSpec（active + archived）与根文档，抽取每个行为场景并核对代码状态，输出 `sdd-scenario-audit.md`（73 需求 / 320 场景）。
+- [x] 2. 建立三域覆盖率门禁（`tools/coverage*.mjs`、`.coveragerc`），测得基线：Web 79.30%、Python 38.77%、Desktop 74.42%。
+- [x] 3. 建立 BDD 可追溯门禁：Gherkin 解析、测试 ID 收集、规则判定与单元测试（`tests/bdd-trace.test.mjs`）。
+- [x] 4. 修复审计缺陷 D1：旧版 MIDI/GP5 导出硬编码分母 4 且把叠加事件量化到 32 分网格。统一委托给 `score_formats`，不可表示的数据以 HTTP 409 明确拒绝。
+- [x] 5. `specs/bdd/legacy_export.feature`：15 个场景，链接 18 个 pytest。
+- [x] 6. 修复审计缺陷 D3：高级演奏守卫只比较总小节数与默认拍号，单小节拍号收窄会静默裁掉高级演奏事件。改为按每小节真实长度判断事件是否越界，且仅当确有事件被裁时才拒绝；`validate_performance` 新增可选的每小节拍号。
+- [x] 7. `specs/bdd/advanced_performance.feature`：9 个场景（SDD R5.S5.6–S5.9），链接 9 个 pytest。
+- [x] 8. 处置审计缺陷 D4：Windows 安装版与 macOS 的一键更新自 `4600e32` 起已实现且有测试，但 SDD 未记录。补 `openspec/specs/desktop-updates/spec.md`，不改代码。
+- [x] 9. `specs/bdd/desktop_updates.feature`：10 个场景，链接 node:test 与 vitest 之外的现有测试；为 `launchMacHelper` 的握手契约补 4 个测试（`tests/update-launcher-mac.test.mjs`）。
+- [x] 10. 修复门禁自身的两处缺口：`@test:` 值在空格处被截断；node:test 的 ID 不带文件路径，导致 node 测试从未被真正验证。两者均先写失败测试再修。
+- [x] 11. 记录全部候选缺陷的处置（`defect-disposition.md`），审计快照保持不变。
+- [ ] 12. 为剩余能力域编写 `.feature`（按 `sdd-scenario-audit.md` 的 20 个能力域），未实现的标 `@planned`。
+- [ ] 13. Python 覆盖率至 ≥85%：`sidecar/src/drummer_adt`（`__main__`、`consensus`、`server`、`evaluation`、`acoustic`、`disambiguate_*`、`quantize`、`track_beats`、`pipeline`）、`musicxml_to_grid.py`、`studio/fetch.py`、`desktop_api.py` 及 OMR 模块。
+  - 全量运行 `tests` 和 `scripts`，覆盖 6195/7884 行（78.58%），距门槛还差 507 行。新增识别、节拍、鼓轨预览、素材导入和视频鼓谱切分回归用例。
+- [x] 14. Desktop 覆盖率至 ≥85%：使用 Electron 桩验证主进程、预加载和首次启动，覆盖 3967/4544 行（87.30%）。
+- [x] 15. Web 覆盖率至 ≥85%：补 `workbench/audio/engine.ts`、`WorkbenchModals.tsx` 和 `api/client.ts` 的测试，覆盖 11297/13061 行（86.49%）。
+- [ ] 16. 处置文档层面的偏差 D5–D9（主题数量与默认值、未知鼓件位置、系统菜单栏、拍号范围、发布说明的"零 Python"表述），每项决定改文档还是改代码。
+- [ ] 17. CI 运行覆盖率门禁与 BDD 门禁；更新 `AGENTS.md` 的检查命令。

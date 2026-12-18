@@ -1,0 +1,35 @@
+# Python coverage scope. The measured product code is scripts/ plus the bundled ADT
+# sidecar package. Two things are deliberately NOT counted as product code:
+#   * test modules that live under scripts/ (scripts/test_omr_studio_*.py) and the
+#     tests/ tree itself: they are executed, so counting them inflates the number;
+#   * files that only run as a developer command line against external tools
+#     (ffmpeg, ffprobe, Audiveris). They are reported separately as "os-glue" by
+#     tools/coverage.mjs, never silently dropped from the denominator.
+[run]
+branch = True
+source =
+    scripts
+    sidecar/src/drummer_adt
+omit =
+    */tests/*
+    */test_*.py
+    */__pycache__/*
+    */node_modules/*
+    */.venv/*
+
+[report]
+# A module that is never imported at all must show up as 0%, not vanish from the
+# report, otherwise adding an untested file would not lower coverage.
+skip_empty = True
+# Coverage cannot see branches that Python's compiler makes unreachable.
+exclude_lines =
+    pragma: no cover
+    ^if __name__ == ['"]__main__['"]:
+    ^\s*raise NotImplementedError\b
+partial_branches =
+    pragma: no branch
+precision = 1
+show_missing = False
+
+[json]
+output = .coverage-probe/python.json

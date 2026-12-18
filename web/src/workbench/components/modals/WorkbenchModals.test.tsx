@@ -1,0 +1,486 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { studioApi } from "../../api/client";
+import { CELL_GHOST_SECOND_32 } from "../../../drummer-shared/types/pattern";
+import type { UpdateState } from "../../api/desktopBridge";
+import { AIImportModal, AISettingsModal, DrumSoundsPanel, FullScoreModal, PerformanceModal, ScoreInfoModal, SettingsModal, UpdateModal } from "./WorkbenchModals";
+import { PracticeModal } from "./PracticeModal";
+import type { SongPayload } from "../../api/client";
+import { buildScoreSystems, SCORE_SYSTEM_HEIGHT, SCORE_SYSTEM_WIDTH } from "../../utils/scoreSystems";
+
+const settings = { endpoint: "https://example.invalid/v1/chat", model: "vision", key: "fixture" };
+const button = (name: string | RegExp) => screen.getByRole("button", { name });
+
+function performanceSong(total = 1): SongPayload {
+  return {
+    name: "Demo", source: "score", drums: ["Kick"], grid: [Array(total * 16).fill(0)], total,
+    bars: Array.from({ length: total }, (_, i) => ({ bar: i + 1, imgBar: 0, img: false, mr: 0, ins: false })),
+    cellsPerBar: 16, ts: 4, meter: [4, 4],
+    bpm: 120, offsetMs: 0, barBpm: {}, hasAudio: false, hasVideo: false, hasFullScore: false,
+    scoreTitle: "Demo", subtitle: "", author: "", systemBreaks: [], dynamics: [],
+    trimToDrums: false, warnings: [],
+  };
+}
+
+it("offers dynamic score recording alongside PDF printing and explains when audio is missing", () => {
+  const song = performanceSong();
+  render(<PerformanceModal lang="en" song={song} onClose={vi.fn()} />);
+  expect(button("PDF pages")).toBeVisible();
+  expect(screen.getByText("Attach audio before recording a score video.")).toBeVisible();
+  expect(button("Start recording")).toBeDisabled();
+  fireEvent.click(button("PDF pages"));
+  expect(button("Print / PDF")).toBeVisible();
+});
+
+it("uses the chosen recording stem for live performance playback", async () => {
+  const score = { ...performanceSong(), hasAudio: true };
+  vi.spyOn(studioApi, "stemStatus").mockResolvedValue({ stems: ["drums"], complete: true });
+  const onPlayback = vi.fn();
+  render(<PerformanceModal lang="en" song={score} onClose={vi.fn()} onPlayback={onPlayback} />);
+  const selector = screen.getByRole("button", { name: "Original audio" });
+  fireEvent.click(selector);
+  fireEvent.click(await screen.findByRole("option", { name: "Separated drums" }));
+  fireEvent.click(button("Play"));
+  expect(onPlayback).toHaveBeenCalledWith("play", 0, 0, "drums");
+});
+
+it("uses the legacy score header, cursor and numbering, and follows workbench spacing", () => {
+  localStorage.clear();
+  const song = { ...performanceSong(7), subtitle: "Subheading", author: "Arranger" };
+  song.grid[0][0] = 1;
+  song.drums.push("Hi-Hat Open");
+  song.grid.push(Array.from({ length: song.total * song.cellsPerBar }, (_, index) => index === 4 ? 1 : 0));
+  render(<PerformanceModal lang="en" song={song} naturalSpacing initialBar={4} onSystemBreakChange={vi.fn()} onPlayback={vi.fn()} onClose={vi.fn()} />);
+  expect(screen.getByText("Subheading")).toBeVisible();
+  expect(screen.getByText("Arranger")).toHaveClass("wb-score-author");
+  const perfNatBtn = document.querySelector("#perfNaturalSpacingBtn") as HTMLButtonElement;
+  expect(perfNatBtn).not.toBeInTheDocument();
+  expect(document.querySelector(".wb-print-system")).toHaveAttribute("data-spacing", "natural");
+
+  // Back button on the left of header; no top-right Close X; line-break controls in header; recording in footer
+  const modalHead = document.querySelector(".wb-performance-modal .wb-modal-head")!;
+  const modalFoot = document.querySelector(".wb-performance-modal .wb-modal-foot")!;
+  expect(modalHead.querySelector(".wb-performance-back")).toBeInTheDocument();
+  expect(modalHead.querySelector('button[aria-label="Close"]')).not.toBeInTheDocument();
+  expect(modalHead.querySelector("#performanceBarIndex")).toBeInTheDocument();
+  expect(modalHead.querySelector(".wb-performance-transport")).toBeInTheDocument();
+  expect(modalFoot.querySelector(".wb-performance-record-controls")).toContainElement(button(/Start recording/));
+  expect(modalFoot.querySelector('button[aria-label="Close"]')).not.toBeInTheDocument();
+
+  expect(document.querySelector(".wb-performance-cursor")).toBeInTheDocument();
+  expect(document.querySelector(".wb-print-system svg")).toHaveAttribute("viewBox", `0 0 ${SCORE_SYSTEM_WIDTH} ${SCORE_SYSTEM_HEIGHT}`);
+  const number = document.querySelector(".vf-bar-number");
+  expect(number).toHaveAttribute("x", "4");
+  expect(number).toHaveAttribute("font-size", "10.5");
+  const marker = document.querySelector(".wb-print-system .vf-open-hihat-marker");
+  expect(Number(marker?.getAttribute("cy"))).toBeGreaterThan(3);
+  fireEvent.click(button("Drum legend"));
+  expect(screen.getByText("底鼓")).toBeVisible();
+  fireEvent.click(button("EN"));
+  expect(screen.getByText("Kick")).toBeVisible();
+  expect(document.querySelector(".wb-score-legend .vf-open-hihat-marker")).toBeInTheDocument();
+  fireEvent.click(button("PDF pages"));
+  expect(screen.getByText("Kick")).toBeVisible();
+  expect(document.querySelector(".wb-print-page")).toBeInTheDocument();
+  expect(document.querySelector(".wb-performance-cursor")).not.toBeInTheDocument();
+  expect(localStorage.getItem("studio.scoreLegendLang")).toBe("en");
+  localStorage.clear();
+});
+
+it("caps natural spacing near the regular width without expanding an early short row", () => {
+  const song = performanceSong(5);
+  song.grid[0][0] = 1;
+  for (let i = 16; i < 32; i++) song.grid[0][i] = 1;
+  song.systemBreaks = [3];
+  const grid = buildScoreSystems(song, false);
+  const natural = buildScoreSystems(song, true);
+  expect(natural[0][0].width).toBeLessThan(grid[0][0].width);
+  expect(natural[0][1].width).toBeLessThanOrEqual(grid[0][1].width * 1.22);
+  expect(natural[0].reduce((sum, bar) => sum + bar.width, 0)).toBeCloseTo(grid[0][0].width * 2);
+});
+
+it("edits the score header in the dynamic preview and shows the saved metadata in PDF", () => {
+  const song = performanceSong();
+  const onMetadataChange = vi.fn();
+  const { rerender } = render(<PerformanceModal lang="en" song={song} onMetadataChange={onMetadataChange} onClose={vi.fn()} />);
+  const title = screen.getByRole("textbox", { name: "Score title" });
+  fireEvent.change(title, { target: { value: " Rehearsal score " } });
+  fireEvent.blur(title);
+  expect(onMetadataChange).toHaveBeenCalledWith("scoreTitle", "Rehearsal score");
+  rerender(<PerformanceModal lang="en" song={{ ...song, scoreTitle: "Rehearsal score" }} onMetadataChange={onMetadataChange} onClose={vi.fn()} />);
+  fireEvent.click(button("PDF pages"));
+  expect(screen.getByRole("heading", { name: "Rehearsal score", level: 1 })).toBeVisible();
+});
+
+it("packs four bar units, widens 32nd-note bars and respects a break inside the leading rest", () => {
+  const song = performanceSong(9);
+  song.grid[0][4 * 16] = CELL_GHOST_SECOND_32;
+  song.grid[0][5 * 16] = 1;
+  song.systemBreaks = [3, 7];
+  const systems = buildScoreSystems(song, false);
+  expect(systems.map((system) => system.map(({ startBar, endBar }) => [startBar + 1, endBar + 1]))).toEqual([
+    [[1, 2]], [[3, 4], [5, 5], [6, 6]], [[7, 7], [8, 8], [9, 9]],
+  ]);
+  expect(systems[1][1].width).toBe(systems[1][2].width * 2);
+  expect(systems[0][0].width).toBe(systems[1][2].width);
+});
+
+it("joins staves in one SVG and edits manual line breaks with Enter and Backspace", async () => {
+  const song = performanceSong(6);
+  song.grid[0][0] = 1;
+  const onSystemBreakChange = vi.fn();
+  const { rerender } = render(<PerformanceModal lang="en" song={song} initialBar={2}
+    onSystemBreakChange={onSystemBreakChange} onClose={vi.fn()} />);
+  expect(document.querySelectorAll(".wb-print-system svg")).toHaveLength(2);
+  const firstSvg = document.querySelector(".wb-print-system svg")!;
+  const staves = firstSvg.querySelectorAll(".vf-stave");
+  expect(staves).toHaveLength(4);
+  const lineEnds = (stave: Element) => stave.querySelector("path")?.getAttribute("d")?.match(/-?[\d.]+/g)?.map(Number);
+  const firstLine = lineEnds(staves[0])!;
+  const secondLine = lineEnds(staves[1])!;
+  expect(firstLine[2]).toBe(secondLine[0]);
+  expect(firstLine[3]).toBe(secondLine[1]);
+  fireEvent.keyDown(button("Bar 3"), { key: "Enter" });
+  expect(onSystemBreakChange).toHaveBeenLastCalledWith(2, true);
+
+  rerender(<PerformanceModal lang="en" song={{ ...song, systemBreaks: [3] }} initialBar={2}
+    onSystemBreakChange={onSystemBreakChange} onClose={vi.fn()} />);
+  expect(document.querySelector(".wb-print-system svg")?.querySelectorAll(".vf-stave")).toHaveLength(2);
+  expect(button("Bar 3")).toHaveFocus();
+  fireEvent.click(button("Bar 4"));
+  fireEvent.keyDown(button("Bar 4"), { key: "Backspace" });
+  expect(onSystemBreakChange).toHaveBeenLastCalledWith(2, false);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  delete window.drumaio;
+});
+
+it("checks AI settings before persisting and supports session-only credentials", async () => {
+  const save = vi.fn();
+  const close = vi.fn();
+  window.drumaio = { writeAISettings: vi.fn().mockRejectedValue(new Error("Key store locked")) };
+  render(<AISettingsModal lang="en" settings={{ endpoint: "file:///tmp", model: "", key: "" }}
+    onSave={save} onClose={close} />);
+  const endpoint = screen.getByLabelText("Endpoint URL");
+  const model = screen.getByLabelText("Model");
+  fireEvent.click(button("Save"));
+  expect(await screen.findByText("HTTP(S) endpoint required")).toBeVisible();
+  fireEvent.change(endpoint, { target: { value: settings.endpoint } });
+  fireEvent.click(button("Save"));
+  expect(await screen.findByText("Model name required")).toBeVisible();
+  fireEvent.change(model, { target: { value: " vision " } });
+  fireEvent.change(screen.getByLabelText("API Key"), { target: { value: settings.key } });
+  fireEvent.click(button("Save"));
+  expect(await screen.findByText("Key store locked")).toBeVisible();
+  expect(save).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByLabelText("Save key with OS encryption"));
+  fireEvent.click(button("Save"));
+  await waitFor(() => expect(save).toHaveBeenCalledWith(settings));
+  expect(window.drumaio.writeAISettings).toHaveBeenCalledTimes(1);
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("prompts unconfigured users to configure AI with usage guide, defaults videos to direct AI Vision, and asks before switching on omr_suggested", async () => {
+  const calls = {
+    onBusyChange: vi.fn(),
+    onImported: vi.fn(async () => {}),
+    onOMRStarted: vi.fn(),
+    onSwitchToLocalOMR: vi.fn(async () => {}),
+    onSaveSettings: vi.fn(),
+    onClose: vi.fn(),
+  };
+  const analyze = vi.spyOn(studioApi, "analyzeAI")
+    .mockRejectedValueOnce(new Error("Network offline"))
+    .mockResolvedValueOnce({
+      ok: true,
+      strategy: "vision",
+      complete: true,
+      token: "candidate",
+      bars: 2,
+      bpm: 110,
+      events: 7,
+      warnings: ["Review bar 2"],
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      strategy: "omr_suggested",
+      name: "ChartVideo",
+      reason: "Clean scrolling drum chart",
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      strategy: "vision",
+      complete: true,
+      token: "video-candidate",
+      bars: 4,
+      bpm: 120,
+      events: 16,
+      hasAudio: true,
+      sampling: { mode: "smart_dedup", candidateFrames: 48, distinctFrames: 6, selectedFrames: 6, maxFrames: 24, truncated: false },
+      warnings: [],
+    });
+  const commit = vi.spyOn(studioApi, "importAICandidate")
+    .mockRejectedValueOnce(new Error("Name in use"))
+    .mockResolvedValueOnce({ ok: true, name: "New take" });
+
+  // Unconfigured: immediately shows setup guide + Endpoint/Model/API Key fields
+  const { rerender } = render(<AIImportModal lang="en" settings={{ ...settings, model: "" }} {...calls} />);
+  expect(screen.getByText(/local ADT/i)).toBeVisible();
+  expect(screen.getByText(/OMR/i)).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Model"), { target: { value: "vision" } });
+  fireEvent.click(screen.getByRole("switch", { name: "Save key with OS encryption" }));
+  fireEvent.click(button(/Save & Continue/i));
+  await waitFor(() => expect(calls.onSaveSettings).toHaveBeenCalledWith({
+    endpoint: settings.endpoint,
+    model: "vision",
+    key: settings.key,
+  }));
+
+  // Configured: shows active model + edit toggle, and supports vision analyze & import
+  rerender(<AIImportModal lang="en" settings={settings} {...calls} />);
+  expect(screen.getByText(settings.model)).toBeVisible();
+  expect(button(/Edit AI Settings/i)).toBeVisible();
+
+  const analyzeButton = button(/^Analyze$/i);
+  const importButton = button(/import candidate/i);
+  expect(importButton).toBeDisabled();
+  fireEvent.click(analyzeButton);
+  expect(screen.getByText("Choose a source file")).toBeVisible();
+  const file = new File(["source"], "First take.png");
+  fireEvent.change(screen.getByLabelText("Source File"), { target: { files: [file] } });
+  fireEvent.click(analyzeButton);
+  expect(await screen.findByText("Network offline")).toBeVisible();
+  expect(importButton).toBeDisabled();
+  fireEvent.click(analyzeButton);
+  expect(await screen.findByText(/Awaiting human review/)).toBeVisible();
+  expect(screen.getByText(/Review bar 2/)).toBeVisible();
+  expect(analyze).toHaveBeenLastCalledWith(file, settings.endpoint, settings.model, settings.key, "", "vision");
+  const title = screen.getByDisplayValue("First take");
+  fireEvent.change(title, { target: { value: " " } });
+  fireEvent.click(importButton);
+  expect(screen.getByText("Enter a score name")).toBeVisible();
+  fireEvent.change(title, { target: { value: " New take " } });
+  fireEvent.click(importButton);
+  expect(await screen.findByText("Name in use")).toBeVisible();
+  fireEvent.click(importButton);
+  await waitFor(() => expect(calls.onImported).toHaveBeenCalledWith("New take"));
+  expect(commit).toHaveBeenLastCalledWith("New take", "candidate");
+  expect(calls.onClose).toHaveBeenCalledTimes(1);
+
+  // Video file: defaults to direct AI Vision, allows switching to "suggest", and NEVER silently closes on omr_suggested
+  const video = new File(["video"], "ChartVideo.mp4", { type: "video/mp4" });
+  fireEvent.change(screen.getByLabelText("Source File"), { target: { files: [video] } });
+  fireEvent.click(screen.getByRole("button", { name: /Ask AI first/i }));
+  fireEvent.click(analyzeButton);
+
+  expect(await screen.findByText(/Clean scrolling drum chart/i)).toBeVisible();
+  expect(analyze).toHaveBeenLastCalledWith(video, settings.endpoint, settings.model, settings.key, "New take", "suggest");
+  expect(calls.onOMRStarted).not.toHaveBeenCalled();
+  expect(calls.onSwitchToLocalOMR).not.toHaveBeenCalled();
+  expect(calls.onClose).toHaveBeenCalledTimes(1);
+
+  // User can force direct AI Vision instead of adopting OMR suggestion
+  fireEvent.click(button(/Force AI Vision/i));
+  await waitFor(() => expect(analyze).toHaveBeenLastCalledWith(video, settings.endpoint, settings.model, settings.key, "New take", "vision"));
+  expect(await screen.findByText(/^Backing audio extracted$/i)).toBeVisible();
+  expect(screen.getByText(/^Keyframes 6 \/ 6$/i)).toBeVisible();
+
+  // Or adopt the recommendation explicitly when shown again
+  analyze.mockResolvedValueOnce({
+    ok: true,
+    strategy: "omr_suggested",
+    name: "ChartVideo",
+    reason: "Clean scrolling drum chart",
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Ask AI first/i }));
+  fireEvent.click(analyzeButton);
+  expect(await screen.findByText(/Clean scrolling drum chart/i)).toBeVisible();
+  fireEvent.click(button(/Switch to Local OMR/i));
+  await waitFor(() => expect(calls.onSwitchToLocalOMR).toHaveBeenCalledWith(video, "New take"));
+  expect(calls.onClose).toHaveBeenCalledTimes(2);
+});
+
+it("saves update preferences before checking and reports a declined restart", async () => {
+  const available: UpdateState = { status: "available", currentVersion: "0.3.0", availableVersion: "0.4.0",
+    canInstall: true, loaded: true, hasToken: true, autoCheck: false, autoDownload: false };
+  const ready: UpdateState = { ...available, status: "ready" };
+  const events: string[] = [];
+  const writeUpdateSettings = vi.fn(async () => { events.push("save"); return available; });
+  const checkUpdates = vi.fn(async () => { events.push("check"); return available; });
+  window.drumaio = {
+    readUpdateState: async () => available, writeUpdateSettings, checkUpdates,
+    downloadUpdate: vi.fn(async () => ready), installUpdate: vi.fn(async () => false),
+    openUpdateRelease: vi.fn(async () => {}),
+  };
+  const onStateChange = vi.fn();
+  const onClose = vi.fn();
+  const view = render(<UpdateModal lang="en" state={available} onStateChange={onStateChange} onClose={onClose} />);
+  fireEvent.click(screen.getByLabelText(/Check at startup/));
+  fireEvent.click(screen.getByLabelText(/Download automatically/));
+  fireEvent.click(screen.getByLabelText("Clear saved token"));
+  fireEvent.click(button("Save & check now"));
+  await waitFor(() => expect(checkUpdates).toHaveBeenCalledOnce());
+  expect(events).toEqual(["save", "check"]);
+  expect(writeUpdateSettings).toHaveBeenCalledWith({
+    autoCheck: true, autoDownload: true, clearToken: true, token: "",
+  });
+  fireEvent.click(button("Release page"));
+  expect(window.drumaio.openUpdateRelease).toHaveBeenCalledOnce();
+  fireEvent.click(button("Download update"));
+  await waitFor(() => expect(onStateChange).toHaveBeenLastCalledWith(ready));
+  view.rerender(<UpdateModal lang="en" state={{ ...available, status: "downloading", progress: 42 }}
+    onStateChange={onStateChange} onClose={onClose} />);
+  expect(screen.getByRole("progressbar")).toHaveAttribute("value", "42");
+  expect(button("Save & check now")).toBeDisabled();
+  view.rerender(<UpdateModal lang="en" state={ready} onStateChange={onStateChange} onClose={onClose} />);
+  fireEvent.click(button("Save and restart"));
+  expect(await screen.findByText(/Restart declined/)).toBeVisible();
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it("uses the drum sound catalog and selects a custom variant only after its upload succeeds", async () => {
+  const initial = { sounds: { Kick: [
+    { id: "", origin: "builtin" as const },
+    { id: "kit:rock", origin: "builtin" as const },
+    { id: "old.wav", origin: "user" as const },
+  ] }, kits: ["rock", "unknown"] };
+  const catalog = vi.spyOn(studioApi, "listSoundCatalog").mockResolvedValue(initial);
+  const upload = vi.spyOn(studioApi, "uploadSound")
+    .mockRejectedValueOnce(new Error("Unsupported sample"))
+    .mockResolvedValueOnce({ ok: true, drum: "Kick", variant: "new.wav" });
+  const onSelectVariant = vi.fn(), onPreviewDrum = vi.fn(), onResetKitVariants = vi.fn(), onPreviewKitGroove = vi.fn();
+  const { container } = render(<DrumSoundsPanel lang="en" drums={["Kick"]} drumKit="rock"
+    drumVariants={{ Kick: "old.wav" }} {...{ onSelectVariant, onPreviewDrum, onResetKitVariants, onPreviewKitGroove }} />);
+  await act(async () => {});
+  expect(screen.getByText("Mixed")).toBeVisible();
+  fireEvent.click(button("Preview Kick"));
+  fireEvent.click(button("Audition Kit"));
+  fireEvent.click(button("Reset to Kit"));
+  expect(onPreviewDrum).toHaveBeenCalledWith("Kick");
+  expect(onResetKitVariants).toHaveBeenCalledOnce();
+  expect(onPreviewKitGroove).toHaveBeenCalledOnce();
+  const file = new File(["sample"], "new.wav");
+  const input = container.querySelector("input[type='file']")!;
+  fireEvent.change(input, { target: { files: [file] } });
+  expect(await screen.findByText("Unsupported sample")).toBeVisible();
+  expect(onSelectVariant).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { files: [file] } });
+  await waitFor(() => expect(onSelectVariant).toHaveBeenCalledWith("Kick", "new.wav"));
+  expect(upload).toHaveBeenLastCalledWith("Kick", file);
+  expect(catalog).toHaveBeenCalledTimes(2);
+});
+
+it("edits the printable score metadata and opens the selected original score image", () => {
+  const save = vi.fn();
+  const close = vi.fn();
+  const view = render(<ScoreInfoModal lang="en" title="First" subtitle="" author="" onSave={save} onClose={close} />);
+  for (const [label, value] of [["Title", "Updated"], ["Subtitle", "Practice"], ["Author / Transcriber", "Drummer"]]) {
+    fireEvent.change(screen.getByLabelText(label, { exact: true }), { target: { value } });
+  }
+  fireEvent.click(button("Save"));
+  expect(save).toHaveBeenCalledWith({ scoreTitle: "Updated", subtitle: "Practice", author: "Drummer" });
+  expect(close).toHaveBeenCalledOnce();
+  view.rerender(<FullScoreModal lang="en" songName="Practice & fills" onClose={close} />);
+  expect(screen.getByRole("img", { name: "Practice & fills" })).toHaveAttribute("src", "/api/fullscore?name=Practice%20%26%20fills");
+});
+
+it("exposes Library Backup inside SettingsModal without native checkboxes", async () => {
+  vi.spyOn(studioApi, "listSoundCatalog").mockResolvedValue({ sounds: {}, kits: ["rock"] });
+  vi.spyOn(studioApi, "restoreLibrary").mockResolvedValue({
+    songs: ["Demo"],
+    sampleCount: 1,
+    conflicts: [],
+    preferences: { theme: "Dracula" },
+  });
+  const onRestoreLibrary = vi.fn();
+  render(
+    <SettingsModal
+      open
+      initialTab="backup"
+      lang="en"
+      themeName="Light"
+      drumKit="rock"
+      drumVariants={{}}
+      aiSettings={{ endpoint: "", model: "", key: "" }}
+      updateState={{ status: "idle", currentVersion: "0.3.0", canInstall: false, loaded: true }}
+      backupPreferences={{ theme: "Light" }}
+      onRestoreLibrary={onRestoreLibrary}
+      onChangeTheme={vi.fn()}
+      onChangeLang={vi.fn()}
+      onSelectDrumKit={vi.fn()}
+      onSelectVariant={vi.fn()}
+      onPreviewDrum={vi.fn()}
+      onPreviewKitGroove={vi.fn()}
+      onSaveAISettings={vi.fn()}
+      onUpdateStateChange={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  const download = screen.getByRole("link", { name: "Download library backup" });
+  expect(download).toHaveAttribute("href", expect.stringContaining("/api/library-backup"));
+  const file = new File(["zip"], "backup.zip", { type: "application/zip" });
+  const input = document.querySelector(".wb-settings-panel input[type='file']") as HTMLInputElement;
+  fireEvent.change(input, { target: { files: [file] } });
+  expect(await screen.findByText(/1 scores · 1 samples/)).toBeVisible();
+  const visibleCheckboxes = [...document.querySelectorAll('.wb-settings-panel input[type="checkbox"]')].filter(
+    (el) => el.getAttribute("aria-hidden") !== "true",
+  );
+  expect(visibleCheckboxes).toHaveLength(0);
+  expect(document.querySelector(".wb-settings-panel [role='switch']")).toBeInTheDocument();
+});
+
+it("renders PracticeModal in grouped cards with switches, wheel pickers, and slider", () => {
+  const song = performanceSong(4);
+  const onApply = vi.fn();
+  const onClose = vi.fn();
+  render(
+    <PracticeModal
+      lang="en"
+      song={song}
+      practice={{ countIn: 0, metronome: false, clickLevel: 1 }}
+      songs={[{ name: "Demo", bars: 4 }, { name: "SecondSong", bars: 8 }]}
+      onApply={onApply}
+      onBpmChange={vi.fn()}
+      onClose={onClose}
+    />,
+  );
+
+  // Grouped card sections
+  expect(document.querySelectorAll(".wb-practice-card")).toHaveLength(3);
+
+  // No visible native checkboxes, selects, or raw range inputs
+  const visibleCheckboxes = [...document.querySelectorAll('.wb-practice-modal-body input[type="checkbox"]')].filter(
+    (el) => el.getAttribute("aria-hidden") !== "true",
+  );
+  expect(visibleCheckboxes).toHaveLength(0);
+  const nativeSelects = [...document.querySelectorAll(".wb-practice-modal-body select")].filter(
+    (s) => !s.classList.contains("wb-wheel-native-proxy"),
+  );
+  expect(nativeSelects).toHaveLength(0);
+  expect(document.querySelector(".wb-practice-modal-body .ui-slider-root")).toBeInTheDocument();
+  expect(screen.getByRole("slider", { name: "Click volume" })).toBeInTheDocument();
+
+  // Practice queue visible when loop is off; toggling Loop bar range switches to bar range & speed ladder
+  expect(screen.getByText("Practice queue")).toBeVisible();
+  fireEvent.click(screen.getByRole("switch", { name: "Loop bar range" }));
+  expect(screen.queryByText("Practice queue")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("First bar")).toBeInTheDocument();
+  expect(screen.getByRole("switch", { name: "Loop speed ladder" })).toBeInTheDocument();
+
+  // Toggling Playback metronome reveals clicks per beat, gap click, and beat accents
+  fireEvent.click(screen.getByRole("switch", { name: "Playback metronome" }));
+  expect(screen.getByText("Clicks per beat")).toBeVisible();
+  expect(screen.getByText(/Gap click/)).toBeVisible();
+  expect(screen.getByRole("group", { name: "Beat accents" })).toBeInTheDocument();
+
+  // Apply commits updated settings and loop range [0, 3]
+  fireEvent.click(button("Apply"));
+  expect(onApply).toHaveBeenCalledWith(
+    expect.objectContaining({ countIn: 0, metronome: true, clickLevel: 1 }),
+    [0, 3],
+  );
+  expect(onClose).toHaveBeenCalledOnce();
+});

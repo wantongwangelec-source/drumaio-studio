@@ -1,0 +1,693 @@
+import {
+  CELL_OFF,
+  canonicalizeDrumOrder,
+  type CellState,
+  type PatternDynamics,
+  type PatternTuplet,
+  type TimeSignature,
+} from "../../drummer-shared/types/pattern";
+import { gridStride, validMeter } from "../../drummer-shared/domain/meter";
+
+export type GrooveFeel = "straight" | "shuffle-8";
+
+export interface VideoJobStatus {
+  stage: string;
+  pct: number;
+  error?: string | null;
+  paused?: boolean | null;
+}
+
+export interface LibrarySongItem {
+  name: string;
+  video?: string | null;
+  hasVideo?: boolean;
+  hasAudio?: boolean;
+  annotated?: boolean;
+  processed?: boolean;
+  canRestore?: boolean;
+  source?: string | null;
+  scoreTitle?: string | null;
+  scoreFormat?: string | null;
+  reviewStatus?: string | null;
+  trimToDrums?: boolean;
+  bars?: number | null;
+  updatedAt?: number | null;
+  job?: VideoJobStatus | null;
+}
+
+export interface RhythmPack {
+  id: string;
+  name: string;
+  description: string;
+  chapters: Array<{ id: string; name: string; items: Array<{
+    id: string;
+    name: string;
+    bars: number;
+    bpm: number;
+    timeSignature: TimeSignature;
+  }> }>;
+}
+
+export interface LibraryRestorePreview {
+  songs: string[];
+  sampleCount: number;
+  conflicts: string[];
+  preferences: Record<string, unknown>;
+}
+
+import type { CellTechniques, DrumTechnique } from "../../drummer-shared/domain/techniques";
+import type { LoopRange } from "../../drummer-shared/types/pattern";
+import type { SourceTempo } from "../audio/sourceTimeline";
+
+export interface BarMeta {
+  bar: number;
+  imgBar: number;
+  img?: boolean;
+  mr?: number;
+  ins?: boolean;
+  copied?: boolean;
+  rhythmBroken?: boolean;
+  tuplets?: PatternTuplet[];
+  cellTechniques?: CellTechniques;
+  /** Per-bar meter override `[beats, denominator]`; absent when the bar uses the score default. */
+  meter?: TimeSignature;
+}
+
+export interface SongPayload {
+  name: string;
+  drums: string[];
+  /** Original server drum row order so canonical UI reordering (China-first) saves losslessly. */
+  storageDrums?: string[];
+  grid: CellState[][];
+  total: number;
+  /**
+   * Beats per bar of the default meter. Kept for the many call sites that only need the
+   * count; `meter` is authoritative because it also carries the note value (6/8 vs 3/4).
+   */
+  ts: number;
+  /** Default meter `[beats, denominator]`, e.g. `[6, 8]`. */
+  meter: TimeSignature;
+  /**
+   * Layout stride: the widest bar's sixteenth-note cell count. Every bar occupies exactly this
+   * many columns of `grid`; narrower bars end early and their remaining columns are padding.
+   */
+  cellsPerBar: number;
+  bpm: number;
+  offsetMs: number;
+  sourceTempo?: SourceTempo;
+  grooveFeel?: GrooveFeel;
+  /** 1-based bar number string keys ("1", "2", ...) matching scripts/omr_studio.py */
+  barBpm: Record<string, number>;
+  bars: BarMeta[];
+  dynamics: PatternDynamics[];
+  systemBreaks: number[];
+  loopRange?: LoopRange;
+  hasAudio: boolean;
+  hasVideo: boolean;
+  hasFullScore: boolean;
+  source?: string;
+  reviewStatus?: string;
+  warnings: string[];
+  trimToDrums?: boolean;
+  scoreTitle: string;
+  subtitle: string;
+  author: string;
+}
+
+export interface SongSavePayload {
+  name: string;
+  grid: CellState[][];
+  total: number;
+  bpm: number;
+  offsetMs: number;
+  sourceTempo?: SourceTempo | null;
+  ts: number;
+  /** Default meter `[beats, denominator]`. */
+  meter: TimeSignature;
+  grooveFeel?: GrooveFeel;
+  barBpm: Record<string, number>;
+  bars: Array<{
+    imgBar: number;
+    mr: number;
+    ins: boolean;
+    tuplets?: PatternTuplet[];
+    cellTechniques: CellTechniques;
+    meter?: TimeSignature;
+  }>;
+  dynamics: PatternDynamics[];
+  scoreTitle: string;
+  subtitle: string;
+  author: string;
+  systemBreaks: number[];
+  loopRange?: LoopRange | null;
+}
+
+export interface LanOffer {
+  id: string;
+  name: string;
+  sender: string;
+  size: number;
+}
+
+export interface LanReceiveStatus {
+  listening: boolean;
+  deviceName?: string;
+  port?: number;
+  token?: string;
+  state: "idle" | "offering" | "receiving" | "imported" | "error";
+  offer: LanOffer | null;
+  imported: { offerId: string; name: string; sender: string } | null;
+  error: string | null;
+}
+
+export interface LanBroadcastPeer {
+  id: string;
+  name: string;
+  status: "connecting" | "waiting" | "sending" | "done" | "rejected" | "error";
+  error?: string;
+}
+
+export interface LanBroadcastStatus {
+  jobId: string;
+  state: "searching" | "sending" | "done" | "cancelled" | "failed";
+  peers: LanBroadcastPeer[];
+  sent: number;
+  failed: number;
+  error: string | null;
+}
+
+export interface SoundVariantEntry {
+  id: string;
+  origin: "builtin" | "user";
+}
+
+export interface StemStatusResponse {
+  name?: string;
+  stems: string[];
+  complete?: boolean;
+}
+
+export type AIAnalyzeStrategy = "vision" | "suggest";
+
+export interface AISamplingMeta {
+  mode: string;
+  candidateFrames?: number;
+  distinctFrames?: number;
+  selectedFrames: number;
+  maxFrames?: number;
+  durationSec?: number;
+  truncated?: boolean;
+}
+
+export interface AIAnalyzeResponse {
+  ok: boolean;
+  strategy?: "omr" | "omr_suggested" | "vision";
+  name?: string;
+  reason?: string;
+  token?: string;
+  bars?: number;
+  bpm?: number;
+  warnings?: string[];
+  complete?: boolean;
+  events?: number;
+  sampling?: AISamplingMeta | null;
+  hasAudio?: boolean;
+}
+
+export interface ScorePreviewResponse {
+  ok: boolean;
+  token: string;
+  name: string;
+  bars: number;
+  bpm: number;
+  ts: number;
+  warnings?: string[];
+}
+
+function extractErrorMessage(data: unknown, status: number): string {
+  if (data && typeof data === "object") {
+    const obj = data as Record<string, unknown>;
+    if (typeof obj.error === "string" && obj.error) return obj.error;
+    if (typeof obj.err === "string" && obj.err) return obj.err;
+    if (typeof obj.detail === "string" && obj.detail) return obj.detail;
+    if (Array.isArray(obj.detail) && obj.detail.length > 0) {
+      return obj.detail
+        .map((d) => (typeof d === "object" && d && "msg" in d ? String((d as { msg: unknown }).msg) : String(d)))
+        .join("; ");
+    }
+  }
+  return `HTTP ${status}`;
+}
+
+async function parseJson<T>(res: Response): Promise<T> {
+  const text = await res.text();
+  let data: unknown;
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    throw new Error(res.ok ? "Invalid JSON response from server" : `HTTP ${res.status}`);
+  }
+  if (!res.ok) {
+    throw new Error(extractErrorMessage(data, res.status));
+  }
+  if (data && typeof data === "object" && "ok" in data && (data as { ok: unknown }).ok === false) {
+    throw new Error(extractErrorMessage(data, res.status));
+  }
+  return data as T;
+}
+
+async function getJson<T>(url: string): Promise<T> {
+  return parseJson<T>(await fetch(url));
+}
+
+async function postJson<T>(url: string, body: unknown, options?: Pick<RequestInit, "keepalive">): Promise<T> {
+  return parseJson<T>(
+    await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      ...options,
+    }),
+  );
+}
+
+export function buildSavePayload(song: SongPayload): SongSavePayload {
+  let grid = song.grid;
+  if (song.storageDrums && song.storageDrums.length === song.drums.length) {
+    const idxByDrum = new Map(song.drums.map((d, idx) => [d, idx]));
+    grid = song.storageDrums.map((d, fallbackIdx) => {
+      const i = idxByDrum.get(d);
+      return song.grid[i !== undefined ? i : fallbackIdx] || [];
+    });
+  }
+  return {
+    name: song.name,
+    grid,
+    total: song.total,
+    bpm: song.bpm,
+    offsetMs: song.offsetMs,
+    sourceTempo: song.sourceTempo ?? null,
+    ts: song.ts,
+    meter: song.meter,
+    ...(song.grooveFeel ? { grooveFeel: song.grooveFeel } : {}),
+    barBpm: song.barBpm,
+    bars: song.bars.map((b) => ({
+      imgBar: b.imgBar ?? 0,
+      mr: b.mr && b.mr > 1 ? b.mr : 0,
+      ins: Boolean(b.ins),
+      ...(b.tuplets?.length ? { tuplets: b.tuplets } : {}),
+      cellTechniques: b.cellTechniques ?? {},
+      ...(b.meter ? { meter: b.meter } : {}),
+    })),
+    dynamics: song.dynamics,
+    scoreTitle: song.scoreTitle,
+    subtitle: song.subtitle,
+    author: song.author,
+    systemBreaks: song.systemBreaks,
+    loopRange: song.loopRange ?? null,
+  };
+}
+
+function readSongPayload(raw: Record<string, unknown>, name: string, metaHint?: LibrarySongItem | null): SongPayload {
+  const tempo = (raw.tempo as Record<string, unknown> | undefined) || {};
+  // The stored meter is authoritative; `ts` alone is the numerator of an x/4 meter (older docs).
+  const storedMeter = tempo.timeSignature ?? raw.timeSignature;
+  const meter: TimeSignature = validMeter(storedMeter) ? [storedMeter[0], storedMeter[1]] : [Number(tempo.ts || raw.ts || 4), 4];
+  const ts = meter[0];
+  const drums = (raw.drums as string[]) || [];
+  const rawBars = (raw.bars as Array<Record<string, unknown>>) || [];
+  const total = Number(raw.total || Math.max(1, rawBars.length));
+  // The layout stride: the stored `cellsPerBar` if the server sent one, else the widest bar.
+  const cpb = Number(raw.cellsPerBar || gridStride({ meter, bars: rawBars }));
+  const bpm = Number(tempo.bpm || raw.bpm || 120);
+  const offsetMs = Number(tempo.offsetMs ?? raw.offsetMs ?? 0);
+
+  // FastAPI /api/song returns per-bar matrices in bars[i].grid ([drumIdx][cpb]).
+  // Assemble the flat [drumIdx][total * cpb] grid, while also supporting top-level raw.grid.
+  const toCell = (v: unknown): CellState =>
+    typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 14 ? (v as CellState) : CELL_OFF;
+  let grid: CellState[][];
+  if (Array.isArray(raw.grid) && (raw.grid as unknown[]).length === drums.length) {
+    grid = (raw.grid as unknown[][]).map((row) => row.map(toCell));
+  } else {
+    grid = drums.map(() => Array<CellState>(total * cpb).fill(CELL_OFF));
+    for (let bi = 0; bi < total; bi++) {
+      const bGrid = rawBars[bi]?.grid as unknown[][] | undefined;
+      if (!Array.isArray(bGrid)) continue;
+      for (let di = 0; di < drums.length; di++) {
+        const row = bGrid[di];
+        if (!Array.isArray(row)) continue;
+        for (let c = 0; c < cpb; c++) {
+          grid[di][bi * cpb + c] = toCell(row[c]);
+        }
+      }
+    }
+  }
+
+  const bars: BarMeta[] = Array.from({ length: total }, (_, i) => {
+    const b = rawBars[i] || {};
+    return {
+      bar: Number(b.bar || i + 1),
+      imgBar: b.imgBar !== undefined ? Number(b.imgBar) : i + 1,
+      img: Boolean(b.img ?? b.has_img),
+      mr: Number(b.mr || 0),
+      ins: Boolean(b.ins),
+      copied: Boolean(b.copied),
+      rhythmBroken: Boolean(b.rhythmBroken),
+      tuplets: (b.tuplets as PatternTuplet[]) || [],
+      cellTechniques: b.cellTechniques as CellTechniques | undefined,
+      ...(validMeter(b.meter) ? { meter: [b.meter[0], b.meter[1]] as TimeSignature } : {}),
+    };
+  });
+
+  const source = (raw.source as string | undefined) || metaHint?.source || undefined;
+  const hasAnyImg = bars.some((b) => b.img);
+  const storageDrums = [...drums];
+  const canonical = canonicalizeDrumOrder(drums, grid);
+
+  return {
+    name: String(raw.name || name),
+    drums: canonical.drums,
+    storageDrums,
+    grid: canonical.grid,
+    total,
+    ts,
+    meter,
+    cellsPerBar: cpb,
+    bpm,
+    offsetMs,
+    sourceTempo: (raw.sourceTempo as SourceTempo | null) ?? undefined,
+    grooveFeel: raw.grooveFeel === "shuffle-8" ? "shuffle-8" : "straight",
+    barBpm: (raw.barBpm as Record<string, number>) || {},
+    bars,
+    dynamics: (raw.dynamics as PatternDynamics[]) || [],
+    systemBreaks: (raw.systemBreaks as number[]) || [],
+    loopRange: Array.isArray(raw.loopRange) && raw.loopRange.length === 2 ? raw.loopRange as LoopRange : undefined,
+    hasAudio: Boolean(raw.hasAudio ?? metaHint?.hasAudio),
+    hasVideo: Boolean(raw.hasVideo ?? metaHint?.hasVideo),
+    hasFullScore: Boolean(raw.hasFullScore ?? (source === "omr" || hasAnyImg)),
+    source,
+    reviewStatus: (raw.reviewStatus as string | undefined) || metaHint?.reviewStatus || undefined,
+    warnings: (raw.warnings as string[]) || [],
+    trimToDrums: Boolean(raw.trimToDrums),
+    scoreTitle: String(raw.scoreTitle || name),
+    subtitle: String(raw.subtitle || ""),
+    author: String(raw.author || ""),
+  };
+}
+
+export const studioApi = {
+  libraryBackupUrl: (preferences: Record<string, unknown>) =>
+    `/api/library-backup?preferences=${encodeURIComponent(JSON.stringify(preferences))}`,
+
+  async restoreLibrary(file: File, preview: boolean) {
+    const body = new FormData();
+    body.set("file", file);
+    return parseJson<LibraryRestorePreview>(await fetch(`/api/library-restore?preview=${preview}`, { method: "POST", body }));
+  },
+
+  listRhythmPacks: async (lang: string) => parseJson<RhythmPack[]>(await fetch(`/api/rhythm-packs?lang=${encodeURIComponent(lang)}`)),
+
+  async previewRhythm(id: string, lang: string): Promise<SongPayload> {
+    const query = new URLSearchParams({ id, lang });
+    const raw = await parseJson<Record<string, unknown>>(await fetch(`/api/rhythm-preview?${query}`));
+    return readSongPayload(raw, String(raw.scoreTitle || id));
+  },
+
+  createDraft: (payload: { name: string; bars: number; meter: TimeSignature; lang: string; rhythmId?: string }) =>
+    postJson<{ ok: boolean; name: string }>("/api/draft", payload),
+
+  async listVideos(): Promise<LibrarySongItem[]> {
+    const res = await fetch("/api/videos");
+    const data = await parseJson<LibrarySongItem[] | { videos: LibrarySongItem[] }>(res);
+    const list = Array.isArray(data) ? data : data.videos || [];
+    return list.map((item) => ({
+      ...item,
+      hasVideo: Boolean(item.hasVideo ?? (item as unknown as Record<string, unknown>).has_video),
+      hasAudio: Boolean(item.hasAudio ?? (item as unknown as Record<string, unknown>).has_audio),
+      annotated: Boolean(item.annotated ?? (item as unknown as Record<string, unknown>).has_annotated),
+    }));
+  },
+
+  async loadSong(name: string, metaHint?: LibrarySongItem | null): Promise<SongPayload> {
+    const res = await fetch(`/api/song?name=${encodeURIComponent(name)}`);
+    const raw = await parseJson<Record<string, unknown>>(res);
+    return readSongPayload(raw, name, metaHint);
+  },
+
+  async saveSong(payload: SongSavePayload): Promise<{ ok: boolean }> {
+    const res = await fetch("/api/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return parseJson(res);
+  },
+
+  async exportSong(payload: SongSavePayload): Promise<{ ok: boolean; path?: string; info?: Record<string, unknown> }> {
+    const res = await fetch("/api/export", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return parseJson(res);
+  },
+
+  async fetchVideoUrl(
+    url: string,
+    name: string,
+    route: "auto" | "omr" | "adt" = "auto",
+    step = 8,
+  ): Promise<{ ok: boolean; name?: string; route?: string }> {
+    const res = await fetch("/api/fetch-url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url, name, route, step }),
+    });
+    return parseJson(res);
+  },
+
+  async uploadMedia(
+    file: File,
+    step: number,
+    route: "auto" | "omr" | "adt" = "auto",
+  ): Promise<{ ok: boolean; name: string; route?: string }> {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("step", String(step));
+    form.append("route", route);
+    const res = await fetch("/api/upload", { method: "POST", body: form });
+    return parseJson(res);
+  },
+
+  async processVideo(
+    name: string,
+    step: number,
+    route: "auto" | "omr" | "adt",
+    trimToDrums?: boolean,
+  ): Promise<{ ok: boolean; name: string; route: string }> {
+    const res = await fetch("/api/process", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name,
+        step,
+        ...(route !== "auto" ? { route } : {}),
+        ...(typeof trimToDrums === "boolean" ? { trimToDrums } : {}),
+      }),
+    });
+    return parseJson(res);
+  },
+
+  async importScore(file: File, name = ""): Promise<{ ok: boolean; name: string; warnings?: string[] }> {
+    const form = new FormData();
+    form.append("file", file);
+    if (name) form.append("name", name);
+    const res = await fetch("/api/import-score", { method: "POST", body: form });
+    return parseJson(res);
+  },
+
+  async previewReplaceScore(name: string, file: File): Promise<ScorePreviewResponse> {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("name", name);
+    form.append("preview", "true");
+    const res = await fetch("/api/import-score", { method: "POST", body: form });
+    return parseJson(res);
+  },
+
+  async confirmReplaceScore(name: string, token: string): Promise<{ ok: boolean; name: string; warnings?: string[] }> {
+    const res = await fetch("/api/replace-score", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, token }),
+    });
+    return parseJson(res);
+  },
+
+  async uploadAudio(name: string, file: File, replace: boolean): Promise<{ ok: boolean }> {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("name", name);
+    form.append("replace", String(Boolean(replace)));
+    const res = await fetch("/api/upload-audio", { method: "POST", body: form });
+    return parseJson(res);
+  },
+
+  async renameSong(oldName: string, newName: string): Promise<{ ok: boolean; new: string }> {
+    const res = await fetch("/api/rename", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ old: oldName, new: newName }),
+    });
+    return parseJson(res);
+  },
+
+  async deleteSong(name: string): Promise<{ ok: boolean }> {
+    const res = await fetch("/api/delete-song", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    return parseJson(res);
+  },
+
+  async restoreOriginal(name: string): Promise<{ ok: boolean }> {
+    const res = await fetch("/api/delete-annotated", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    return parseJson(res);
+  },
+
+  async detectTempo(name: string): Promise<{ bpm: number; offsetMs?: number; ts?: number }> {
+    const res = await fetch(`/api/detect-tempo?name=${encodeURIComponent(name)}`);
+    return parseJson(res);
+  },
+
+  async fetchConsensus(name: string): Promise<{
+    suggestions?: Array<{ bar: number; drum: string; cell: number; action: "add" | "drop" }>;
+    contested?: Array<{ bar: number; drum: string; cell: number }>;
+  }> {
+    const res = await fetch(`/api/consensus?name=${encodeURIComponent(name)}`);
+    if (!res.ok) return {};
+    return res.json().catch(() => ({}));
+  },
+
+  async stemStatus(name: string): Promise<StemStatusResponse> {
+    const res = await fetch(`/api/stem-status?name=${encodeURIComponent(name)}`);
+    if (!res.ok) return { stems: [] };
+    return res.json().catch(() => ({ stems: [] }));
+  },
+
+  async separateStems(name: string, stem?: "drums"): Promise<{ ok: boolean; cached?: boolean }> {
+    const res = await fetch("/api/separate-stems", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, ...(stem ? { stem } : {}) }),
+    });
+    return parseJson(res);
+  },
+
+  async listSounds(): Promise<Record<string, SoundVariantEntry[]>> {
+    const { sounds } = await this.listSoundCatalog();
+    return sounds;
+  },
+
+  async listSoundCatalog(): Promise<{ sounds: Record<string, SoundVariantEntry[]>; kits: string[] }> {
+    const res = await fetch("/api/sounds");
+    if (!res.ok) return { sounds: {}, kits: [] };
+    const data = await res.json().catch(() => ({}));
+    return {
+      sounds: (data.sounds as Record<string, SoundVariantEntry[]>) || {},
+      kits: Array.isArray(data.kits) ? (data.kits as string[]) : [],
+    };
+  },
+
+  async uploadSound(drum: string, file: File): Promise<{ ok: boolean; drum: string; variant: string }> {
+    const form = new FormData();
+    form.append("drum", drum);
+    form.append("file", file);
+    const res = await fetch("/api/sound-upload", { method: "POST", body: form });
+    return parseJson(res);
+  },
+
+  async analyzeAI(
+    file: File,
+    endpoint: string,
+    model: string,
+    key: string,
+    name?: string,
+    strategy?: AIAnalyzeStrategy,
+  ): Promise<AIAnalyzeResponse> {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("endpoint", endpoint);
+    form.append("model", model);
+    form.append("key", key);
+    if (name && name.trim()) form.append("name", name.trim());
+    if (strategy) form.append("strategy", strategy);
+    const res = await fetch("/api/ai/analyze", { method: "POST", body: form });
+    return parseJson(res);
+  },
+
+  async importAICandidate(name: string, token: string): Promise<{ ok: boolean; name: string }> {
+    const res = await fetch("/api/ai/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, token }),
+    });
+    return parseJson(res);
+  },
+
+  async convertDownload(name: string, format: string): Promise<{ blob: Blob; filename: string }> {
+    const res = await fetch(
+      `/api/convert?name=${encodeURIComponent(name)}&format=${encodeURIComponent(format)}`,
+    );
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(extractErrorMessage(err, res.status));
+    }
+    const cd = res.headers.get("content-disposition") || "";
+    const match = cd.match(/filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i);
+    const filename = match ? decodeURIComponent(match[1] || match[2]) : `${name}.${format}`;
+    return { blob: await res.blob(), filename };
+  },
+
+  lanReceiveStart: () =>
+    postJson<LanReceiveStatus>("/api/lan/receive/start", {}),
+
+  lanReceiveStop: () =>
+    postJson<{ listening: boolean }>("/api/lan/receive/stop", {}, { keepalive: true }),
+
+  lanReceiveStatus: () =>
+    getJson<LanReceiveStatus>("/api/lan/receive/status"),
+
+  lanReceiveRespond: (offerId: string, accept: boolean) =>
+    postJson<{ ok: boolean }>("/api/lan/receive/respond", { offerId, accept }),
+
+  lanBroadcastStart: (name: string) =>
+    postJson<LanBroadcastStatus>("/api/lan/broadcast/start", { name }),
+
+  lanBroadcastStatus: (jobId: string) =>
+    getJson<LanBroadcastStatus>(`/api/lan/broadcast/status?jobId=${encodeURIComponent(jobId)}`),
+
+  lanBroadcastCancel: (jobId: string) =>
+    postJson<{ ok: boolean }>("/api/lan/broadcast/cancel", { jobId }, { keepalive: true }),
+
+  barImgUrl: (name: string, imgBar: number) =>
+    `/api/img?name=${encodeURIComponent(name)}&bar=${imgBar}`,
+  fullScoreUrl: (name: string) =>
+    `/api/fullscore?name=${encodeURIComponent(name)}`,
+  audioUrl: (name: string) =>
+    `/api/audio?name=${encodeURIComponent(name)}`,
+  videoUrl: (name: string) =>
+    `/api/video?name=${encodeURIComponent(name)}`,
+  stemUrl: (name: string, stem: string) =>
+    `/api/stem?name=${encodeURIComponent(name)}&stem=${encodeURIComponent(stem)}`,
+  soundUrl: (drum: string, variant = "", layer: "normal" | "ghost" | "accent" = "normal", technique?: DrumTechnique) =>
+    `/api/sound?drum=${encodeURIComponent(drum)}&variant=${encodeURIComponent(variant)}${
+      variant.startsWith("kit:") ? `&layer=${encodeURIComponent(layer)}` : ""
+    }${technique ? `&technique=${encodeURIComponent(technique)}` : ""}`,
+};

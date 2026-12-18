@@ -1,0 +1,74 @@
+:root {
+  color-scheme: light;
+
+  /* Light default palette (aligned 1:1 with drummer/shared/themes/themes.ts) */
+  --bg-color: #F7F7F7;
+  --color-bg: #F7F7F7;
+  --score-paper: #FFFFFF;
+  --save-green: #2B9C52;
+  --card-bg: #FFFFFF;
+  --color-bg-secondary: #E8EEF5;
+  --color-text: #19283B;
+  --color-text-secondary: #40536C;
+  --color-text-dim: #566981;
+  --color-text-tertiary: #62758A;
+  --color-border: #CAD6E5;
+
+  --color-primary: #0171E3;
+  --color-primary-hover: #0063C9;
+  --color-secondary: #176E3B;
+  --color-active: #176E3B;
+  --color-active-bg: rgba(23, 110, 59, 0.16);
+  --accent-glow: rgba(1, 113, 227, 0.24);
+
+  --color-danger: #DC4248;
+  --color-danger-hover: #BE3039;
+  --color-warning: #F5C854;
+  --color-warning-hover: #E9B539;
+
+  --glass-bg: rgba(255, 255, 255, 0.7);
+  --glass-bg-hover: rgba(255, 255, 255, 0.9);
+  --glass-border: #D6E1EC;
+  --overlay-bg: rgba(244, 247, 251, 0.92);
+
+  --grid-border: #C4D2E1;
+  --grid-cell-bg: #E6EDF4;
+  --grid-cell-bg-alt: #F0F4F8;
+  --color-beat-line: #4974A5;
+  --beat-divider-color: #0171E3;
+  --subdivision-divider-color: #C4D2E1;
+  --theme-color: #F7F7F7;
+
+  /* Typography (aligned with drummer/src/styles/variables.css) */
+  --font-family: "Consolas", "Monaco", "Courier New", "Menlo", "Fira Code", "Source Code Pro", monospace;
+  --font-family-alt: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", Arial, sans-serif;
+  --font-family-ui: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", sans-serif;
+  --font-size-xs: 10px;
+  --font-size-sm: 12px;
+  --font-size-md: 14px;
+  --font-size-lg: 16px;
+
+  /* Spacing, buttons, shadows & radii */
+  --spacing-xs: 4px;
+  --spacing-sm: 8px;
+  --spacing-md: 12px;
+  --spacing-lg: 20px;
+  --button-size: 28px;
+  --border-radius-sm: 2px;
+  --border-radius-md: 8px;
+  --border-radius-lg: 12px;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.16);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.28);
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.45);
+
+  /* Desktop workbench compact grid cell sizing (fits 4 bars/row at 1440px+) */
+  --grid-cell-size: 14px;
+  --grid-cell-real-size: 11px;
+}
+
+@media (min-width: 1560px) {
+  :root {
+    --grid-cell-size: 15px;
+    --grid-cell-real-size: 12px;
+  }
+}

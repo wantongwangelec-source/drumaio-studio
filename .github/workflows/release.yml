@@ -1,0 +1,367 @@
+name: Build and release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish a new auto-versioned GitHub Release after all 4 platforms pass'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch' }}
+jobs:
+  ci:
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      should_package: ${{ steps.resolve.outputs.should_package }}
+      should_publish: ${{ steps.resolve.outputs.should_publish }}
+      create_tag: ${{ steps.resolve.outputs.create_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.9.7'
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - id: resolve
+        env:
+          RELEASE_PUBLISH: ${{ inputs.publish || false }}
+        run: node tools/resolve-release-version.mjs
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - run: uv run --frozen --project backend --group dev python -m pytest tests scripts -q -p no:cacheprovider
+
+  build:
+    needs: ci
+    if: needs.ci.outputs.should_package == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            arch: x64
+          - os: macos-15-intel
+            arch: x64
+          - os: macos-latest
+            arch: arm64
+          - os: ubuntu-22.04
+            arch: x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.9.7'
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Cache Electron and electron-builder binaries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            electron-${{ runner.os }}-${{ matrix.arch }}-
+      - run: npm ci
+      - name: Stamp release version
+        if: needs.ci.outputs.should_publish == 'true'
+        run: node tools/resolve-release-version.mjs --stamp "${{ needs.ci.outputs.version }}"
+      - run: npm run build
+      - name: Run JavaScript tests
+        if: runner.os != 'Linux'
+        run: npm test
+      - name: Run Python tests
+        if: runner.os != 'Linux'
+        run: uv run --frozen --project backend --group dev python -m pytest tests scripts -q -p no:cacheprovider
+      - name: Prepare Apple notarization API key
+        if: runner.os == 'macOS'
+        env:
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+        run: |
+          if [ -n "$APPLE_API_KEY_BASE64" ]; then
+            printf '%s' "$APPLE_API_KEY_BASE64" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+            chmod 600 "$RUNNER_TEMP/AuthKey.p8"
+            echo "APPLE_API_KEY=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
+          fi
+      - name: Package application
+        run: node tools/dist.mjs --publish never --${{ matrix.arch }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 以下 secret 未配置时为空，tools/dist.mjs 会忽略空值并退回 ad-hoc 签名。
+          # 只给 macOS 任务：electron-builder 在 Windows 上找不到 WIN_CSC_LINK 时会拿 CSC_LINK 去签名。
+          CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CERTIFICATE_P12_BASE64 || '' }}
+          CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CERTIFICATE_PASSWORD || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_API_KEY_ID: ${{ runner.os == 'macOS' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ runner.os == 'macOS' && secrets.APPLE_API_ISSUER || '' }}
+          WIN_CSC_LINK: ${{ runner.os == 'Windows' && secrets.WIN_CERTIFICATE_PFX_BASE64 || '' }}
+          WIN_CSC_KEY_PASSWORD: ${{ runner.os == 'Windows' && secrets.WIN_CERTIFICATE_PASSWORD || '' }}
+      - name: Export shared uv wheel cache for packaged smoke
+        run: |
+          node -e "const { execFileSync } = require('node:child_process'); const { appendFileSync } = require('node:fs'); const dir = execFileSync('uv', ['cache', 'dir'], { encoding: 'utf8' }).trim(); if (dir) appendFileSync(process.env.GITHUB_ENV, 'DRUMAIO_UV_CACHE_DIR=' + dir + '\n');"
+      - name: Validate installed startup
+        if: runner.os != 'Linux'
+        run: node tools/smoke-package.mjs
+      - name: Validate Linux startup
+        if: runner.os == 'Linux'
+        run: xvfb-run -a node tools/smoke-package.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ runner.os }}-${{ matrix.arch }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            dist/*.exe
+            dist/*.dmg
+            dist/*.zip
+            dist/*.AppImage
+            dist/*.deb
+
+  publish:
+    if: needs.ci.outputs.should_publish == 'true'
+    needs: [ci, build]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Normalize artifact filenames
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root = Path('artifacts')
+          for path in list(root.iterdir()):
+              normalized = path.with_name(path.name.replace(' ', '.'))
+              if normalized != path:
+                  if normalized.exists():
+                      raise RuntimeError('Duplicate release filename: ' + normalized.name)
+                  path.rename(normalized)
+          PY
+      - name: Check optional signing, mirror and tap configuration
+        id: gates
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO }}
+          MAC_CERTIFICATE_P12_BASE64: ${{ secrets.MAC_CERTIFICATE_P12_BASE64 }}
+          ALIYUN_OSS_ACCESS_KEY_ID: ${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}
+          ALIYUN_OSS_ACCESS_KEY_SECRET: ${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}
+          ALIYUN_OSS_BUCKET: ${{ vars.ALIYUN_OSS_BUCKET }}
+          ALIYUN_OSS_ENDPOINT: ${{ vars.ALIYUN_OSS_ENDPOINT }}
+        run: |
+          if [ -n "$SIGNPATH_API_TOKEN" ] && [ -n "$SIGNPATH_ORGANIZATION_ID" ]; then
+            echo "signpath=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signpath=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "$HOMEBREW_TAP_TOKEN" ] && [ -n "$HOMEBREW_TAP_REPO" ]; then
+            echo "tap=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "tap=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "$MAC_CERTIFICATE_P12_BASE64" ]; then
+            echo "mac_signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "mac_signed=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "$ALIYUN_OSS_ACCESS_KEY_ID" ] && [ -n "$ALIYUN_OSS_ACCESS_KEY_SECRET" ] && [ -n "$ALIYUN_OSS_BUCKET" ] && [ -n "$ALIYUN_OSS_ENDPOINT" ]; then
+            echo "oss=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "oss=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Locate Windows artifact for SignPath
+        id: win_artifact
+        if: steps.gates.outputs.signpath == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          ARTIFACT_ID="$(gh api "repos/$REPO/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[] | select(.name=="desktop-Windows-x64") | .id')"
+          if [ -z "$ARTIFACT_ID" ]; then
+            echo "desktop-Windows-x64 artifact not found" >&2
+            exit 1
+          fi
+          echo "id=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
+      - name: Sign Windows installers via SignPath
+        if: steps.gates.outputs.signpath == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'drumaio-studio' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || 'windows-installers' }}
+          github-artifact-id: ${{ steps.win_artifact.outputs.id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-win
+      - name: Replace Windows artifacts with signed binaries
+        if: steps.gates.outputs.signpath == 'true'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+          signed_dir = Path('signed-win')
+          artifacts_dir = Path('artifacts')
+          replaced = 0
+          for src in signed_dir.rglob('*.exe'):
+              target = artifacts_dir / src.name.replace(' ', '.')
+              shutil.copy2(src, target)
+              replaced += 1
+          if replaced == 0:
+              raise RuntimeError('SignPath produced no .exe files')
+          print(f'Replaced {replaced} signed Windows executable(s)')
+          PY
+      - name: Generate Homebrew Cask
+        run: node tools/generate-homebrew-cask.mjs --version "${{ needs.ci.outputs.version }}" --artifacts artifacts --out artifacts/drumaio-studio.rb --repo "${{ github.repository }}"
+      - name: Generate dual-channel release manifest (latest.json)
+        env:
+          UPDATE_MANIFEST_SIGNING_KEY_PEM: ${{ secrets.UPDATE_MANIFEST_SIGNING_KEY_PEM }}
+          CN_MIRROR_BASE_URL: ${{ vars.CN_MIRROR_BASE_URL || (steps.gates.outputs.oss == 'true' && 'https://dl-cn.wantongwang-elec.com' || '') }}
+        run: |
+          EXTRA_FLAGS=""
+          if [ "${{ steps.gates.outputs.mac_signed }}" = "true" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --signed-mac"
+          fi
+          if [ "${{ steps.gates.outputs.signpath }}" = "true" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --signed-win"
+          fi
+          node tools/generate-release-manifest.mjs \
+            --version "${{ needs.ci.outputs.version }}" \
+            --artifacts artifacts \
+            --out artifacts/latest.json \
+            --repo "${{ github.repository }}" \
+            $EXTRA_FLAGS
+      - name: Checksums
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          root = Path('artifacts')
+          lines = []
+          for path in sorted(root.iterdir()):
+              if path.is_file() and path.name != 'SHA256SUMS.txt':
+                  digest = hashlib.sha256()
+                  with path.open('rb') as source:
+                      for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                          digest.update(chunk)
+                  lines.append(digest.hexdigest() + '  ' + path.name)
+          (root / 'SHA256SUMS.txt').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+          PY
+      - name: Publish completed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.ci.outputs.tag }}
+          CREATE_TAG: ${{ needs.ci.outputs.create_tag }}
+          TARGET_SHA: ${{ github.sha }}
+          MAC_SIGNED: ${{ steps.gates.outputs.mac_signed }}
+          WIN_SIGNED: ${{ steps.gates.outputs.signpath }}
+          OSS_ENABLED: ${{ steps.gates.outputs.oss }}
+          CN_MIRROR_BASE_URL: ${{ vars.CN_MIRROR_BASE_URL || 'https://dl-cn.wantongwang-elec.com' }}
+        run: |
+          {
+            echo "Drumaio Studio drum score workstation (\`$TAG\`). On first launch, Studio automatically prepares a private Python environment for its local backend (with automatic Mainland China mirror acceleration & upstream fallback)."
+            echo ""
+            echo "- **Official Download Page (Global & China CDN)**: https://wantongwang-elec.com/drummer/download/studio/"
+            if [ "$OSS_ENABLED" = "true" ]; then
+              echo "- **Mainland China High-Speed Mirror**: \`${CN_MIRROR_BASE_URL}/releases/${TAG}/\`"
+            fi
+            echo ""
+            echo "**Downloads & Code Signing notes**:"
+            if [ "$MAC_SIGNED" = "true" ]; then
+              echo "- **macOS (Apple Silicon / Intel)**: Developer ID signed and Apple notarized. Drag **Drumaio Studio.app** to **Applications** (also supports the attached Homebrew Cask \`drumaio-studio.rb\`)."
+            else
+              echo "- **macOS (Apple Silicon / Intel)**: Ad-hoc signed (not Apple-notarized). After dragging **Drumaio Studio.app** to **Applications**, if macOS blocks launch, allow it in **System Settings → Privacy & Security → Open Anyway**, or run:"
+              echo '  ```sh'
+              echo '  xattr -dr com.apple.quarantine "/Applications/Drumaio Studio.app"'
+              echo '  ```'
+              echo "  You can also install via the attached Homebrew Cask (\`drumaio-studio.rb\`)."
+            fi
+            if [ "$WIN_SIGNED" = "true" ]; then
+              echo "- **Windows**: Signed via SignPath Foundation (NSIS installer & portable \`.exe\`)."
+            else
+              echo "- **Windows**: Installer & portable \`.exe\` (unsigned build: SmartScreen → *More info* → *Run anyway*)."
+            fi
+            echo "- **Linux**: AppImage / DEB, plus \`SHA256SUMS.txt\`, \`latest.json\`, and SHA-256 verified in-app updates."
+            echo ""
+            echo "See \`docs/RELEASE.md\` and \`FORMAT-SUPPORT.md\`."
+          } > release-notes.md
+          if [ "$CREATE_TAG" = "true" ]; then
+            gh release create "$TAG" artifacts/* --repo "$REPO" --target "$TARGET_SHA" --title "Drumaio Studio $TAG" --notes-file release-notes.md
+          else
+            gh release create "$TAG" artifacts/* --repo "$REPO" --verify-tag --title "Drumaio Studio $TAG" --notes-file release-notes.md
+          fi
+      - name: Sync release artifacts to Aliyun OSS (Mainland China CDN)
+        if: steps.gates.outputs.oss == 'true'
+        env:
+          ALIYUN_OSS_ACCESS_KEY_ID: ${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}
+          ALIYUN_OSS_ACCESS_KEY_SECRET: ${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}
+          ALIYUN_OSS_BUCKET: ${{ vars.ALIYUN_OSS_BUCKET }}
+          ALIYUN_OSS_ENDPOINT: ${{ vars.ALIYUN_OSS_ENDPOINT }}
+          ALIYUN_OSS_PREFIX: ${{ vars.ALIYUN_OSS_PREFIX || 'releases' }}
+          TAG: ${{ needs.ci.outputs.tag }}
+        run: |
+          python3 -m pip install --quiet oss2
+          python3 tools/sync-aliyun-oss.py --artifacts artifacts --tag "$TAG"
+      - name: Update Homebrew Tap cask
+        if: steps.gates.outputs.tap == 'true'
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO }}
+          TAG: ${{ needs.ci.outputs.tag }}
+        run: |
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/${TAP_REPO}.git" tap-repo
+          mkdir -p tap-repo/Casks
+          cp artifacts/drumaio-studio.rb tap-repo/Casks/drumaio-studio.rb
+          cd tap-repo
+          if [ -n "$(git status --porcelain)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add Casks/drumaio-studio.rb
+            git commit -m "Update drumaio-studio to ${TAG}"
+            git push
+          fi
+      - name: Cleanup temporary workflow artifacts
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          for id in $(gh api --paginate "repos/$REPO/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].id'); do
+            gh api -X DELETE "repos/$REPO/actions/artifacts/$id" || true
+          done

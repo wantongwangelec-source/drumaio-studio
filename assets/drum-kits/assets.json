@@ -1,0 +1,2298 @@
+[
+  {
+    "asset": "rock/crash-normal.mp3",
+    "sourceSHA256": "8117ea32ff97b10510cdf4d0562b6ba86de766962d31902f3596f640e62cc1be",
+    "sha256": "f145bc2e05b94d34afa1e3550ad14d530823dda23ac62af585d2850f530e5d26",
+    "frames": 88200,
+    "leadingFrames": 7
+  },
+  {
+    "asset": "rock/crash-ghost.mp3",
+    "sourceSHA256": "ff52a92d10edeb221bd24d5031d0c69fac12de2fbf1ea4ad83f9221f5165e2af",
+    "sha256": "a0064189d461f34ba5873f39192d3a9d47e84fed84ad710125b55724b0ef82fc",
+    "frames": 88200,
+    "leadingFrames": 13
+  },
+  {
+    "asset": "rock/crash-accent.mp3",
+    "sourceSHA256": "5cc14d3e2ef93f7e3646eea7d97abd1d61e28f62037deb74fc548639ac03c243",
+    "sha256": "289149493ec804cc119ce6d0e35a8778b784416e0e2f367b35fe2cb59933925b",
+    "frames": 88200,
+    "leadingFrames": 6
+  },
+  {
+    "asset": "rock/crash2-normal.mp3",
+    "sourceSHA256": "1a9f7186206aa7fbdd12e8961e78a0b51f24785cca89ce32649f2c6416ced281",
+    "sha256": "2041af9c932a43db4efd63f6b15e54d26e64390add1cc74e839546983ba60051",
+    "frames": 88200,
+    "leadingFrames": 11
+  },
+  {
+    "asset": "rock/crash2-ghost.mp3",
+    "sourceSHA256": "ac9c8d76f41791c1bb6f4cf857852c16ff07a9b2de32f70c958e61d698dc7768",
+    "sha256": "8f915003565f94c3f6e7e33e3af0ada64983f5c1767adb384d6d4020257e9bad",
+    "frames": 88200,
+    "leadingFrames": 9
+  },
+  {
+    "asset": "rock/crash2-accent.mp3",
+    "sourceSHA256": "34e4659d9b507414653e1c6f1fcace35a4cbb2375d2ba1be6de2575144a332f9",
+    "sha256": "9f8e2cfb0dff1cc952d96eac5b3d77a206d8dcfb3c75bdb732d55d1e73d0f54a",
+    "frames": 88200,
+    "leadingFrames": 11
+  },
+  {
+    "asset": "rock/china-normal.mp3",
+    "sourceSHA256": "3ad23454c3573eb444407e1df200dc40f01178dbebda745a112af033ba2d505b",
+    "sha256": "1e9e230ea2cdf8937132c9c1be18674d55979af18586c1d71a37862134f5e92d",
+    "frames": 79380,
+    "leadingFrames": 13
+  },
+  {
+    "asset": "rock/china-ghost.mp3",
+    "sourceSHA256": "2a81530f4f183957f8f982a817346b8a211cbb2196bac4402499ca3178ecf2db",
+    "sha256": "5d6f9c753f808d135d3fc27b878c874c888941395e2492a64cec1be5f0215cc6",
+    "frames": 79380,
+    "leadingFrames": 13
+  },
+  {
+    "asset": "rock/china-accent.mp3",
+    "sourceSHA256": "8eb32b8cfd359fddbbbee67921e86fb5ec0f0b0feaf52459345acd10356c052b",
+    "sha256": "623bc0b5188413fd06f2d1e6b4017403fa4cd51cabae3ddfad7de6c5437166ec",
+    "frames": 79380,
+    "leadingFrames": 14
+  },
+  {
+    "asset": "rock/hi-hat-open-normal.mp3",
+    "sourceSHA256": "83fb11454161c81371da449e3218bd49749c8b4b4c20b8ae8a8e77d2ca76c983",
+    "sha256": "23c3fa06b1a4448dc5854c7d7b92463a043e806d62c2afbcf325bccee7abdd0f",
+    "frames": 52920,
+    "leadingFrames": 10
+  },
+  {
+    "asset": "rock/hi-hat-open-ghost.mp3",
+    "sourceSHA256": "36656db9f2363224bca938331d5786ee69675452b6fc185f360f06a41c813a14",
+    "sha256": "24d86b4450427392cc7d7e9a3912325594e04ad856cc10f0334856968cccaf82",
+    "frames": 52920,
+    "leadingFrames": 8
+  },
+  {
+    "asset": "rock/hi-hat-open-accent.mp3",
+    "sourceSHA256": "969a54b25ebd0a9a01c3f55ad596db1a563a3adaefa784453faf96b670e482de",
+    "sha256": "1806d522233a3abcf0dbae21e86b9406d4b5c4da95223793755865be3d0b303a",
+    "frames": 52920,
+    "leadingFrames": 15
+  },
+  {
+    "asset": "rock/hi-hat-closed-normal.mp3",
+    "sourceSHA256": "b1bdaa5f46b9fe8d39e4674ddaa90fd94279724be00013ea533b354a004969ae",
+    "sha256": "de96d13ff0607eb917f497ade658387bbed48e255326d57b70d6e7475cbf97c1",
+    "frames": 22050,
+    "leadingFrames": 9
+  },
+  {
+    "asset": "rock/hi-hat-closed-ghost.mp3",
+    "sourceSHA256": "9fb57cd6df79d5515d5f787cbb60797f11839e4e9804228ebeeeb3ba440484db",
+    "sha256": "f7c9e2b3a83463720c56fb1b319d1375b0e032ee13ec1d83c620e4c7794bcadb",
+    "frames": 22050,
+    "leadingFrames": 6
+  },
+  {
+    "asset": "rock/hi-hat-closed-accent.mp3",
+    "sourceSHA256": "ef0efb17dd2c5a235d3dcadbcbc4fe5889f0ad129ca6b3d3aa4a8e93a3469a68",
+    "sha256": "93da15cd7bdfd4a69acb2960f3d704fe42fb619093bc26405f122082eac05483",
+    "frames": 22050,
+    "leadingFrames": 10
+  },
+  {
+    "asset": "rock/ride-normal.mp3",
+    "sourceSHA256": "1567f493a57074b8d9a4c3e12ed45cecda7202d3e07bec91558129f564018ce1",
+    "sha256": "daebcaf3428f5c2caf80c44cbfe161a51295be41a9961a1e8d4c9102423472a4",
+    "frames": 66150,
+    "leadingFrames": 16
+  },
+  {
+    "asset": "rock/ride-ghost.mp3",
+    "sourceSHA256": "7ee2e73089feddc4183cdaba9692710d88d4ce8d73e27bd6fde924b25c5b4d27",
+    "sha256": "d0e30d13f5e7a9229de1bb9e04c20fbd4266856b68db0bd0e0c4f1217681e7b2",
+    "frames": 66150,
+    "leadingFrames": 9
+  },
+  {
+    "asset": "rock/ride-accent.mp3",
+    "sourceSHA256": "d67a4654c46937054a484f0ec9daa1588eebacf8ccca43b1a1e13e148d48ba35",
+    "sha256": "370463e0172610f79b6ba66fc3bc444560a01c358b4d967b23ef138c91e15d40",
+    "frames": 66150,
+    "leadingFrames": 12
+  },
+  {
+    "asset": "rock/tom1-normal.mp3",
+    "sourceSHA256": "f23110d1d25eebabe679ca2a56df6a5131f00b57a4f6acb9214b8d80b9d35eaf",
+    "sha256": "2fde6203cca63aaef644d05c39c550ab16169a1870777962e352c4a70b04aada",
+    "frames": 37485,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "rock/tom1-ghost.mp3",
+    "sourceSHA256": "7aee8dc27069f2db6c607a08baeebaac6099b888a7ed3e5138059eaee6be7250",
+    "sha256": "a3f1a882fd9b4623d918acb94dcde881425204d7e665dd193cdab2caab8ddaa6",
+    "frames": 37485,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "rock/tom1-accent.mp3",
+    "sourceSHA256": "4c3871cff6708dac424dc4d875ffcca71b0adeb4d961a78a57b173b027980f8b",
+    "sha256": "e43850eb12caff2ff10834bd2a61708bcd4005c2de8561b9fe53e4d30857ef3b",
+    "frames": 37485,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "rock/tom2-normal.mp3",
+    "sourceSHA256": "cc6cf24680975a72ef4b03b1a30478c01fa84db32109aaf5f6a6cc2f4f89e200",
+    "sha256": "57d65d637e736d1aecc69b550968930e290a6cd61f3a85e724fd24f410c60d23",
+    "frames": 39690,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "rock/tom2-ghost.mp3",
+    "sourceSHA256": "85c38a3c84e30300fb643b575f65dfbceb55e16dc887eb520c8ad272518a868a",
+    "sha256": "ab0307a54def87ee9489775a0cfd77373db275d073f86c6264b8bd98d16af653",
+    "frames": 39690,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "rock/tom2-accent.mp3",
+    "sourceSHA256": "0a955281be42c8bc78305ce263d1b6ecd4955a17b1d718268d48f8bfaea5f07b",
+    "sha256": "1bc4066e77a0f4443004c408cae63023f87824dd139e21b666d46c3c74edb294",
+    "frames": 39690,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "rock/snare-normal.mp3",
+    "sourceSHA256": "9e8dc395724581350d2d7e59bf17608b15feb3448f29edda769ef4100a06d795",
+    "sha256": "79479ab452392f08b6d8c62b99f481c287830e3536fd7e3b48b32fb3400ba898",
+    "frames": 30870,
+    "leadingFrames": 18
+  },
+  {
+    "asset": "rock/snare-ghost.mp3",
+    "sourceSHA256": "88b722e9fd3340f95503373b4487ded1bcf76dd26cec3478cd38f65a955d9e39",
+    "sha256": "330f5d692085a026ee000a016721e5005bf8e0cdbb132d116574c30c69faf9f8",
+    "frames": 30870,
+    "leadingFrames": 16
+  },
+  {
+    "asset": "rock/snare-accent.mp3",
+    "sourceSHA256": "2bf2186f87c9e5dd67ac85e42e086349c500ff7c6f1680d028c0d78c8af4df44",
+    "sha256": "1619216130eb064bb20967da760e6151a2ca9c8ad4c2924164a61f61c5c3ccaf",
+    "frames": 30870,
+    "leadingFrames": 18
+  },
+  {
+    "asset": "rock/tom3-normal.mp3",
+    "sourceSHA256": "7162f11e71a88a64c1dd882afb3c8b7c61516579bbf8ef8b6ff7f8e03f543e3a",
+    "sha256": "5b8e27a9132781e67b1aa549da56af4be74e9221b80fbeaa3a4c91be0a2f57bb",
+    "frames": 41895,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "rock/tom3-ghost.mp3",
+    "sourceSHA256": "591fead7b0dc38e2dacd3370e8559d8c9faff14f236cd0773cb146c567971bc2",
+    "sha256": "15b920b858c6692bdd59ebea69a07624b9f460132f4f04721e252ef6182dfdcd",
+    "frames": 41895,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "rock/tom3-accent.mp3",
+    "sourceSHA256": "3629ada8f30b72f7f0cef301cab7306aa30366d047307cdb5a70b06a3ed89421",
+    "sha256": "824be6cf00e94beffaedd237cbe0c9e6a4fc31244989ecedb4229990fbb66791",
+    "frames": 41895,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "rock/kick-normal.mp3",
+    "sourceSHA256": "8a174294807df6a20095a806ae498c946d57379d815f0dd5f94ca37c1ba27edf",
+    "sha256": "36c4a6f2025241708488f26f2358b63bc414c9a43e9b4514b34237afa53e76c7",
+    "frames": 33075,
+    "leadingFrames": 15
+  },
+  {
+    "asset": "rock/kick-ghost.mp3",
+    "sourceSHA256": "b4ecefd5e1d4d513e6597e0576f7c01af1944f5b568b56b1dd02dd6c95f3ff17",
+    "sha256": "5d5bf50493468d69ad111653216db6fc48c24e5962a7a42162b0b624517f47a2",
+    "frames": 33075,
+    "leadingFrames": 17
+  },
+  {
+    "asset": "rock/kick-accent.mp3",
+    "sourceSHA256": "2f0eea87b9de62ae5e7b759aa516496e36b1a21cb5f0486bde3a40bab8f34b42",
+    "sha256": "5efc7dae126808c16368b083921c0261c5d59851ba552fc53a12d810e66e399c",
+    "frames": 33075,
+    "leadingFrames": 12
+  },
+  {
+    "asset": "rock/ride-bell.mp3",
+    "sourceSHA256": "5c2c682334672288af1ce9bff3a7fbf01795c39d2e95b3a8c226c6ebfe304437",
+    "sha256": "b11f9c7c1789b02a221df28c225e8b44fce48433feeb0c95836d35d266753dfc",
+    "frames": 61740,
+    "leadingFrames": 12
+  },
+  {
+    "asset": "rock/snare-cross-stick.mp3",
+    "sourceSHA256": "72345a45f74fa9137c0ade0c4022d94d92310fde63aa252fdeb693ba998525a0",
+    "sha256": "a0fb96ff66d89e3cfa62e0ee95db277695e7145d8f29f92a6b9fb43e3e1ca733",
+    "frames": 19845,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "rock/snare-rimshot.mp3",
+    "sourceSHA256": "dd0f2917d16853e85a516f277ab5b4fb09b50ae10164670b14793c83d95017bb",
+    "sha256": "c62c2960c2690caa60ce2b965dff57d7ef146d8bb169dd059dc4aed5f005506a",
+    "frames": 33075,
+    "leadingFrames": 0
+  },
+  {
+    "asset": "rock/hihat-pedal.mp3",
+    "sourceSHA256": "939964ef7933f5a784cfd00629f5c56efb897019583d26b4e784b19174f4cfbb",
+    "sha256": "5c95de2c4c9a5680379644af7b391551b703ead31451e03cb92319106ad5dea0",
+    "frames": 19845,
+    "leadingFrames": 12
+  },
+  {
+    "asset": "rock/hihat-half.mp3",
+    "sourceSHA256": "b7adc40a650c28ffdcc7814db0f9664edd1bfbd46688c09c3f02a3b7acdd866c",
+    "sha256": "33a91cbcdaba2ddbea60c67f0445fd6c2da6bc359ae0e1819ddadd6d548a8cef",
+    "frames": 37485,
+    "leadingFrames": 9
+  },
+  {
+    "asset": "rock/crash-choke.mp3",
+    "sourceSHA256": "5a7d4dc73eb39628cf0d5c8dbd384d099509a5540d89f815376216452e2eda42",
+    "sha256": "f7df3b63af8a8f071740bfc603e750dd4368b0c67d5bf1f41ad5b2361d9d8852",
+    "frames": 10805,
+    "leadingFrames": 8
+  },
+  {
+    "asset": "rock/crash2-choke.mp3",
+    "sourceSHA256": "96925c91dfb6dcbba0a0acd1b13a8423925bc68b271161d728743377414ec244",
+    "sha256": "47103c4fcc36e17e2092aba43c66a69408f301b2813b91ee247990a311bb8a72",
+    "frames": 10805,
+    "leadingFrames": 13
+  },
+  {
+    "asset": "rock/china-choke.mp3",
+    "sourceSHA256": "2c14474b043bf05aa6a1050e4831840f551f7949536930c56b17ee17e9372531",
+    "sha256": "42b55a0a8bf2b192f84a83835f2e28aa2d6bcb08e40a528a974615db98a2c958",
+    "frames": 10805,
+    "leadingFrames": 15
+  },
+  {
+    "asset": "rock-studio/crash-normal.mp3",
+    "sourceSHA256": "66e280243b781144f7758bf821ea8923990fd5414fe0f157ec7d030f0ddc0066",
+    "sha256": "0b3236baea49a51a7d3ca52600d82b288bdabc688ab808341345e800cca689c3",
+    "frames": 88200,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "rock-studio/crash-ghost.mp3",
+    "sourceSHA256": "2f306670f66fbc66f466d22b2a508a095cc023e5630badf3e3ce4e53c937366b",
+    "sha256": "66c3e9ada859c9a2fdb4d78b5941f0acd123319ef71efcf50b51e7bc1cdbe572",
+    "frames": 88200,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-studio/crash-accent.mp3",
+    "sourceSHA256": "968080b152b2280afa4dac90b0c8f320e7d468f280bc41dc3e76821e5bde5086",
+    "sha256": "e8db0666cfd17f1cef1ef4e873d96fa17307322415c4dcde2b6462dea7457771",
+    "frames": 88200,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "rock-studio/crash2-normal.mp3",
+    "sourceSHA256": "2e7bcb31c97ebb0268ec0991af9f2bcf5d29727d7a1564f4ed1e71146c32c33d",
+    "sha256": "1e258cdf07b7c3c39c552efbb61449de9cc551d3fcc4a51876ed5a5e9fd57ba4",
+    "frames": 88200,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "rock-studio/crash2-ghost.mp3",
+    "sourceSHA256": "3f428277006435cb4f8245dca15ed0e7b534134f00dab55955c5e9c8fabfb0ac",
+    "sha256": "b785e561a8ea45581565a1cd9393fc54d516a61cda75c47d9070fa364ed1e954",
+    "frames": 88200,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-studio/crash2-accent.mp3",
+    "sourceSHA256": "fbe0f8297e8f5ab2d387aa3a16577a4a7536021fae83b495afd626bb8491ebdd",
+    "sha256": "176ae95f3de0db7524aa8ed84d4fcc514caddcb9df7078f507e7ec51b6068a73",
+    "frames": 88200,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-studio/china-normal.mp3",
+    "sourceSHA256": "825042db13e191c768c73f46f68890cebd22aa22b3a93e408328ae2701b67760",
+    "sha256": "d25e8e67425d81723f89adc4284a8fe61d55fb9825a2336dae9979cb130ee182",
+    "frames": 79380,
+    "leadingFrames": 9
+  },
+  {
+    "asset": "rock-studio/china-ghost.mp3",
+    "sourceSHA256": "4831d63a848a661c2a1487d3c89250f1e5bdddcc1b6832d7cc03264518606654",
+    "sha256": "9011329590f1d77752092be28e343eb166cfc70f8ce97ffbe351ed248d4efb64",
+    "frames": 79380,
+    "leadingFrames": 6
+  },
+  {
+    "asset": "rock-studio/china-accent.mp3",
+    "sourceSHA256": "687df5cca20c15072bb60b594c996205283c25bcc4340d38b9ab228a2fb0a5e3",
+    "sha256": "fb8cf2d890a6891d1b91440fe8ef684f1f565fc78df8b599ba1f47a0052a3938",
+    "frames": 79380,
+    "leadingFrames": 7
+  },
+  {
+    "asset": "rock-studio/hi-hat-open-normal.mp3",
+    "sourceSHA256": "0caa090b1f50d2848793281cb4c22c77ede762756c587327bc88759bcf81755a",
+    "sha256": "1e0861ab3c0b828fd2df65e1f58226b68634ab70ecffba28f43f3543394774c7",
+    "frames": 52920,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "rock-studio/hi-hat-open-ghost.mp3",
+    "sourceSHA256": "b646f37b763a7db1bf61573105aa581f9e76ac3cad298c6d74461495da8a276f",
+    "sha256": "a7f934da92945b9a8e74bbe444c114b502583639feef8facf087a65683e47c07",
+    "frames": 52920,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "rock-studio/hi-hat-open-accent.mp3",
+    "sourceSHA256": "a314663041bcd21d5f76c699f611aa7a1debbb3dbd09fcacfccc7cb369d5c54a",
+    "sha256": "63cb78725c7fe32813779c6ceb477f80c989ad167eecdaf8222497a475e88775",
+    "frames": 52920,
+    "leadingFrames": 8
+  },
+  {
+    "asset": "rock-studio/hi-hat-closed-normal.mp3",
+    "sourceSHA256": "f127b0b97796b6e83ecdd50706c5efdf84134433f4a21cf5b3f82701bdbe9417",
+    "sha256": "d491caf586550620c62792f49d153e1748cecaa2512cace61cfa7f0977288cd8",
+    "frames": 16406,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-studio/hi-hat-closed-ghost.mp3",
+    "sourceSHA256": "747c713d336a9e6d5b9ad64368f4ef5da235193f1904c2d646aaa4654060924c",
+    "sha256": "5475b66efee1ccf710e8bf0ac8d69bfc61820832d7f0cef04dd1dc7fb5e9ca4f",
+    "frames": 8822,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-studio/hi-hat-closed-accent.mp3",
+    "sourceSHA256": "d011790bf849c3000abd27704ace6e509acbaa5f70b54786a5a5c5fcabfdf01d",
+    "sha256": "8643863feb06cc0833b284b0307029397eb6ac69802ad56d76e02ff5bd3969bb",
+    "frames": 14614,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "rock-studio/ride-normal.mp3",
+    "sourceSHA256": "8165b476b5c5f92cb67e31850837ae30db64e7fbf1531165d7639ca6b3165750",
+    "sha256": "79155c5671f0e8f5f12e91ec522d4f824c0fb2a5670b39a1b7befb4403d339c6",
+    "frames": 66150,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-studio/ride-ghost.mp3",
+    "sourceSHA256": "66e473f046bbad87d7a8e9c46fa4d681282d1a99fd738840d20b814908b36986",
+    "sha256": "89b03ecea7c33db11568e2fb6f77f11eca29fe5c733990269e95b4056367f7a3",
+    "frames": 66150,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-studio/ride-accent.mp3",
+    "sourceSHA256": "23cee198cf9ad817470951ae698053f4472f6f73c44829f0adbc4480ae6fbe45",
+    "sha256": "aebab768edc4da33cb0e3e73f8ceda116a480b1c2e6ac8348ffb36fd6b496fa7",
+    "frames": 66150,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-studio/tom1-normal.mp3",
+    "sourceSHA256": "73b087edac0f503cbd6d35a01f152637c077b523089ddba7e9ea5ad2e403fb21",
+    "sha256": "ec5af7756c947556c608d17678da0a4b19f8cd9c4c7fceb27d4a0436278dbaa9",
+    "frames": 37485,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "rock-studio/tom1-ghost.mp3",
+    "sourceSHA256": "8527345479f19adbf19898069ad813fba3859188511aee4a3c31d1e46daabca5",
+    "sha256": "3157d9145613604e38f6b59f3bde873d4b3253f131ab039312f2cc5b4d1f11a3",
+    "frames": 37485,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "rock-studio/tom1-accent.mp3",
+    "sourceSHA256": "e5a7b4c550c574d92c0f0d087e67b0f2a76385773a69870ec3da18a135c2d8a9",
+    "sha256": "66d9ea35b6b520d5c427a349006c4dd03b58386b1e8f4098905a0ffd56b7c8d6",
+    "frames": 37485,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "rock-studio/tom2-normal.mp3",
+    "sourceSHA256": "d7917868c8bc651d7b265e750811a8468723e14806501f0ea092f7f8a1ff360c",
+    "sha256": "40cb5b6d6bcdff0a3829073600b2dcc57da103e222fd4a63b19810d37ca303c6",
+    "frames": 39690,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "rock-studio/tom2-ghost.mp3",
+    "sourceSHA256": "87377f053cbbd190afd586ef29059ba09c8f7e5d521556d128183ff998148fe5",
+    "sha256": "afe281dde3d6ec23eaf5ee324715368fac55d63c84fec952faa1a5463e837045",
+    "frames": 39690,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-studio/tom2-accent.mp3",
+    "sourceSHA256": "e30fa7624640ce6266aeda79a5a1af86fcc1a86551161bb00d33f9adc90deea1",
+    "sha256": "3d5dfa0a2fe803c4564faa28d597f4d279e2889f684afaea4ab83c1db9793b2a",
+    "frames": 39690,
+    "leadingFrames": 4
+  },
+  {
+    "asset": "rock-studio/snare-normal.mp3",
+    "sourceSHA256": "c04c5e9c707ed128dc5cfa8f248f879f2dd2251444d2fa2b604da3bff1c82bce",
+    "sha256": "bfcea765f2d89508dce653143dde30205b44593be8901b7e2dfb5b4ff3403141",
+    "frames": 19044,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "rock-studio/snare-ghost.mp3",
+    "sourceSHA256": "18bf2acf54b04b933b380eae2b279c8408a8fdd1ee5fa9efd67c7ffd721c9a4f",
+    "sha256": "54fe524a2ef03e6cf3bde8685d01501ea6a9a2333fd08da42025144866d15d4b",
+    "frames": 14054,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-studio/snare-accent.mp3",
+    "sourceSHA256": "6f2c44af8224dd04e51bf5f9b7866e9d3f9cf0533ffcc524f554f75d3089446d",
+    "sha256": "7e2c563a157cbd50de56efdf4d45e380c19b82455d825b1bb50e3bba4d4c4182",
+    "frames": 30500,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "rock-studio/tom3-normal.mp3",
+    "sourceSHA256": "363ad3ba08bdda1e18a910dd80ff9735e141798e850b6c861396f4920325cae7",
+    "sha256": "807e1e5ae57af6e28d5bbfb0199d6aaac8c46e6f9d597d0a0b67b263b4d87ceb",
+    "frames": 41895,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "rock-studio/tom3-ghost.mp3",
+    "sourceSHA256": "95c70655036ed5ad6c9df23c4dd829859f6638a71c893c3adbf671a3bd232e34",
+    "sha256": "81b3b4cabd5137cac966740db74864824088666ba9ad08cf834f20cf4ec8acc7",
+    "frames": 41895,
+    "leadingFrames": 4
+  },
+  {
+    "asset": "rock-studio/tom3-accent.mp3",
+    "sourceSHA256": "ebe35db2eada6eb79d5275fa8e4d7e264dc7b1978520cb32a437108091d8f80c",
+    "sha256": "8496c630c2f72366d82b5bfdcecd205408319a0f4f9ef5ce638f531a4ef267c0",
+    "frames": 41895,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "rock-studio/kick-normal.mp3",
+    "sourceSHA256": "90b24224ed3cf7b6644688a2025f8d33a9d5808e04fecd434b10c7da4057c2aa",
+    "sha256": "4fe3185ef62be9a734e628f819988ebe66b28f3c2169b3725148697d86f0c729",
+    "frames": 33075,
+    "leadingFrames": 4
+  },
+  {
+    "asset": "rock-studio/kick-ghost.mp3",
+    "sourceSHA256": "90c84f11e167365046296ee5446957d19713d0976222a3980befeb9e01286dbb",
+    "sha256": "2daa48f8b3c70f5798d84e99ce36cd144a075b2206e5ec528e4b29b6507f5630",
+    "frames": 28980,
+    "leadingFrames": 5
+  },
+  {
+    "asset": "rock-studio/kick-accent.mp3",
+    "sourceSHA256": "fc484de69607ad786b4871ec627fae055f1d1c79ed5bc3566d17576cde498a99",
+    "sha256": "8ffc54a240b90d6c95dc273593ca7cf22f95890b473711c6deff6f4f08156cab",
+    "frames": 33075,
+    "leadingFrames": 4
+  },
+  {
+    "asset": "rock-studio/ride-bell.mp3",
+    "sourceSHA256": "e36603c603868616d51d7ed905d6da461a3da0ea9b6094d9740b08f03088d0c5",
+    "sha256": "94f7016311128b0135b92d9cc74c5abdac019bb7113501032c79c4c9ad9f903b",
+    "frames": 61740,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "rock-studio/snare-cross-stick.mp3",
+    "sourceSHA256": "8be12cc4e57f29bfcac14458c42481be0eb78152335f105a55372a8bf08c325b",
+    "sha256": "9f7d643b632c058d7b19f7020e26eb37c0c11d5558ce2af04870ffb9da3d2269",
+    "frames": 19845,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-studio/snare-rimshot.mp3",
+    "sourceSHA256": "09cdc9b077b3d4a6bb29012e0194cf5fe0ac20938138137236dcc8cd0fef814a",
+    "sha256": "fd0a9e2267e9766d3541c83fa9fc6d5cb32d0b410960a706fb905fa87f792712",
+    "frames": 10210,
+    "leadingFrames": 4
+  },
+  {
+    "asset": "rock-studio/hihat-pedal.mp3",
+    "sourceSHA256": "f17bd6a517248fe35f98f41d92ecec5183f74f453a2d2d87803015c78d1bb308",
+    "sha256": "5cda3938952268063dfafff18b71474431bd3b919e747ae8565d0848feb5d1ce",
+    "frames": 8428,
+    "leadingFrames": 24
+  },
+  {
+    "asset": "rock-studio/hihat-half.mp3",
+    "sourceSHA256": "d872af2c27b6861c56de72d156adfec1cd5ce35b68a1189217fed43a18b5953c",
+    "sha256": "08ed9727aa13265280ca024efafc9d367dfb17d21396aaa98e5e22bddcd86cb5",
+    "frames": 37485,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "rock-studio/crash-choke.mp3",
+    "sourceSHA256": "4ee162e95ac26a9343124a79c6a40ad7f1b8b9509b5c0df1d1204f415748215d",
+    "sha256": "4d316abeb945539441aad026603d03661590217a62e86452fb10df23e13d63ff",
+    "frames": 10805,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "rock-studio/crash2-choke.mp3",
+    "sourceSHA256": "26a6585577e55819514b9c733d771fa8c2288ff928fc1a4f527628ca4d5ae045",
+    "sha256": "3b8e141db55b1e475e9b589906fe36cb823ed08f1c2cd97c31babc88167d554a",
+    "frames": 10805,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "rock-studio/china-choke.mp3",
+    "sourceSHA256": "1e29e5adca921c3528bbe90b273761ecc3296c90da63793c9a1c68b621b618cd",
+    "sha256": "a29db848727e28418b856dfff63f417518bd5206f4a76c9d2d25f4b608f73c32",
+    "frames": 10805,
+    "leadingFrames": 7
+  },
+  {
+    "asset": "rock-metal/crash-normal.mp3",
+    "sourceSHA256": "2d44d6db34a95dc6fe49b72c98c240eae5c03a64837c20b70ecc74f2ec0aac2c",
+    "sha256": "495168efd7d4d5423bd3d352fee0a4fe8baffd0346810081734d4ebd95f24098",
+    "frames": 88200,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-metal/crash-ghost.mp3",
+    "sourceSHA256": "2abab7e636cf91fbed5d78beb29356faba00ab1b19207a6c3a7cf98f3be9fd09",
+    "sha256": "3ce7178501b27a7ef27315d30a81685fc19d485af667b6dfb8aa9ddbda844cfb",
+    "frames": 88200,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-metal/crash-accent.mp3",
+    "sourceSHA256": "d72991406fc352348bf38cacff33f83bf2b4746857759d45fb42d12697aefd5a",
+    "sha256": "236256c527ffc034dc23a1140bfb059bcfb27ec2c893dbd7dc35355f18715f91",
+    "frames": 88200,
+    "leadingFrames": 5
+  },
+  {
+    "asset": "rock-metal/crash2-normal.mp3",
+    "sourceSHA256": "da0603acbfb51e616864b58f6dce97a2ab3f541793da0a7d0bba5ac954c8788a",
+    "sha256": "cf665989dc003a43e4184dbee5d327655e8645fcd437ed401ab247631d2ddb67",
+    "frames": 88200,
+    "leadingFrames": 5
+  },
+  {
+    "asset": "rock-metal/crash2-ghost.mp3",
+    "sourceSHA256": "a5d183af14bfdbe66f09761caaab078d1e08d435f0265d45efc93eb682e2e7f4",
+    "sha256": "bed3e881432ebbd833d7c71878f4c3cfec7878e0d75936244a6b4630d31eff8f",
+    "frames": 88200,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-metal/crash2-accent.mp3",
+    "sourceSHA256": "48ec939d77d5210db610e058f14b5523caf36d8bacbc5193775458314a405279",
+    "sha256": "b1271e937bb8d960501c6335b96fa362d5be0d930f1f4743fbf96ff3f7893ee1",
+    "frames": 88200,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-metal/china-normal.mp3",
+    "sourceSHA256": "1e29e5adca921c3528bbe90b273761ecc3296c90da63793c9a1c68b621b618cd",
+    "sha256": "8a43ae00278b0ed25f9f0110750c764e91736de9c930a7c094ac53e2ec72d178",
+    "frames": 79380,
+    "leadingFrames": 7
+  },
+  {
+    "asset": "rock-metal/china-ghost.mp3",
+    "sourceSHA256": "4831d63a848a661c2a1487d3c89250f1e5bdddcc1b6832d7cc03264518606654",
+    "sha256": "9011329590f1d77752092be28e343eb166cfc70f8ce97ffbe351ed248d4efb64",
+    "frames": 79380,
+    "leadingFrames": 6
+  },
+  {
+    "asset": "rock-metal/china-accent.mp3",
+    "sourceSHA256": "1225a089e9d0c347741e8d0c9d00dbb8489bde82f51b7be588a0abd6f93f1b29",
+    "sha256": "76131f67ec646ef94e2735cfbe9c14cffe6e57b4da8df298be8f02535195afcc",
+    "frames": 79380,
+    "leadingFrames": 5
+  },
+  {
+    "asset": "rock-metal/hi-hat-open-normal.mp3",
+    "sourceSHA256": "e4407a8c9b4e413238340a101e7aae9b70e6685a0cd9c672ec240d633fc6a291",
+    "sha256": "10710a29ba22b4d70f7f55cb3670bea555b352ff6dbc8ffd47b07b8874fbe791",
+    "frames": 50172,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-metal/hi-hat-open-ghost.mp3",
+    "sourceSHA256": "bd285ea817b849962bd6472ee5bf3fda89a0150636c48645be8806c51e65bcea",
+    "sha256": "80d7b72fe5eff1be82fb555930fc31030e941928967013eaf27ff6e195f572ea",
+    "frames": 35318,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-metal/hi-hat-open-accent.mp3",
+    "sourceSHA256": "83d4c843e649a46d196a637eb511482d17dd023f3b2edcdbb643410e1888e9f0",
+    "sha256": "39a099b21d735cef527438e18f7ab136d9761f6e6e1ee2d40ab1d4cbee48a620",
+    "frames": 52920,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "rock-metal/hi-hat-closed-normal.mp3",
+    "sourceSHA256": "a0369a6bb05cc03ddcbef582afddb80c322b2a410631eb593dd7a040cb2c1ae8",
+    "sha256": "94172fa0643f060fadcad7b32ef68667afaa3c85ce60469fe1ae3457bd83c93f",
+    "frames": 16570,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-metal/hi-hat-closed-ghost.mp3",
+    "sourceSHA256": "63e5bf55789fd4f2303d1db3e174a89864b19edae4af9b03ac6815060abec8d0",
+    "sha256": "c67b10aa1862e7b9b4a26601188ea53d9b376135a652ba509c8f73ab83747f6b",
+    "frames": 12028,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-metal/hi-hat-closed-accent.mp3",
+    "sourceSHA256": "e77c39f4e0aae04197138bf2ffa25792520e2f7221d7aaec1f435159266e6737",
+    "sha256": "978808082f45868d7495ef102329e9efca679d98000bc8426bbacc3b134cdd91",
+    "frames": 18660,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "rock-metal/ride-normal.mp3",
+    "sourceSHA256": "255f64f18192bac7fe8c5e06d5b6f0bbdc4434f46ae0ea55e647922b8a00da93",
+    "sha256": "a7077aa05e191b3a9eea6d2676e79d3123d3ef62fc54c4b41d5aab60eb970e9d",
+    "frames": 66150,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "rock-metal/ride-ghost.mp3",
+    "sourceSHA256": "fcbc0d222d331c275e6964e1513151d48baa351317f59708a1cea85596419ccc",
+    "sha256": "065fe4ccc32f35b6650b70f6d0ba80665d76aecf4f17150339b6c4c7959d7c17",
+    "frames": 66150,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-metal/ride-accent.mp3",
+    "sourceSHA256": "a2c0aebbf521c658c9383ee3c985e4c0e2c00c6abe50da4dd322e66a6624a511",
+    "sha256": "c9e5a232ec44ef42fecfffe506cd1edf71935169566e07de657bd0a28a9b06b2",
+    "frames": 66150,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-metal/tom1-normal.mp3",
+    "sourceSHA256": "24133137f542423f6c71a03207c009d5383ad9f1c2740047c82197e418b6eaf6",
+    "sha256": "82ea29179b5b054567c81e78cc446df51dbcd9e1ee60249ca731eb878c739f47",
+    "frames": 37485,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "rock-metal/tom1-ghost.mp3",
+    "sourceSHA256": "551ee037757689e5221a3100f6a75f1b1154e779cd34fbb11186325c867a452d",
+    "sha256": "9967d6226ea0076ca3b5b1edf59045921a04eaad81b30c45c944f32b4fa8ff67",
+    "frames": 37485,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-metal/tom1-accent.mp3",
+    "sourceSHA256": "efa1fe5165ba560cd783a3c1288d8bfbc9821b9827d42447a6be64a753d28f98",
+    "sha256": "0ba973052f3c4b41b4e3707931991f2b1bc524cae8ebf9ccdcdd74b1e306f476",
+    "frames": 37485,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "rock-metal/tom2-normal.mp3",
+    "sourceSHA256": "a96132a8f09a8d22ba59eb73c000b6e0ae3f551dd0e0f0f7d7795cc894b6fe19",
+    "sha256": "2201264c9ca3ed0e752840bc3713c3ea6d669ebfc01c557baf410c5fc23b17af",
+    "frames": 39690,
+    "leadingFrames": 4
+  },
+  {
+    "asset": "rock-metal/tom2-ghost.mp3",
+    "sourceSHA256": "04b8849b0361ef4842285e05e46c8819c5cfb0ad6f73a2273b49fe944094bfde",
+    "sha256": "ece7dee730b909fe4eb3c7609da9c0d10eead6a9b88e928b96b6e9711a4b0724",
+    "frames": 39690,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-metal/tom2-accent.mp3",
+    "sourceSHA256": "727727bfc11dce408c06ac452dc977cae1e459d2f975cca0eec3f148d8074614",
+    "sha256": "9dffaf1d37a656742f730ab251b28c3d114930c9a3eee1111f9bab982a0026fb",
+    "frames": 39690,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "rock-metal/snare-normal.mp3",
+    "sourceSHA256": "c3137242c284468d5664951b6e2d0fd3ff4ec56879a3d479d87115e3181113de",
+    "sha256": "572b9ab6ca753fe156c1b534c50994ee1dbdb93ce81193eb2dc202b1e5280827",
+    "frames": 30870,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "rock-metal/snare-ghost.mp3",
+    "sourceSHA256": "f8705d00f8cc5fc3ae77a8787ca73d170406d541cdb67868d88c18c346a72aea",
+    "sha256": "0f0bc6923b9a92505933b09a9aa0a068cb9e71726aec85c353f8baec3b2a1c5d",
+    "frames": 22004,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "rock-metal/snare-accent.mp3",
+    "sourceSHA256": "3c390dc990c70889531184b4ecc115f19f9599600c9f0a587ec600d0542abdd8",
+    "sha256": "921bacd7457b12daec6f1bb5004288c5e7e09ab6d1ae1e1a2de37da561ea121f",
+    "frames": 30870,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "rock-metal/tom3-normal.mp3",
+    "sourceSHA256": "7b7a53dd1c95392935d3ce0531165f0041891c9b8141be057b5a3b2d17eb921e",
+    "sha256": "9af4720a659a862da1d54bd47df4c98d45f65589cb5a455360e0f92a8e8300ce",
+    "frames": 41895,
+    "leadingFrames": 6
+  },
+  {
+    "asset": "rock-metal/tom3-ghost.mp3",
+    "sourceSHA256": "014e53b4815f6f501d39e120c2ace4057b2860fe8e623506720e50b2c6c21a01",
+    "sha256": "bb60372997b2a69bc96c6807e1219b4425be2c5b6fdad167be80b8aa4acfab14",
+    "frames": 41895,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-metal/tom3-accent.mp3",
+    "sourceSHA256": "09c78a1c1ad02bd15c23acb1cc9c4cf17d976a07378fd1271c49dfced192f04e",
+    "sha256": "59c8173406f447cd2990243a927ffe6a676b22d5ee5dc9b60e625ef52e4f2546",
+    "frames": 41895,
+    "leadingFrames": 4
+  },
+  {
+    "asset": "rock-metal/kick-normal.mp3",
+    "sourceSHA256": "c89813e2de2dd8f5ea3e6d11b24974a6538ee0b078cf76ae9d41af670ba38432",
+    "sha256": "195334fbe7ade5ecbede44db0e345bef83da7304a38ba1b2317fec565ffac214",
+    "frames": 33075,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "rock-metal/kick-ghost.mp3",
+    "sourceSHA256": "9c19151f135db639830b4d82e98cdc92c8e682f744147abdc44a9c5b27ff9be1",
+    "sha256": "e5eecedae979b79a30efd2916fdd1fe48faac88438bacb0f433d0fc9b22c7e4a",
+    "frames": 26474,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-metal/kick-accent.mp3",
+    "sourceSHA256": "411623c8417302648c052ab95c85265bacc46264b4828dfc978a6f6a54bf4681",
+    "sha256": "ebb02c6fbd16c90db26b75e3436b1b2df5a05499ff7a8f5b39adb12fe9bb48ea",
+    "frames": 31972,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "rock-metal/ride-bell.mp3",
+    "sourceSHA256": "64adca8325689134c2f4a8ea7da8c87353eec8947f2c236a26055ffde723e853",
+    "sha256": "c5ef0f103d1c8612576848effc8135ca77c314d395480856d2f6aa712b8917a6",
+    "frames": 61740,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-metal/snare-cross-stick.mp3",
+    "sourceSHA256": "40726948d044b622102f8051d684737b08bbbaec6312a115959bb0e12fdf171e",
+    "sha256": "e44fec3f962e7134fd03f1a9b16c3afe5a87bc933dd404d9191141a9ec718cbf",
+    "frames": 19845,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "rock-metal/snare-rimshot.mp3",
+    "sourceSHA256": "4c77976850de42fce09264e963f3dbf7ca829c39d751ca3844744f36a3d9b349",
+    "sha256": "6b091de4ac500bad6f494d8a7c9bc1d1e227e7e30aac265a2b2e17f7059ac4c8",
+    "frames": 33075,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "rock-metal/hihat-pedal.mp3",
+    "sourceSHA256": "7ba91a495e1a14e713f6c877251731e3155e03db7412f7c3e80a50e17df9dcc0",
+    "sha256": "7f5d819af659c5b89e4c1dd63e98c0005c8bd819dae9a284acdb5a0c1f65097f",
+    "frames": 9612,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "rock-metal/hihat-half.mp3",
+    "sourceSHA256": "6f74fef4e1b34bc4c1779b824250b9ef176d90e1c21845f71d66ebcd9b99ee44",
+    "sha256": "4f594411fa009d1264efc4a07c499fc82434918fe2336f28c46c6f2a0ab7670e",
+    "frames": 37485,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-metal/crash-choke.mp3",
+    "sourceSHA256": "193c9c831d26c2edb5dfa268e04e224179539c8e6c4342c8b49f3a2437945094",
+    "sha256": "03f8835c6182530df28c2444bc7eb54d99df330e4fab6c26897f5acca2f659d1",
+    "frames": 10805,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-metal/crash2-choke.mp3",
+    "sourceSHA256": "8e85b63a9620317c32e69b293f582cfed0b6611a0fdb286859d105820e01f4b2",
+    "sha256": "5f7159bd2022b56d6324a2a0f6127b490c90d3cfdace76ed1e1d371486ce9df7",
+    "frames": 10805,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "rock-metal/china-choke.mp3",
+    "sourceSHA256": "0730e5b12ca354788877b9103c5ae658654b09679d6b1f3aaa097aa2bb02691c",
+    "sha256": "480021b4e9057125dbbd128e2934c52a4fd857d2fc7d11c4287de857037b2a63",
+    "frames": 10805,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "jazz/crash-normal.mp3",
+    "sourceSHA256": "6e51e885a3f0fa3bfbad1349526e3781aefae4063f36691185bc176fad3ce588",
+    "sha256": "69c24701d68d25bb22578b036cc2ac8d28c8fab84adcdacd11c7ddeecaedadc0",
+    "frames": 88200,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/crash-ghost.mp3",
+    "sourceSHA256": "05d4849408a3ed79aa94a071482905facb948eaf5fc15650afe8b4291f73b816",
+    "sha256": "ebebe62fbad62ab98e4ab70021d3d0d6776a9e0281a0b6f2d667d8cbcf9cbbcf",
+    "frames": 88200,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/crash-accent.mp3",
+    "sourceSHA256": "0469cb31e5228e084d839e425f76efaea093bc18b23fa3fe405d26705182024d",
+    "sha256": "adb1f6c51a2b5e2d1fe48bc6e91989abbd278b07fe47eb93f30467ade3efbe66",
+    "frames": 88200,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/crash2-normal.mp3",
+    "sourceSHA256": "5118f62170d054643234958709678418ce0ae0a3ad4b65ea9196bc5913501d4f",
+    "sha256": "3890893f034454043ed0985a9640c05037974a72903123dcbb1b5ddd70dd2e82",
+    "frames": 88200,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/crash2-ghost.mp3",
+    "sourceSHA256": "219da0f185b9989bfc2eed5bf34b209fc92747c9fddc7d6302b222e8f6f893b5",
+    "sha256": "6550440f42dc639a33cec75305d55b1243c67adc2dbdfdbee21b898ff9480385",
+    "frames": 88200,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/crash2-accent.mp3",
+    "sourceSHA256": "219da990d8d6bfbeca7c66c9590d52acf3ef3fc4ed144acd070190dd1dd27e34",
+    "sha256": "382861002d182028d26eda287615abdb78d0d6bd0fcac7622ed6961c0876b68b",
+    "frames": 88200,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/china-normal.mp3",
+    "sourceSHA256": "cead3832c0683304897bbe4c81a1ea33455539065419c5bff4f5a73182c1c269",
+    "sha256": "307ed68bfecb03a272fc7a82f653306985630ca0eafad4b9a51ac1b53f14692b",
+    "frames": 79380,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/china-ghost.mp3",
+    "sourceSHA256": "b466c7fea060d189d0a0047529e5321ac0422a0eaefeaa77a6d8d53e9f9aa4af",
+    "sha256": "74c7ea4342b028e473cbeac0b7d87f8d3a8e76025e5f02f48d1579bc24cb7e6d",
+    "frames": 79380,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "jazz/china-accent.mp3",
+    "sourceSHA256": "84d3da7707c51a7d16c910867f8d4287c0e0f899a2440056391d9b092317cd90",
+    "sha256": "9bf9fddba14addc8f6acf460e9ca669d0dc2627c0138a52d22af951218d7418e",
+    "frames": 79380,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz/hi-hat-open-normal.mp3",
+    "sourceSHA256": "b2ab26c09f890523c054a262993cb4f80f9de0b7272b8eb14e4770ccdb3d053a",
+    "sha256": "130078065589f4f5d51a6477326c54b6bd5e0eca3fbe2fa5616a7a2987600621",
+    "frames": 52920,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/hi-hat-open-ghost.mp3",
+    "sourceSHA256": "62b6d49fd321dc730ad4b95448e3f129655606e9958c1e30587aa7cca221cd9b",
+    "sha256": "d602b6fd2c324e5670fa4df9f95a282d859f53b1500ce3cccf6cfa451f72428e",
+    "frames": 52920,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/hi-hat-open-accent.mp3",
+    "sourceSHA256": "006556df13c01419b77fc0c734f9b5db79ad2a007610225ff56c9e12b1b5fd70",
+    "sha256": "4179e557e2b43fe803cab374f38cf9b30593058289b0ad2f5ec4e0067a9f0c86",
+    "frames": 52920,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/hi-hat-closed-normal.mp3",
+    "sourceSHA256": "ca9a6b1ce1d274c329a987e21f22d34a9001bb1869d53f5b00cc88c0128199a3",
+    "sha256": "67c6b529efcf9c3edcb976de3a2c6050ec845ba99da559b59f2326d3d07e90e5",
+    "frames": 22050,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/hi-hat-closed-ghost.mp3",
+    "sourceSHA256": "04f54dc607aeee5ae8b62ba8a8db8b8444759c8dd12da534e4a1d1decb388ce7",
+    "sha256": "622356b5ccafd9e88e936402431d7dfaeae3a02a478881dd19437a1089c6134f",
+    "frames": 22050,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/hi-hat-closed-accent.mp3",
+    "sourceSHA256": "f4b91973f55cbfc1e424e494cb4a2e15c779967cfa4b7d28c6440337984bd440",
+    "sha256": "19eba65b666aeb34429852bba9116d212a1824f3f82b4b2994b2ed603498af28",
+    "frames": 22050,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/ride-normal.mp3",
+    "sourceSHA256": "b1b52f2f7143917cb9f38dbcab37da645d4109d0795d8cd8563a6a957ab30727",
+    "sha256": "b4e2d90170c918a87ba7706f86feccd984f3262156f2c3893b4cdf5262c74f1c",
+    "frames": 66150,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/ride-ghost.mp3",
+    "sourceSHA256": "465995b9f2ee979a0f2f26d0065c06cd11b57fd8b03a978e396abbb8ebe4284d",
+    "sha256": "816cd0dd5502eaaa0943d3e506daab7eb426f63cf37e6b8ecb0540aeff7fdf5e",
+    "frames": 66150,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/ride-accent.mp3",
+    "sourceSHA256": "3ba4ca0d97b7a4298d345af6855d4713db73ec4b748209e3857b77dc69fa641a",
+    "sha256": "6f5a8ae45d03d51003543859d7aea84b51413f0664fcfdac6ef7bf8cee77350d",
+    "frames": 66150,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/tom1-normal.mp3",
+    "sourceSHA256": "8051743b60f4d8db88bda99b5af8be7d784d463975df41f54c76082864a5b247",
+    "sha256": "1304a187420b13ffffe5b6328531fa7bed92cf7879c1a91f9f3318e7a0ca484b",
+    "frames": 37485,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/tom1-ghost.mp3",
+    "sourceSHA256": "e65b70243e4a96c420cd97f0fa72ad0ea0780a347fc8434236b68b9b6add9d71",
+    "sha256": "4267bfef002bbe059775e27fe0a2894bc8206cd310cee95364cdb032707deec1",
+    "frames": 37485,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/tom1-accent.mp3",
+    "sourceSHA256": "1b3a76d5ec7d64bc50576ca64ee71a2008ef404a2b1a4d34e6ee7320958e7698",
+    "sha256": "1de7cf726391559861401c3c669e3e5c99f501e0e079e46cee372de39708a855",
+    "frames": 37485,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/tom2-normal.mp3",
+    "sourceSHA256": "bc8697df3b75126f07e630376d4999bf8fba7edece7d5dc773ff83fad543fa95",
+    "sha256": "043d6da0f32bcc1b681b28225e83582ce2b0812bbf3cfa4f6a30c700802b19a7",
+    "frames": 39690,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/tom2-ghost.mp3",
+    "sourceSHA256": "b068956ae39a3bd92e4d9980b1b8c9d2b268ca16be071700d7c275bfa94f87eb",
+    "sha256": "b8117d5cdaa87abe65e64b58aabcba6076959ccde0af6f44fbab6c9393835331",
+    "frames": 39690,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/tom2-accent.mp3",
+    "sourceSHA256": "eac798eced7ad5fd58ed94dc7a57c40028346ef8490bd133ff793567edd57538",
+    "sha256": "8153cf4248adfb5a06ca711c04a1ea553a6138bc6b6663d02a99f5ec42a2e086",
+    "frames": 39690,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/snare-normal.mp3",
+    "sourceSHA256": "a1087c8676b6949a13b26e8856bc26da846f153c5f552276560bcc2953cf93bf",
+    "sha256": "f542fc35b21d57daec104a50185ebd830e1fe4178aef6a19b7827d540fbd7e71",
+    "frames": 30870,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/snare-ghost.mp3",
+    "sourceSHA256": "631e2cec78d03e4a5fc5038ac4e6f42bd496fd801dafdfa04218ffcce271a65d",
+    "sha256": "c5449d5349b8f33a790dce067a36e2def46b3e1ee73e2a9edb6f9422c2adb14f",
+    "frames": 30870,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/snare-accent.mp3",
+    "sourceSHA256": "846baf072181910762da1a9bbd172b3afc8b2b1a4747658617aafcf39725092e",
+    "sha256": "630837a2e81b8ca87ea1d5fe1b8fd42a881a989e6cedf73ef6377dd7323b804e",
+    "frames": 30870,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/tom3-normal.mp3",
+    "sourceSHA256": "9dcfc54b0da2a34b8cdfac1ffaf4b8fcc7055baa79d5cc7aaac78ff371382ac0",
+    "sha256": "14078d1bb216118101e916b75cf9a01266b4a082f938ea62361b20e9debd23e1",
+    "frames": 41895,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/tom3-ghost.mp3",
+    "sourceSHA256": "6419289391b4c8a9dba08884723ab59bad15daaf707b17054ee40ee28a793b1d",
+    "sha256": "4817bbb995fc896f3a66d7cfc0ef5820b52d6e645d1bd8292f8627c5f9ffa21b",
+    "frames": 41895,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/tom3-accent.mp3",
+    "sourceSHA256": "21aec9fc152a3a44022852a15d95a4cf6f94bf5a6c64bd412a0c882d63c166c3",
+    "sha256": "16717d5b07a55e2ddf059f896f95d9063ecb7025b4a7313714ae0ccc9cf2dd1c",
+    "frames": 41895,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/kick-normal.mp3",
+    "sourceSHA256": "fb2da719f0ae30f668ada98df7503e6def1ee26c53a5e183de50075e43fa597a",
+    "sha256": "80a02da55de77da18a160ed5a24b83d124b5f7a40f21ae6245ae5abf8a874fde",
+    "frames": 33075,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/kick-ghost.mp3",
+    "sourceSHA256": "c077a384ddf42eeba8430fa3bf7a46d4153960a497c5f57a832b4f0c18e1f6b5",
+    "sha256": "3ed7c02daaf3ce21197c88c24dbc9baf735f6b4e25a62ea34557530f3d975b49",
+    "frames": 33075,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/kick-accent.mp3",
+    "sourceSHA256": "14b76405040ba7e6b9fca95c4f73cf99a27f36e3ec6f071050c26a46cdd3350c",
+    "sha256": "6694748764eef3eb20e2f403f9554bb24f3c6949f24f627404394b247a3a4c60",
+    "frames": 33075,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/ride-bell.mp3",
+    "sourceSHA256": "0adb696d626516bb85a9da6e136dd22084c5e78fb0db9f29b84ca772322c1f7a",
+    "sha256": "f06ba86a0fdbbec6d8b9a4d780e059c653a509eff0fb5b69d4c1cb224cf861cc",
+    "frames": 61740,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/snare-cross-stick.mp3",
+    "sourceSHA256": "24a216aeb81dc988a128bbd4fbfb8a6b71f2f127290b1adea3fc8f633bb8256a",
+    "sha256": "df158a44a138890dda92f9aced20e69922cf4993e790f7680ee626108021b38d",
+    "frames": 19845,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/snare-rimshot.mp3",
+    "sourceSHA256": "fdc42cf4e15205ed0c5e9f9ef9d5d9695694b4c04b8737dd9d6716a764ae4051",
+    "sha256": "6efa9f555331f31c795b2374a76cc9b38b6ac55bd77df0c580de06a1621b73b6",
+    "frames": 33075,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/hihat-pedal.mp3",
+    "sourceSHA256": "73515fac4850ffed2c0fa404da2359f5e10b2b7b4f3a6cbc48b0848f65052820",
+    "sha256": "5dab0fac117e3dba703daf61bce2fa9add6d87b073553c107223eb0fa9699f0a",
+    "frames": 19845,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/hihat-half.mp3",
+    "sourceSHA256": "78bcfea3190d1e6f6310e7548eeb62325057fe7f55f1afad8d0f6c020438cee7",
+    "sha256": "175732196d23b6cdf26582d40a0755bac1c4d394311f5c51971bffe2a3ed560e",
+    "frames": 37485,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/crash-choke.mp3",
+    "sourceSHA256": "2f1e15ddfb237e257b07bf5ad409a6a664644df5cd95fe11c9811d8d0cc6512b",
+    "sha256": "51d4c1f322887ae32b7b562763c29c745ceace435a3bd8e3304f7c53f407778a",
+    "frames": 10805,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/crash2-choke.mp3",
+    "sourceSHA256": "f5c6389c7ed0437902a9d7e62e0080090fa954f46f46f17606e352d0b60de514",
+    "sha256": "5d588d8cecc533833c5566982db73ff62015790518080e6d1017f698e2d015f2",
+    "frames": 10805,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz/china-choke.mp3",
+    "sourceSHA256": "ea279896424b9009d3cf10ab02e4281317e7ed07f2ce80d0ddffc9260bfa605a",
+    "sha256": "2dee0dee14806ee7ba2f71c40d5713c97a064ad35f8d43f74291ea3286460a81",
+    "frames": 10805,
+    "leadingFrames": 0
+  },
+  {
+    "asset": "jazz-brush/crash-normal.mp3",
+    "sourceSHA256": "854b4bd4554c036e0186238f1f1efe34164f27d9d1e2d6379640fa7c7d6dbfec",
+    "sha256": "47e477548d622bc733ca4732999470d9afee0dc71941f635279406d454348e42",
+    "frames": 88200,
+    "leadingFrames": 11
+  },
+  {
+    "asset": "jazz-brush/crash-ghost.mp3",
+    "sourceSHA256": "a5cb4810a94e1751c6e09d30793e7723af7284514f026ff94cc25e07cb8a9b1d",
+    "sha256": "0cee2b279a725339a61572bb3e5c8658a07d1e5f6685daa8079e41a2118f6e25",
+    "frames": 88200,
+    "leadingFrames": 7
+  },
+  {
+    "asset": "jazz-brush/crash-accent.mp3",
+    "sourceSHA256": "046c261d421c58def06ea29dbc5fd5f0418f917350e2938804dccf032bdf8509",
+    "sha256": "be4250d21fb2d27e5c89c637e0fb9e525b80eb2256362ee483d2a153e86755ce",
+    "frames": 88200,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "jazz-brush/crash2-normal.mp3",
+    "sourceSHA256": "0ef71745be325fb931925b51ab9a9da6c339547d40ab19a61685965723f0687a",
+    "sha256": "7701cbd9a9d130295bb4a85ac8f296e0d9709945e78ee6b6d5c501bd2c5df5b8",
+    "frames": 88200,
+    "leadingFrames": 5
+  },
+  {
+    "asset": "jazz-brush/crash2-ghost.mp3",
+    "sourceSHA256": "bd0c3a7b109d19a8cf3aba74c42237b27b90d16a36309b44642060536d6e4912",
+    "sha256": "db265ed019a2c4e0283255004cf0eecf4d7e67661aeed6a7270f7813d670daa6",
+    "frames": 88200,
+    "leadingFrames": 17
+  },
+  {
+    "asset": "jazz-brush/crash2-accent.mp3",
+    "sourceSHA256": "a89bbc122667ee53ad2265804a815fb6e094e65b167bdbc68df15730f6eca4b1",
+    "sha256": "9dc7ad5cf7fb5f5b428ca5cc47e1bc8feeeaccf20ad03ec6f16559913dfeb1fd",
+    "frames": 88200,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-brush/china-normal.mp3",
+    "sourceSHA256": "9de8d9da98348eaf57d5cbc6e7ea0af99502e61ae17ea6976e5f0b4ce757498f",
+    "sha256": "08bd0a87950030da6fe130ad79825caac34fa52dbb131d8d4e2ebe504e1ffb7b",
+    "frames": 79380,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-brush/china-ghost.mp3",
+    "sourceSHA256": "fbd7377af8dbd9dd774550afa8ef6a81c87d8628f8846e7e9dd51306ac2a3ff6",
+    "sha256": "e2bfea6b569a8f66000a959145eacaf4515927ce42469b538faa3f2e358da8e6",
+    "frames": 79380,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "jazz-brush/china-accent.mp3",
+    "sourceSHA256": "ce0f6ece9925ce8057908970e13c610925dd64cebfd2e54c3423495ea2d1102b",
+    "sha256": "38e6b35452d37d0ad4012ea12d24a8be2566587856002d0a9236fcb09288d56c",
+    "frames": 79380,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "jazz-brush/hi-hat-open-normal.mp3",
+    "sourceSHA256": "46de633e5303183a52c4d3e1bc31a69aac8fbe4de3d53d76a912c09b08e5c623",
+    "sha256": "b87b787848d80e052a5e753ab8915556e19d85f6c22254cf3789b9553b4f0ccc",
+    "frames": 52920,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "jazz-brush/hi-hat-open-ghost.mp3",
+    "sourceSHA256": "da7c817dd6e20be2f2d1af2376ff9f6094cf93c3040b770cb3bbd541ed5af9b5",
+    "sha256": "d7586d856e9a1cf8d1faa46088ab9aaecf65c42f3109117e39a34b903e40f13a",
+    "frames": 52920,
+    "leadingFrames": 0
+  },
+  {
+    "asset": "jazz-brush/hi-hat-open-accent.mp3",
+    "sourceSHA256": "bd15e37b893cf7babc87e10d19dba4a4152329976b42afc4ec495f638edd2088",
+    "sha256": "1ee7ac6d825d43bd090e4d70fb845501c814ac9385556ec6d9cd60a51895b7ce",
+    "frames": 52920,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "jazz-brush/hi-hat-closed-normal.mp3",
+    "sourceSHA256": "18ad38439ee906250920bd5512e2f55fdbd91b0cede4b2a61aaccefd756161d8",
+    "sha256": "4641e1743d6908495300dde43a271203ec13683e538994794f233424640579d9",
+    "frames": 22050,
+    "leadingFrames": 0
+  },
+  {
+    "asset": "jazz-brush/hi-hat-closed-ghost.mp3",
+    "sourceSHA256": "3f294e0e30964d0033dfd01b87ac89c683de1256c57721219c30de1c7208711a",
+    "sha256": "7a52e3c8fce269fc8fb88d4daf2bc25567d16300e9b83cd88c3a2062f078424d",
+    "frames": 22050,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz-brush/hi-hat-closed-accent.mp3",
+    "sourceSHA256": "8ba59dd28b898f58005637a26d4436768a0397af7a177be91fb5a9d6c981fb26",
+    "sha256": "9e242266342d977a4b22252470e60c724ae5a588c74ae59df9d408113a4f7c92",
+    "frames": 22050,
+    "leadingFrames": 6
+  },
+  {
+    "asset": "jazz-brush/ride-normal.mp3",
+    "sourceSHA256": "3f2ed0c741b6983989bb7705c24cbccd11e5b47d69f585164b1b356f15b0c4b7",
+    "sha256": "d790418d42410630411cd946e8fb51d1ef8c6e834109be87c3a46440ea1bec63",
+    "frames": 66150,
+    "leadingFrames": 0
+  },
+  {
+    "asset": "jazz-brush/ride-ghost.mp3",
+    "sourceSHA256": "d0a55911383d3942c137fdd9944d9abfcb11cb38ccf9b97c6a3e6e469ab7dd4a",
+    "sha256": "d07c6b5693e87a9e69707b18acb20ddb471da873b6a98a2972b5742c0ee32daa",
+    "frames": 66150,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-brush/ride-accent.mp3",
+    "sourceSHA256": "8e6bb1311c957cf7511e9690a813c29a63e1eede2b5a82f570c9e2ae984cbacb",
+    "sha256": "d34fe40a4241d6595054fe66d5f12f5df847187db105a747eae38d0760660b71",
+    "frames": 66150,
+    "leadingFrames": 0
+  },
+  {
+    "asset": "jazz-brush/tom1-normal.mp3",
+    "sourceSHA256": "12d9138fde7adeb970ad7efb56f932578b9c47aff0a32dfdbbbb9e25d6591458",
+    "sha256": "82baa8cc2664df57363643cbb351e4c582d18e201c3b13a6c9e6f52b9ee92c8b",
+    "frames": 37485,
+    "leadingFrames": 4
+  },
+  {
+    "asset": "jazz-brush/tom1-ghost.mp3",
+    "sourceSHA256": "dad5c77d1dc60b85dec5be5862ebda3b85807fe03c313db7da9412d2c895955e",
+    "sha256": "2d86e483bb9a0b74bbc14e537e1cb0aa32c4c55df22f4e90866670f3ff24facf",
+    "frames": 37485,
+    "leadingFrames": 7
+  },
+  {
+    "asset": "jazz-brush/tom1-accent.mp3",
+    "sourceSHA256": "478f7f1d801973cd74e5ee19b27eeb43545818d21ec0bf533d886169c0f55fa3",
+    "sha256": "4f2573806ad8049e5562387ce86c285b9741d7ad0f30ef7b674e0a8622dee0e2",
+    "frames": 37485,
+    "leadingFrames": 9
+  },
+  {
+    "asset": "jazz-brush/tom2-normal.mp3",
+    "sourceSHA256": "75234d3c3e5477018bd8931ddb894a032da7d1dcaf3bff5a911b741e4ad5970a",
+    "sha256": "866fc67ba2101677138e85bab31d35e3cc06e400bae7710b3fb5f45815f9b7e5",
+    "frames": 39690,
+    "leadingFrames": 7
+  },
+  {
+    "asset": "jazz-brush/tom2-ghost.mp3",
+    "sourceSHA256": "e9b7b2d8bdc59df3df14dbf01d2acea86c759311a9833ae083f9c36905d5d8d3",
+    "sha256": "1265abc769dedd1bd616ae05969c40bd618b2dbab4d31789d052acefe612220f",
+    "frames": 39690,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-brush/tom2-accent.mp3",
+    "sourceSHA256": "5e0fb520f8884760ae1c125301259924f5e4537f3cd63bb824a42749c93d0a42",
+    "sha256": "84de0a79920f45b670a61b1c41c64b666184b3b1aebdba7f55a1f1bf704cc4fc",
+    "frames": 39690,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-brush/snare-normal.mp3",
+    "sourceSHA256": "8748583671fea03bbbf6c13ea2917db1bb520af2f2ddc93d696c7a6ef04f8a57",
+    "sha256": "e900d0ee001cde73037281c8290f35a6f499cd6b9b4f44c184e14a117c92cc87",
+    "frames": 30870,
+    "leadingFrames": 9
+  },
+  {
+    "asset": "jazz-brush/snare-ghost.mp3",
+    "sourceSHA256": "6bb95bb1e3d9ee7342faec473ad5f61eca4a66a7e58f6c456f592c829cc691f4",
+    "sha256": "03f53d841b3d1c1a9242fd1ad833942f8a92ae7ad78d7d456149c96b7444d8a1",
+    "frames": 30870,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "jazz-brush/snare-accent.mp3",
+    "sourceSHA256": "59f36d0798fbf4fde9081c70c8620668446d52efa2f453f193d48a70fb0a80fe",
+    "sha256": "bd84cf3013d3f985b7c72b0696eac800ef8048d6d97a52ca93d26af6da4843b7",
+    "frames": 30870,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-brush/tom3-normal.mp3",
+    "sourceSHA256": "33198b79e56fbaeb4eea6bc20d6e3d9ac37800187e57a3f57b806e09056ab513",
+    "sha256": "c0a0f7619f317980f73e293326fbfb6ec4513015811c22b963ccd412b39b6fd4",
+    "frames": 41895,
+    "leadingFrames": 8
+  },
+  {
+    "asset": "jazz-brush/tom3-ghost.mp3",
+    "sourceSHA256": "237b5f7774cdf9422ea3b8493ac25799f6c7f1a86a654752aeabd1537bf8dd4d",
+    "sha256": "62a646bdf064680dd18eb06965a843e1a11a8c42790d77e81ebb2cc5b657f243",
+    "frames": 41895,
+    "leadingFrames": 4
+  },
+  {
+    "asset": "jazz-brush/tom3-accent.mp3",
+    "sourceSHA256": "d5d52fcf4f8a6c944d11e34044ae3da8dfdbf402a3ccaa5e678d7a6f458dffe3",
+    "sha256": "dec8de06d543687a9f083c2882f9fac98f1324be6a9bc348d004a01548a7c1fa",
+    "frames": 41895,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "jazz-brush/kick-normal.mp3",
+    "sourceSHA256": "7ffa3bcd918cf6951d004926262802b78ad93cf86d21ec66b3249049fb851c72",
+    "sha256": "f9598f45cb43c2d34ee8f640fa30f2e933a0724dc0ce77fc72fc1003682b6fc3",
+    "frames": 33075,
+    "leadingFrames": 6
+  },
+  {
+    "asset": "jazz-brush/kick-ghost.mp3",
+    "sourceSHA256": "73935b4538a8ef7269b5c550bd75508cb141ef3143500c0d0c0e427b81888259",
+    "sha256": "4f1c02bb17f378c9a4873f6791927f09777bf9dae0611b2a002792ccc11ac732",
+    "frames": 33075,
+    "leadingFrames": 17
+  },
+  {
+    "asset": "jazz-brush/kick-accent.mp3",
+    "sourceSHA256": "0316ec391bb695f40e7cb2ee5064d00069704a8052e31f72b890c5087dcde75a",
+    "sha256": "acb91936bdb62a14368a2ff4c859c158e816a2fad0ba999f42bb94c05722551a",
+    "frames": 33075,
+    "leadingFrames": 8
+  },
+  {
+    "asset": "jazz-brush/ride-bell.mp3",
+    "sourceSHA256": "a12c6d651f0db7cfd643b9eb21c89420125ed98e77dc559bd9207bcd768ed2a3",
+    "sha256": "d44f6e8f0b96915a00791ec207d3167bde23c5d8864270244f7770f62b1cc9e3",
+    "frames": 61740,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz-brush/snare-cross-stick.mp3",
+    "sourceSHA256": "5fd38e502e141d1d58d66a4aa7264ad4b65cf29a73178fa526c2837a177b5d83",
+    "sha256": "af72452a6d0b9c7fcab63ade7c80ad1e41835b693e02de67d8cefab33a322ffc",
+    "frames": 19845,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "jazz-brush/snare-rimshot.mp3",
+    "sourceSHA256": "7e4b9979fc4b7c168338df3d8dd13f627e1aa8e122b495f1ffcdbc5db8e15dd0",
+    "sha256": "df9f3b7141eec1c868631d63d4b7e4c7c251e740f1b673e66f6cf4e8e6e44a01",
+    "frames": 33075,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "jazz-brush/hihat-pedal.mp3",
+    "sourceSHA256": "6c26d1b3e3ef8b9c812f83eba018f3eebd9d488469d5ff69790bf3b8ed9c3690",
+    "sha256": "2c778f5b41d4a9fd6cfdc9b81bb60dacac4b6f09fcb149efb187644dff69fe2f",
+    "frames": 19845,
+    "leadingFrames": 22
+  },
+  {
+    "asset": "jazz-brush/hihat-half.mp3",
+    "sourceSHA256": "b5ebdb34e7446fb727089d6ece3413d3dd2e252886446d7170c310c0bb67b70e",
+    "sha256": "1c640c752f1a1a8ac8d347843753b5f45124848d17c570324e6f08511fca9e5d",
+    "frames": 37485,
+    "leadingFrames": 4
+  },
+  {
+    "asset": "jazz-brush/crash-choke.mp3",
+    "sourceSHA256": "1d4b0649f42c19c76c4742a6efff10f713ba44c605c75025c39b45e80112fb65",
+    "sha256": "a52b697c795f21dc428e61e5b588ff3bce317f67a0a692fbef3504f3817fc6ef",
+    "frames": 10805,
+    "leadingFrames": 0
+  },
+  {
+    "asset": "jazz-brush/crash2-choke.mp3",
+    "sourceSHA256": "d8fdae801488ca6d7fbe10faf92b4ee8d4a9e9be6e791f4bc57f33edaea4c5a0",
+    "sha256": "45070818d01cdb97c8537932c6184e8d56d6ea34a0bd059137ab866d679b75bf",
+    "frames": 10805,
+    "leadingFrames": 10
+  },
+  {
+    "asset": "jazz-brush/china-choke.mp3",
+    "sourceSHA256": "d294a648672196c41531ce3864133a60bbef098abaa1161b16322e37e88c3ee7",
+    "sha256": "0784a13ef1617177d8ec4bb85b4b432463b7c3e4b3578ce89e552a47fcef863e",
+    "frames": 10805,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-club/crash-normal.mp3",
+    "sourceSHA256": "0edd51e1e49ae0025e8e025f5a438cafec064eb8d3105093649f0a66a2f5ecc0",
+    "sha256": "52dac64f9b3297f458ed3ecae08057032937fb8d1b67d15f09de9106366c1032",
+    "frames": 42574,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-club/crash-ghost.mp3",
+    "sourceSHA256": "cc1b2407ad74c21505104f89435ea8ebb81bced317fc4bcc8b8cebedd08b9295",
+    "sha256": "318556e023bbd654dbe925177c2d4de2e7f9c775fceffa5db6649c48b6bb3dfa",
+    "frames": 33398,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-club/crash-accent.mp3",
+    "sourceSHA256": "d085146197024334caba21b95f8876efb8753200c8e6fdd48636effa69e997aa",
+    "sha256": "cdd70d3715082d775a254cc7dba866ae37ef940523269b369f7bea1d98b125d4",
+    "frames": 73872,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-club/crash2-normal.mp3",
+    "sourceSHA256": "abba1b68ea7908a22bd3f42430425e080b7062e161c701af58b1945048e16156",
+    "sha256": "04c225e1c450d5781a616a72919b7d43bb153ee4599cd8978f028215bd39c9a3",
+    "frames": 39492,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "jazz-club/crash2-ghost.mp3",
+    "sourceSHA256": "7abc089e7505ea8839193e6d5e5b7f6503b04f335346ebaba4b0f81b520f1999",
+    "sha256": "30d2ebac29f0835b2722be00f1818f6ed5ff99e369eebb1be71f18955b4ba476",
+    "frames": 18054,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-club/crash2-accent.mp3",
+    "sourceSHA256": "6e532b8d6e3494aff4ab05105fe7d65b837fc46b609db75ab82e6ca13ff92ccc",
+    "sha256": "2cb5e918d0fe41bad4c74e735b10bbc20af6dff45ad8d82892c836d4f96e90ae",
+    "frames": 87170,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "jazz-club/china-normal.mp3",
+    "sourceSHA256": "477961f632d5a1e50174d5b33b3bf77fb67f5fd6304798c7b63a4746246350db",
+    "sha256": "124a0fcb66e72de46232f2b44bffa04197040e5d0e1ae91cc99775df14add6d7",
+    "frames": 79380,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "jazz-club/china-ghost.mp3",
+    "sourceSHA256": "8689d64fa5312114254da5f9ddd912b752e57925aed99c48e69a58645cfee943",
+    "sha256": "abf1fffc90eae4189f9ca717903e6cd0375c828988ce1cb4560118362b3290e2",
+    "frames": 79380,
+    "leadingFrames": 0
+  },
+  {
+    "asset": "jazz-club/china-accent.mp3",
+    "sourceSHA256": "eb6ccd8b55263bd8767f3f97b566f24ae354b84a2189b0073ebe721fdf7b4c82",
+    "sha256": "9a59eafa6aad1702f58dfab26204b652586b6e4f849d8fc2e069fbcc98523537",
+    "frames": 79380,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-club/hi-hat-open-normal.mp3",
+    "sourceSHA256": "46fc467379e1ec1e1c32e226f196ddca9aba0d90ff6d24371d31293c366b3b36",
+    "sha256": "c20039c6caee38f9d41eeb42d89167c04c9d739de0b196cd5a53e809790d4101",
+    "frames": 52920,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "jazz-club/hi-hat-open-ghost.mp3",
+    "sourceSHA256": "4c9ca307f59fc0ff8c05929fe304f1fb14786c89845627c7684c10e3db8d7418",
+    "sha256": "12d297c99c0c1b52987056705190964af57b3b49c05655a1434b195a8f99716f",
+    "frames": 52920,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-club/hi-hat-open-accent.mp3",
+    "sourceSHA256": "c5e93ba6b444c7e53c33ac32baf4803b1b54049fd249274c277d1a15e2cd54b5",
+    "sha256": "40bcb43c0f49ea97cef4e693b6c0384ba84a0556e107635832fa74b28ff636ca",
+    "frames": 52920,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-club/hi-hat-closed-normal.mp3",
+    "sourceSHA256": "19ae3d20ed377b059f028bc3e43313f0e98a1a3d1a030f7fe6f8761d17c683f3",
+    "sha256": "0cfc8a92052c59953068a90f79170f664de49c265d9c3e2fd8ac969d9548a7d4",
+    "frames": 6518,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "jazz-club/hi-hat-closed-ghost.mp3",
+    "sourceSHA256": "838d55faa1978682c479b3668ac46a68d806d9d71801d3cb509671b61db22d5e",
+    "sha256": "95ae8d49da844e0ac698d857f00b9cee551a79a2fb5e1e283c959e0bb80689b8",
+    "frames": 4226,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "jazz-club/hi-hat-closed-accent.mp3",
+    "sourceSHA256": "b828999caf36e039798e8fa7fb0131d9fd4a54ff38918c29d2e882587c382af5",
+    "sha256": "8a19a536a8d879b284eff8826c7c87966ef34b52ec3a830deb9450ade48975e7",
+    "frames": 8244,
+    "leadingFrames": 4
+  },
+  {
+    "asset": "jazz-club/ride-normal.mp3",
+    "sourceSHA256": "305c08c447e03fd944c42eb851229cb284078c1bc71ea0b581c076d90a10e17e",
+    "sha256": "ce509f0d4ce050a0cb5c4956c55cddd8e6511ec4065157dc544d6133a61ab6e4",
+    "frames": 66150,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-club/ride-ghost.mp3",
+    "sourceSHA256": "7ddaaa73faf072c3fc7fbfcb4be95549cbf809316857c500ab2b1bc3833c409a",
+    "sha256": "3847660fabf54c555bf7a7141978bdf14c68533304434f3252772ac37cb6ed4a",
+    "frames": 66150,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-club/ride-accent.mp3",
+    "sourceSHA256": "3666d22847870ab987114db08bad1161ca326bc0b9a51188148366ce1bd97ec9",
+    "sha256": "ea9ecb1a466338f4115f870403ed52bae98804315990afb49616ba0fce50d49d",
+    "frames": 66150,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-club/tom1-normal.mp3",
+    "sourceSHA256": "f47d696f0ef125865a6f940de6e70bc37859d7884ad860fee160f2461b18e2c5",
+    "sha256": "daf70a2d23445f83d46dc5058e0902b09cb4e92c91c41aa241f971e67d2ff155",
+    "frames": 37485,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "jazz-club/tom1-ghost.mp3",
+    "sourceSHA256": "a15155582873ee03d69e62214c4724ccbee675aff69a23ddd411fb10743e148f",
+    "sha256": "a138fcd652c519cec482fdb1704d8184c728cfe5d9723e6e6d96cb0739ad3ae1",
+    "frames": 37485,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "jazz-club/tom1-accent.mp3",
+    "sourceSHA256": "dc8e6c52f9470e7494433647d7bbf520b044b9790ce90b68d93f5cdde6aef943",
+    "sha256": "1ebb7f0ef594c1df21ab5320ce6bae303ceb8f505adba6fdb91274cef1b4ffc6",
+    "frames": 37485,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "jazz-club/tom2-normal.mp3",
+    "sourceSHA256": "33a9c9f34cb8b987e857d12f319a8e591045ff67821c910c4fc129b75efdfddb",
+    "sha256": "95942abcd29268687565fe7efc7b5e1c6d94fd955dc166ee3c79a3e75db5863e",
+    "frames": 39690,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "jazz-club/tom2-ghost.mp3",
+    "sourceSHA256": "3019476840539f985586990b00afd6163b56c6108dac168db92f726058e7f2d7",
+    "sha256": "326e9476c5dd030a98011cd665c5e35f5cf22fb7f724acc10cbcb6e238f8503b",
+    "frames": 39690,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "jazz-club/tom2-accent.mp3",
+    "sourceSHA256": "ffc6e5b23187cde0710e2a4dc682588eb730d05d6c40563310544d8c77a22a79",
+    "sha256": "b01c37eb28ccfd26372de6f228ebf2f2317c93c76962d33d3183ba021be6b8d2",
+    "frames": 39690,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "jazz-club/snare-normal.mp3",
+    "sourceSHA256": "5840cf230c45a127c0ac2051a5563ca5fa001c4e3c5b5fe352972cb3f2b0d8fb",
+    "sha256": "3e24ad7165538b226bb85d7a1d5dc4392d00ff24a97d73bf0ba35a1d8c919ad5",
+    "frames": 8374,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "jazz-club/snare-ghost.mp3",
+    "sourceSHA256": "e35e271ae7dba08b3140afd8a6b3d0d7be8a3a81f5aa51ac540926edb0d66f14",
+    "sha256": "587bc8ebd7c2bab65e1e92eabf967d1a6edb517730a649d4e16ce315e48b6197",
+    "frames": 6580,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-club/snare-accent.mp3",
+    "sourceSHA256": "6f41d29bd39ce7ed15554caaa22122a5f002e040940fd5a32d0023fb0b97091f",
+    "sha256": "e7a94559878a3a52832a30d2bc6940d83ff9f01ac925a52cff137a8b4fb22684",
+    "frames": 11746,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "jazz-club/tom3-normal.mp3",
+    "sourceSHA256": "266c7249006aaef282d0b8e0745b5011d7a0ee634ef6599eb1d4e80094835d02",
+    "sha256": "9ac17eff37454d9cc28b917ab515201ef8b69afa26421e6341334796829e8bf2",
+    "frames": 41895,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "jazz-club/tom3-ghost.mp3",
+    "sourceSHA256": "4691f380852e79ac3acdb6b0c8df6a406f72820018acb9bc86b6eb09b559292f",
+    "sha256": "74a423444e68225fb6a77620710668ec8e57644b904ea577f819027accb77ca9",
+    "frames": 41895,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-club/tom3-accent.mp3",
+    "sourceSHA256": "76d9c40463ca6749c4f8947888c192af1cc5490e1128719ba866fa2683f5903c",
+    "sha256": "b2f23be7544ffe855ad53ddfa775c57572f060fd1ffbb730defcf34d454f380c",
+    "frames": 41895,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "jazz-club/kick-normal.mp3",
+    "sourceSHA256": "f29026d20cb5ef76540142bd315e79fd4db93a1fb1921fdf5edaccddc1a6c81a",
+    "sha256": "e8d7fefcb1bc7e8563277e1a0d6a5407eb70e38bfeb20416ff8bba740a925a69",
+    "frames": 33075,
+    "leadingFrames": 7
+  },
+  {
+    "asset": "jazz-club/kick-ghost.mp3",
+    "sourceSHA256": "58531e9f0ff1d1008a75c70f7bfa63391d15ee8ebc44bb57f580eb83d48d6088",
+    "sha256": "79f2214ef70b8814ee168c0ad30f9a020b5083e3b030cb0d47a6535c15ef8013",
+    "frames": 33075,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "jazz-club/kick-accent.mp3",
+    "sourceSHA256": "9cbc23cf71ed5fe2dc7f6e0ae7c41cc724bf7e60aad2a558d0cf7391d5dddec2",
+    "sha256": "6a935cac1c04324ae5b6cd29f41a44339a9ec63d6441dbf2a0fb1f1b37abed48",
+    "frames": 33075,
+    "leadingFrames": 7
+  },
+  {
+    "asset": "jazz-club/ride-bell.mp3",
+    "sourceSHA256": "79e95106cf8d7fd2d6897d05933fe398a92c9f110abf61b4ce588f06f435d91a",
+    "sha256": "ed7dae0d660957d0bf019782211ef7cf1c46a0b787c728164fbf08c26e74dee3",
+    "frames": 61740,
+    "leadingFrames": 2
+  },
+  {
+    "asset": "jazz-club/snare-cross-stick.mp3",
+    "sourceSHA256": "b1628131dd7ff78d9d935de5a0c091f2b561f384b3805c02280b468fd07350ae",
+    "sha256": "c46b299673b9372c600f37cd535e6bb9b11f3ffd4c4e55c2a0952e5e99b26786",
+    "frames": 19845,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-club/snare-rimshot.mp3",
+    "sourceSHA256": "f798abec925270195d66cc7028435f9dc39078699643420ef254631e0af18f40",
+    "sha256": "6a46b025bd05f8ebd5c17d8fdca7f7e245515b4f1d4377da05c9d2e806899eda",
+    "frames": 8470,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "jazz-club/hihat-pedal.mp3",
+    "sourceSHA256": "7d02797569aa5d58dd31ac4220d19c918799308d10471d229b54802d87fed22e",
+    "sha256": "fd6cfa1b4351ba7ec90f6948b1bffc756f34655a525e6bcd9e2a001cd7e3ec78",
+    "frames": 8910,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "jazz-club/hihat-half.mp3",
+    "sourceSHA256": "23abdf8c0e646fbfa9e7c1d6efdb61c149416f52b97a1a109ffa4e89ae639e8d",
+    "sha256": "994444a14576409a0e7cef9e06cd7f02740218918ff72ef7f1a033c653105795",
+    "frames": 37485,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-club/crash-choke.mp3",
+    "sourceSHA256": "d952000c86d5f5eac2426381da1615e8806d5b97d802dd3e8a5da61ec7efa19b",
+    "sha256": "aaac10aa29896b5dd2da73dd9f1b4bdd23386621109ebcfa48b684f406b452a5",
+    "frames": 10805,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-club/crash2-choke.mp3",
+    "sourceSHA256": "f66035080c9d53fc328192327883a2e9712fa427f9016a90d60d36c5c982b960",
+    "sha256": "857e86d668f9180d2fb5d70a102fec265b7fa7820bef1bbe094a87fd1509117b",
+    "frames": 10805,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "jazz-club/china-choke.mp3",
+    "sourceSHA256": "b9f0a757e5c4ba30b02979fdc61b519d9be3b8884150ff97ac9bf31859e50f27",
+    "sha256": "40b6880bda86fef8932a3e6f950e4924e50705ac3813a34664d47da217a40091",
+    "frames": 10805,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "vintage/crash-normal.mp3",
+    "sourceSHA256": "f6beb5f29038df2d21059ccd706d8dce3b2d259f048f95bb3d8282086f392292",
+    "sha256": "15544a2cffc6aeba79e9f2fe8a13ceae59f36b47c22b6170d42377523efa8b76",
+    "frames": 88200,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/crash-ghost.mp3",
+    "sourceSHA256": "9f5fe8c50e9751cec11171423186ecadafc37771a4777b0756107f81b2478821",
+    "sha256": "9b8a9e0e0b2fd91d9fa5f4b1e46b72aff0e3203d8fce38ff278ef3b4fc7ff115",
+    "frames": 88200,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/crash-accent.mp3",
+    "sourceSHA256": "511907df68befff63a39df0693868ca8026f46bbd5d0c8e4d1b9cdfedea65504",
+    "sha256": "98172761e202009d2f9ea85a92f2720b8e6d3645517eba5d9262b1997f2edd0a",
+    "frames": 88200,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/crash2-normal.mp3",
+    "sourceSHA256": "6574ecb4ac9b4040858482d516e951c41f072381ea8b2ab3e684aa5c8b2764a7",
+    "sha256": "9c54cea0a147659a1b8e4afd92e0ebec039d19cdfd4ddbf8a0a68706c9c9ea38",
+    "frames": 88200,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/crash2-ghost.mp3",
+    "sourceSHA256": "031b9bd3d73c0580d5465f7b510a69116a91ab82e28ae5aae14be692837c923a",
+    "sha256": "17e9c69185bdc1a57f9e4fcaadc05bb71bc2f0bb3197943c6d569172ce5f30e4",
+    "frames": 88200,
+    "leadingFrames": 24
+  },
+  {
+    "asset": "vintage/crash2-accent.mp3",
+    "sourceSHA256": "47b951bb99fd7a91372069ed3898dab2aac97a1ef0cf3343aad76335bbf9ef41",
+    "sha256": "95ee9f64b36e71f52979ae478e5cfd2da9ee24cf7c29178a122e51f2f52b6387",
+    "frames": 88200,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/china-normal.mp3",
+    "sourceSHA256": "cd2bc81125a12f49af74305e6dd23f9d06e2e5716178dffb730564f64e4ae9ab",
+    "sha256": "cec843662baf8c42a5e297942205f6d9e28299c32868861a6e196508cd175444",
+    "frames": 79380,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/china-ghost.mp3",
+    "sourceSHA256": "4316cfa0966391259074442c149e816241a3c75268e07f6d24547c49376bc065",
+    "sha256": "1f466471e5fab7dbad279f1ad5250b9152d5cfff8279106e80724b1a6ee4a141",
+    "frames": 79380,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/china-accent.mp3",
+    "sourceSHA256": "dba1804a48cec921a1f5e32811e56302cf3885c1b1648561bbec703422d5fa8c",
+    "sha256": "3e9b5110e7fc373c326d3fc491a2ac012f5f29c70047375699231ad774b6b9bb",
+    "frames": 79380,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/hi-hat-open-normal.mp3",
+    "sourceSHA256": "137e645c60b11382e87e30207fcee730aad676d4e28c1970eec08652dbaf0e21",
+    "sha256": "2ac1c393f350bfb63ba5fe47d5b4285fe156a95acf7eb5569ef35256cfc0e85a",
+    "frames": 52920,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/hi-hat-open-ghost.mp3",
+    "sourceSHA256": "6bff36d2b9aa7e5eaba2d2472bd305118b8b5765f9f4174ce57f6c7d67303be9",
+    "sha256": "99188998fe7148e3dba08091e99f493f1119c1924052ca3a2f99e81e17dfc0e1",
+    "frames": 52920,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/hi-hat-open-accent.mp3",
+    "sourceSHA256": "12b65aee03c38c0c5f831224892af6d7f7f1ada4996e8fc1063fb508dbe63f69",
+    "sha256": "8817efb75adde2510ebb67b25fff5cd0d7ebb2ac028be8dc91bc9a5fd9de86c1",
+    "frames": 52920,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/hi-hat-closed-normal.mp3",
+    "sourceSHA256": "931bbbcd65423b4ffc5657df6c57f6a56e535bc344606f2db0c0d7cbe4c36082",
+    "sha256": "5a2b14e29402f653b85397ed6a2ad3fa84296497cf18affd853b2c186631001b",
+    "frames": 22050,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/hi-hat-closed-ghost.mp3",
+    "sourceSHA256": "506ac8678419c31c925c11b790571ed31001f343d7f6b56b9ca9ba59668bea24",
+    "sha256": "521e8fb4f596544e7849c55402e780784d32de7bea2f9b7cc4e67e1f6f912dfa",
+    "frames": 22050,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/hi-hat-closed-accent.mp3",
+    "sourceSHA256": "fa0599a70e95cdcd4fff5e2f18636253eb673a0116ee3f7b347e85a272051f06",
+    "sha256": "dfc2589497252bd40f28d5d74fda9e65600df2d52aba390d1813ccc508dbf788",
+    "frames": 22050,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/ride-normal.mp3",
+    "sourceSHA256": "ded108cf09901f9b5590066a5d5d7a506fdedda415c4bd773b2fa4fd3f7e23a5",
+    "sha256": "c07e5cdfdab19f26dd56225417331c589aa81cc769873796cf7d59bdfe7f3bcd",
+    "frames": 66150,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/ride-ghost.mp3",
+    "sourceSHA256": "b79dfc497c8fea969e1eefede3eeb51b96b450f493750fac10b1d3be245360ff",
+    "sha256": "4a79b551f048d18e60de46b58ecdf179492e3383c8830a8fdb7186d5915ecf65",
+    "frames": 66150,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/ride-accent.mp3",
+    "sourceSHA256": "e76f64a7fdc87abddd5beca55b04e0de1f18570fb6188cd3ecebe4f5b9112cac",
+    "sha256": "ca80bbe3135d4f92ec40b1375da242e8a416e6a72506f4ac0b39d7252ccde35a",
+    "frames": 66150,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/tom1-normal.mp3",
+    "sourceSHA256": "bd0881e27bbd29ce55ef1c59814c16d5a815d006beb0fafdfbd944d0db3d8034",
+    "sha256": "4c05b55f019ff0846068d5c8b1e9725477e9af2a9a52244138ebdc082f29f04f",
+    "frames": 37485,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/tom1-ghost.mp3",
+    "sourceSHA256": "08905147160fe58c32c5cce0bedbb81c0182e597f22cc19a35e7bd102b81b7d4",
+    "sha256": "aa8659639c4985f4c37d7ae1504463153be5ac77154a94aca53cf912f22895c3",
+    "frames": 37485,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/tom1-accent.mp3",
+    "sourceSHA256": "ee95f890c47e6af89b18faeb1b381ca49a5418d0d3dd32dc3c49288663857993",
+    "sha256": "5be114065569b01ecb801b3a2d626eebfd5c43982135a799e3bf13d5bc59671e",
+    "frames": 37485,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/tom2-normal.mp3",
+    "sourceSHA256": "d9d260ae05e08924c15a26d28fd2ad7f246c9d900ee6fc04412bb154ac2cee5b",
+    "sha256": "ead05540ee64ae1d4297c926eaf45d4e5375fc7422830f95077d3e81d71bf3e4",
+    "frames": 39690,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/tom2-ghost.mp3",
+    "sourceSHA256": "b8d847b70aa5a31836d470a8153d5a56e55aa245cc2a4345789b2b02a2f791d6",
+    "sha256": "b5ccb6e4c3f7159b04b0e4265d357547ceb1df9c2d9d48f0b2221f44f5ec84d3",
+    "frames": 39690,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/tom2-accent.mp3",
+    "sourceSHA256": "a93e21e635dfce1ed5166ab31fa1dd905e52221a49f73f97a1f24bed618b2486",
+    "sha256": "66c682600bdde1a2a9c936506346e7bef95088d83cabde5435d0baca3164d566",
+    "frames": 39690,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/snare-normal.mp3",
+    "sourceSHA256": "15e6f72dc4c35b2cc650e7c7c8a64a60d143b008cf4ead953d7b1868c544487e",
+    "sha256": "644175e0428e1e1597c7b5fb2f6388e5828338cfd93351158c0d611a5797e40f",
+    "frames": 30870,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/snare-ghost.mp3",
+    "sourceSHA256": "e32fb2bce2f6319b11a2b3f70e1336efe7e37a004942d98abbbb22157e79e2ac",
+    "sha256": "5ba39cee5d7237f24715aff14e891404f3f4a389c6601d4e2aff55b4a234c0d6",
+    "frames": 30870,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/snare-accent.mp3",
+    "sourceSHA256": "1ab31b465245225e0ec16bacedecd34f1bed1a57b2360dd0666fbefafb361525",
+    "sha256": "52f6c82f81c4dd25ab1aadd6c3f63c8540e93b2658dd1715d747eeea041ea70b",
+    "frames": 30870,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/tom3-normal.mp3",
+    "sourceSHA256": "d91eaded77e156683bb446275c39c07fc9263ae1bc4fbaac6e7758157342b28b",
+    "sha256": "df450bf7273a14b4ac4b7735369618bcd03646f07e30b62450c234a7631cae45",
+    "frames": 41895,
+    "leadingFrames": 0
+  },
+  {
+    "asset": "vintage/tom3-ghost.mp3",
+    "sourceSHA256": "f0642bb5c6a43064fedfccaeca6fd90ffa8c28f5518deea0770a6c0271e2be79",
+    "sha256": "73f9d7ac0374c3d4a5b047c12793e761d9f78c6880626b11a07cd27e95d84a34",
+    "frames": 41895,
+    "leadingFrames": 0
+  },
+  {
+    "asset": "vintage/tom3-accent.mp3",
+    "sourceSHA256": "92b6d9bacfda8cea78f0c7d6f05174cb8edcc98fb5533b85e950d725b4385785",
+    "sha256": "8bc562b3fdc7b8808bf55012580fa5d0057c97da404b3117360c2e5f638d642c",
+    "frames": 41895,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/kick-normal.mp3",
+    "sourceSHA256": "b0239925dba7c5ef72a62941406c57194f4f262309c56c01aae8e2e0f8224f43",
+    "sha256": "139408aac282a9e46c5e35f4ba70654f5df3d76cb4e061e6b0cd51ad218e3dac",
+    "frames": 33075,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/kick-ghost.mp3",
+    "sourceSHA256": "faeb5087f71ebd138e017257b4c999b3e33b627b506365f4a84131aecb3bc9e7",
+    "sha256": "a93edaf3297ca0bd5416dc1638b85d25b99d5fc377ddd545ce287ab929412998",
+    "frames": 33075,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/kick-accent.mp3",
+    "sourceSHA256": "5ef7f1388bf228013090ed74be8073148a3381078e9fdf0343a0c29e075a046a",
+    "sha256": "e6dd821c4a9b648ef3069cf52a110d2804e9cc5c5a20d7f85d952156b6338858",
+    "frames": 33075,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/ride-bell.mp3",
+    "sourceSHA256": "5045674e9f69dffa6cdcefb438d25cceb419d1268e61b02a08217d8ef9637252",
+    "sha256": "e2aef1d2de440ac6501dc4b2c76352c4d5afe7d5f49f3af9305dc4bc78b8bbfd",
+    "frames": 61740,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/snare-cross-stick.mp3",
+    "sourceSHA256": "f14dd19c397d66d3af23aaf5346c7ba9354738b107c89a8609fac464908fd458",
+    "sha256": "964552aeb0991a4e360df624f889bbfa08bf8c3dd67e70899722f8c28526eed6",
+    "frames": 19845,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/snare-rimshot.mp3",
+    "sourceSHA256": "09753fdacbadae393443a142f0b71daf276393e3e61d17bb8114e27ff8b828a0",
+    "sha256": "b89f7e347f5c50af8f8110681060b3fd9bf187708a7ed2b75b40958d55acd111",
+    "frames": 33075,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/hihat-pedal.mp3",
+    "sourceSHA256": "2714c7674c3e6d5d8bc3b9ecbab794d7bd26d97c85d478090d730a57f073825c",
+    "sha256": "f9b3fb2c442cc7c7572919c3f03324c3938d5b61e888725cbe12f53fa91d924f",
+    "frames": 19845,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/hihat-half.mp3",
+    "sourceSHA256": "b5126c2ba79cc84b31771f9ce12aa068dc5bf41b15d4a62255ad7c76b875ffbf",
+    "sha256": "de82c2e9246e845bf271bedc9e6d10415e9248462ea5dea4e680f54daca7946c",
+    "frames": 37485,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "vintage/crash-choke.mp3",
+    "sourceSHA256": "8b5ae8a4dba9da7268be681cf2d3a7ef521da39166732e9a60b491f34d01c04c",
+    "sha256": "d3a07a0f3cac73c3cf6b0663768dbab704aad13a0e8db002d765f9836cafd027",
+    "frames": 15435,
+    "leadingFrames": 0
+  },
+  {
+    "asset": "vintage/crash2-choke.mp3",
+    "sourceSHA256": "f3358108d01fa62c3bad955de0bfbf06960a524e9a1b286e65ac8bd587f67f04",
+    "sha256": "160865f0896d6bc2fd06b45fd495fff6ad1eefe851894b967fb86716cd296c89",
+    "frames": 15435,
+    "leadingFrames": 0
+  },
+  {
+    "asset": "vintage/china-choke.mp3",
+    "sourceSHA256": "e7546e4603f9d4bfecbd75aeadde3612b2fdf16a2491b4f79d11f11c5e8a49da",
+    "sha256": "9e30d07f3a44b8aa76600a25080aea2b9d677d969756db8cff532c3a0327d200",
+    "frames": 15435,
+    "leadingFrames": 0
+  },
+  {
+    "asset": "funk/crash-normal.mp3",
+    "sourceSHA256": "fcbb0fa213240dbb666104d91c46f24d59b33416f022890e271ac3e0bddbf8b3",
+    "sha256": "1b35c68a926e7ca086e28931709cf60b38b2b3aebee4cc03082ff8b3e1bf7a11",
+    "frames": 88200,
+    "leadingFrames": 7
+  },
+  {
+    "asset": "funk/crash-ghost.mp3",
+    "sourceSHA256": "cba4bb220226bc439ca215e499ccffda14e02ca574fbbc0b93346329cd6eb2a7",
+    "sha256": "4cfc3c38d6fd70df6c7636f133ad5521b8040501cbc0ddc0351dd786b752a2c5",
+    "frames": 88200,
+    "leadingFrames": 6
+  },
+  {
+    "asset": "funk/crash-accent.mp3",
+    "sourceSHA256": "dce23f42f47565e63c32730fe3edb1313a4012857a9a65e0f95ae022ea449392",
+    "sha256": "71a9347fafce1868e64f475fbe88e4354ab9c18716d6e486ae8c80a5ef648928",
+    "frames": 88200,
+    "leadingFrames": 10
+  },
+  {
+    "asset": "funk/crash2-normal.mp3",
+    "sourceSHA256": "1307b320f9900b82e60ba781f9900ce3c91686d4f692c1c45706d8b62a362c1b",
+    "sha256": "6659fd5f348e69622ea22698d6c64b23a7f4cb472b138ce6f12542069dac371c",
+    "frames": 88200,
+    "leadingFrames": 7
+  },
+  {
+    "asset": "funk/crash2-ghost.mp3",
+    "sourceSHA256": "5173bcbbdad114c44268ddef26763eead3a1e68cef5387ef90891c809d5dc0d2",
+    "sha256": "ceb11e2808a16f42b11c0a55319d7ebcf1bf6c02723ebc94d6ac67b3a65a017c",
+    "frames": 88200,
+    "leadingFrames": 4
+  },
+  {
+    "asset": "funk/crash2-accent.mp3",
+    "sourceSHA256": "30a8c3161e99cfa8f781cd636bfd291f1a617b93274cdf2d40f97370c39500c8",
+    "sha256": "1831488f5487982e3520e6afb01e0c263feb12cbfc27d820ce452a2f77600862",
+    "frames": 88200,
+    "leadingFrames": 11
+  },
+  {
+    "asset": "funk/china-normal.mp3",
+    "sourceSHA256": "c832fb5fb7b65541962b679611a2afcf6fe7137808c4f5038b69b8ede4b0fd21",
+    "sha256": "1a8fbe487d6e0e57c54d4da4c985b5e740de3fa846a153da21debd7a6bc30b48",
+    "frames": 79380,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "funk/china-ghost.mp3",
+    "sourceSHA256": "ce9b9379fc1b3c86ab4fc7f01034f87bd9a44b56d7ab2892b0b11143b212fccd",
+    "sha256": "42091422d4ace520c6fafd146b245d416f75c45c8cf124a8283256d804e9c0bb",
+    "frames": 79380,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "funk/china-accent.mp3",
+    "sourceSHA256": "864fbe161681eb7dc1087f7835d70803a42f25e913a2b537cfe3ed05241e99c2",
+    "sha256": "036bc5c066c4464fd8586484b3f9036ebb79461f0051d4ad3758e19d2ea689f1",
+    "frames": 79380,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "funk/hi-hat-open-normal.mp3",
+    "sourceSHA256": "e04b0f7acaa6908699ad0f87175f763207d6863a68280a15d4af6f080a3e75c0",
+    "sha256": "17cdf480514d7b50935370749544eaa9bf84fe63e0be9b43e2b4881b80f00231",
+    "frames": 52920,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "funk/hi-hat-open-ghost.mp3",
+    "sourceSHA256": "e98a7c62b59e76d62ae9aab3ed7f2292a6cedb41f7405959694c15057318ea2e",
+    "sha256": "66f7385b529e8a1904270d5f10294b5d4a895c252dfbaacd3d864fc080e009c6",
+    "frames": 52920,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "funk/hi-hat-open-accent.mp3",
+    "sourceSHA256": "c4a04edbd3eaf61ac6783cfd0e49b5a0af332e3d8d83a523436b726a8b89c45d",
+    "sha256": "96cc0bfe9f13b4898c451f49d55f8e453712ff463fea2ee6248efc5152074b06",
+    "frames": 52920,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "funk/hi-hat-closed-normal.mp3",
+    "sourceSHA256": "16f3e9c48c377dd2779137ed9b4cabac4fd7bc631b9000e74944d2c2fa025422",
+    "sha256": "f4c9620307eeca48ffad029f598dd7398ae3fed8a44d957d79169aa10cf55b89",
+    "frames": 22050,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "funk/hi-hat-closed-ghost.mp3",
+    "sourceSHA256": "985f45abf62d5a2f7662cefee05d8c8f1b0ce8a5807f9912c1c99809a24e7c34",
+    "sha256": "e95af009a9702e01a205869ab76cbc399defc3d0de725e01a1df9d5b2cd8f613",
+    "frames": 22050,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "funk/hi-hat-closed-accent.mp3",
+    "sourceSHA256": "f2af6f3af022cd445f90663015c0a8ccd7c9aed03b400b99e93266a0f5a25e31",
+    "sha256": "1f996eb111a9cbefde0e8bac82f4091388816b7d71e9da91009db6bea09eca7a",
+    "frames": 22050,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "funk/ride-normal.mp3",
+    "sourceSHA256": "aabbbd9de6c12235eb66fd813b9c622ec507fd9ef24d99409e43b97c43d67850",
+    "sha256": "9bed8c96e51dfd815b92356faae5c7a534c24ef17a4ba332a9ea51daa4e9941a",
+    "frames": 66150,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "funk/ride-ghost.mp3",
+    "sourceSHA256": "3a08548eb914b1faf420bfa9df407b0524d1f17eaccfaf5b10456a31695db320",
+    "sha256": "2485af2574d00272c5e4307289d2ba4ea58edc723e507cd90a961d4a0b3cc360",
+    "frames": 66150,
+    "leadingFrames": 4
+  },
+  {
+    "asset": "funk/ride-accent.mp3",
+    "sourceSHA256": "a940ac7592897deba72d819c1f1c13a3fc19024a79ddcfa68c4ad1a3f35ef8ac",
+    "sha256": "77cffc5ae1561ea7d171f86b0855ead48da1ede3947d421db83bd91dffdf23a5",
+    "frames": 66150,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "funk/tom1-normal.mp3",
+    "sourceSHA256": "c710958dd210eb85885260857313791394033fa31b1b447195d00ad5da17ed0d",
+    "sha256": "7721abd3431e7f9d1c8777e5619f118dfa0fc2f778e93a47481f1d53ab09139b",
+    "frames": 37485,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "funk/tom1-ghost.mp3",
+    "sourceSHA256": "78d592b18e4f6da44d2166b3c7235255e8dc7c415cf998cb0a7be0a9232b363b",
+    "sha256": "aadd9a4a3cbbb67111cf3905ee53fc5d269d5916f92417dea29b4b403a33fec6",
+    "frames": 37485,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "funk/tom1-accent.mp3",
+    "sourceSHA256": "94a01dc81a6aed22eee28894d05fe5dcb1095c17eee0c8227804e7a6d9d8d5f8",
+    "sha256": "98b10ca718b7ef13107d5d24da49ef629a36247122bd7d41ba280bb84d5bc233",
+    "frames": 37485,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "funk/tom2-normal.mp3",
+    "sourceSHA256": "941edc654d17d70ff73097b42b6cd44a21bd6ea5b990178e1b68e1877b92dc43",
+    "sha256": "4518de261248eef977bc65433d77d807591aa3825bad8fa8aa6bce9c6927f962",
+    "frames": 39690,
+    "leadingFrames": 5
+  },
+  {
+    "asset": "funk/tom2-ghost.mp3",
+    "sourceSHA256": "3553dbc4afa1fcb929d783eb8aafdc76cec6d00999399456fe2ab1ff3332757e",
+    "sha256": "0ecd11949b7dfca6711f2697f8ff070fb2147b9fa637d371518b6d4a892648c0",
+    "frames": 39690,
+    "leadingFrames": 6
+  },
+  {
+    "asset": "funk/tom2-accent.mp3",
+    "sourceSHA256": "7377be7d0b8998676c524493b0f0b973806edcebd6278f96a3b18d2d251895be",
+    "sha256": "5f7be29b10643994f9b35cc26e60b862e052ad122d9f251ed34af102cb92e655",
+    "frames": 39690,
+    "leadingFrames": 5
+  },
+  {
+    "asset": "funk/snare-normal.mp3",
+    "sourceSHA256": "860c96aac466b79beb7f1a0e742a98c406e8a763aaa233762e557922d003b0c8",
+    "sha256": "35c9213fab6cbb905df4dd98092578b533a23855e47c963ad203c44dc4215e68",
+    "frames": 30870,
+    "leadingFrames": 8
+  },
+  {
+    "asset": "funk/snare-ghost.mp3",
+    "sourceSHA256": "2a52c539753bd0a3ce6b296093cb8d6a8fb435a7fd7d1f29d6978c0c1bfa3367",
+    "sha256": "1a961d3c554b6acf3fc5d1b7e2ecaeb38f60d2648c3a789c0b86c3d2859ddf2c",
+    "frames": 30870,
+    "leadingFrames": 9
+  },
+  {
+    "asset": "funk/snare-accent.mp3",
+    "sourceSHA256": "a6b8e6b20d1a7e28e266c38b7581d262f28ee832cae3fb1a3e35f70f9d1815c4",
+    "sha256": "94d862f7077f8c7993f199be1c6c58f0ec33ab56374c0952dbf8c321f0a5ec9f",
+    "frames": 30870,
+    "leadingFrames": 3
+  },
+  {
+    "asset": "funk/tom3-normal.mp3",
+    "sourceSHA256": "34fcc2f6a737c0ee1092304aab73a4c55101ba809f80431b57523c6bcf9dac46",
+    "sha256": "1cb355d16276869591dfc51fc4610874dedc477072058914f34c57410aefced9",
+    "frames": 41895,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "funk/tom3-ghost.mp3",
+    "sourceSHA256": "1416f8bb044d61b6dc19db0f1fd81204045b6f2382ffb39a9dfb8d8ecf24549a",
+    "sha256": "54388ba6ec14a75ee77d4be33c1c811d30ab46b507b159be2d617e5ffb3eb019",
+    "frames": 41895,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "funk/tom3-accent.mp3",
+    "sourceSHA256": "d21b70066160706d38e77732284c5ca5ddccb500f996fff2b273cc8ca5f104cd",
+    "sha256": "93765087e474c3d84ca37c53d33ac6f88f273f60cd5d15ef892b8b81cf4f8b57",
+    "frames": 41895,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "funk/kick-normal.mp3",
+    "sourceSHA256": "481df78dc69f1a6dc72821e6083de1317208b750c2037aca840fbf65a6babe55",
+    "sha256": "72781dfdd857aa41bc44d87c389e82217443a1b41a3538a9471aa43d1e587933",
+    "frames": 33075,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "funk/kick-ghost.mp3",
+    "sourceSHA256": "b34d038511dd2068f72d82db5f9a87cc1a5dc0fcc69514a0e9a3832c38d4380b",
+    "sha256": "f671533e6914605d42d9a2f1e87947295e2ef2efbf66e04c8a3a7c6d53a0d372",
+    "frames": 33075,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "funk/kick-accent.mp3",
+    "sourceSHA256": "555549d2cbef41d23eea9a547b216eba66f3d651fa6d927c92c4c49fbe5c5ae5",
+    "sha256": "6b9cb0ee72e2fe7b52ecfcf6afed36bc8de5288554deb6058401bb221a2ac975",
+    "frames": 33075,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "funk/ride-bell.mp3",
+    "sourceSHA256": "0397d0aa15c31f0e4cb930b2324356578f7e9dad4b4f830e78b2acd2e62d7583",
+    "sha256": "190913dca212518fe25b14358565131e0190e8cac3adf2f5ee62909ca006060d",
+    "frames": 61740,
+    "leadingFrames": 1
+  },
+  {
+    "asset": "funk/snare-cross-stick.mp3",
+    "sourceSHA256": "ed1e76a583cb9693095bd613f602235215a0950a8383e5fe7f4619a6ae1d1a68",
+    "sha256": "578b700134a7ae046cb94894fd40daa3477e0a0cc4d9f07e3f968fe531ee6f07",
+    "frames": 19845,
+    "leadingFrames": 8
+  },
+  {
+    "asset": "funk/snare-rimshot.mp3",
+    "sourceSHA256": "7ba7897c4837f53a4b2a10f61b04252d31a9f01e3cd6f29de4a744af462aee5a",
+    "sha256": "760bf25ee310883396f568091e12bda3b22bfe3bf931ebb2b78f64c214919bda",
+    "frames": 33075,
+    "leadingFrames": 5
+  },
+  {
+    "asset": "funk/hihat-pedal.mp3",
+    "sourceSHA256": "d3ff0419e082c9f39b83ad0c714089f534e5e1978e22689d19007fe239ca8580",
+    "sha256": "6b68e0abc078021b29ec0ad7015493f11d8eee31f5001192d463c08352dc6bab",
+    "frames": 19845,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "funk/hihat-half.mp3",
+    "sourceSHA256": "a1a3a3a75c9851a4d6f50ac0ad04f9ad3419ecb8782f70d89239f451b2c95e0f",
+    "sha256": "fddcaed91f00a012d87d453964713565ee579eb14127d447ef3f496505de696b",
+    "frames": 37485,
+    "leadingFrames": 25
+  },
+  {
+    "asset": "funk/crash-choke.mp3",
+    "sourceSHA256": "d85e7a5de4b436103b1678f8378bcc353b8de80bd39cb588515acd35b76ed53c",
+    "sha256": "0a656da54fd1d7ff1d82184d19ba0592021ff790621b847c20edd27a763d68eb",
+    "frames": 10805,
+    "leadingFrames": 8
+  },
+  {
+    "asset": "funk/crash2-choke.mp3",
+    "sourceSHA256": "5905019ef67fa80dc83cb6a2791aa06663399340b132232f35c56cecc0a0a3e2",
+    "sha256": "cc06b55ae6c0b7cb447ec2591af491d9fb2e18dec53b4135e8357667e3eea867",
+    "frames": 10805,
+    "leadingFrames": 9
+  },
+  {
+    "asset": "funk/china-choke.mp3",
+    "sourceSHA256": "70230910f66f585e7e67eb0411a8baf40e4b206f49684872be87f739112df215",
+    "sha256": "1dd66c8179c1099b7a194c2ad08cc09ed46d52bcd51b4f73a017a6a581fb4aa5",
+    "frames": 15435,
+    "leadingFrames": 1
+  }
+]

@@ -1,0 +1,1609 @@
+{
+  "rock": {
+    "repository": "https://github.com/sfzinstruments/SMDrums",
+    "revision": "32cfbff5df7f33226dfd64d021a58beed8c71ba6",
+    "license": "Public Domain",
+    "licenseEvidence": "https://sfzinstruments.github.io/drums/sm_drums/",
+    "samples": {
+      "crash": {
+        "normal": "Samples/SMD Cymbals Stereo (Samples)/Crash (Samples)/Crash 16 (Samples)/RR1/11_Crash_16in_R_edge_RR1.wav",
+        "ghost": "Samples/SMD Cymbals Stereo (Samples)/Crash (Samples)/Crash 16 (Samples)/RR1/04_Crash_16in_R_edge_RR1.wav",
+        "accent": "Samples/SMD Cymbals Stereo (Samples)/Crash (Samples)/Crash 16 (Samples)/RR1/20_Crash_16in_R_edge_RR1.wav"
+      },
+      "crash2": {
+        "normal": "Samples/SMD Cymbals Stereo (Samples)/Crash (Samples)/Crash 17 (Samples)/RR1/12_Crash_17in_L_edge_RR1.wav",
+        "ghost": "Samples/SMD Cymbals Stereo (Samples)/Crash (Samples)/Crash 17 (Samples)/RR1/04_Crash_17in_L_edge_RR1.wav",
+        "accent": "Samples/SMD Cymbals Stereo (Samples)/Crash (Samples)/Crash 17 (Samples)/RR1/21_Crash_17in_L_edge_RR1.wav"
+      },
+      "china": {
+        "normal": "Samples/SMD Cymbals Stereo (Samples)/Crash (Samples)/China Cymbal (Samples)/RR1/03_China_RR1.wav",
+        "ghost": "Samples/SMD Cymbals Stereo (Samples)/Crash (Samples)/China Cymbal (Samples)/RR1/01_China_RR1.wav",
+        "accent": "Samples/SMD Cymbals Stereo (Samples)/Crash (Samples)/China Cymbal (Samples)/RR1/05_China_RR1.wav"
+      },
+      "hi-hat-open": {
+        "normal": "Samples/SMD Cymbals Stereo (Samples)/Hi-Hat (Samples)/03 Hat, Open/RR1/07_Hat_Open_RR1.wav",
+        "ghost": "Samples/SMD Cymbals Stereo (Samples)/Hi-Hat (Samples)/03 Hat, Open/RR1/03_Hat_Open_RR1.wav",
+        "accent": "Samples/SMD Cymbals Stereo (Samples)/Hi-Hat (Samples)/03 Hat, Open/RR1/13_Hat_Open_RR1.wav"
+      },
+      "hi-hat-closed": {
+        "normal": "Samples/SMD Cymbals Stereo (Samples)/Hi-Hat (Samples)/01 Hat Tight 1/RR1/25_Hat_Tight_Cnt_RR1.wav",
+        "ghost": "Samples/SMD Cymbals Stereo (Samples)/Hi-Hat (Samples)/01 Hat Tight 1/RR1/09_Hat_Tight_Cnt_RR1.wav",
+        "accent": "Samples/SMD Cymbals Stereo (Samples)/Hi-Hat (Samples)/01 Hat Tight 1/RR1/45_Hat_Tight_Cnt_RR1.wav"
+      },
+      "ride": {
+        "normal": "Samples/SMD Cymbals Stereo (Samples)/Ride (Samples)/Ride 20 (Samples)/RR1/12_Ride_20in_R_Cnt_Tip_RR1.wav",
+        "ghost": "Samples/SMD Cymbals Stereo (Samples)/Ride (Samples)/Ride 20 (Samples)/RR1/04_Ride_20in_R_Cnt_Tip_RR1.wav",
+        "accent": "Samples/SMD Cymbals Stereo (Samples)/Ride (Samples)/Ride 20 (Samples)/RR1/21_Ride_20in_R_Cnt_Tip_RR1.wav"
+      },
+      "tom1": {
+        "normal": "Samples/SMDrum Stereo (Samples)/Toms_Stereo/Tom1/RR1/13_Tom1_Stereo_RR1.wav",
+        "ghost": "Samples/SMDrum Stereo (Samples)/Toms_Stereo/Tom1/RR1/05_Tom1_Stereo_RR1.wav",
+        "accent": "Samples/SMDrum Stereo (Samples)/Toms_Stereo/Tom1/RR1/23_Tom1_Stereo_RR1.wav"
+      },
+      "tom2": {
+        "normal": "Samples/SMDrum Stereo (Samples)/Toms_Stereo/Tom2/RR1/16_Tom2_Stereo_RR1.wav",
+        "ghost": "Samples/SMDrum Stereo (Samples)/Toms_Stereo/Tom2/RR1/06_Tom2_Stereo_RR1.wav",
+        "accent": "Samples/SMDrum Stereo (Samples)/Toms_Stereo/Tom2/RR1/28_Tom2_Stereo_RR1.wav"
+      },
+      "snare": {
+        "normal": "Samples/SMDrum Stereo (Samples)/Snare65_Reg_Stereo/RR1/18_Snare65_Reg_Stereo_RR1.wav",
+        "ghost": "Samples/SMDrum Stereo (Samples)/Snare65_Reg_Stereo/RR1/06_Snare65_Reg_Stereo_RR1.wav",
+        "accent": "Samples/SMDrum Stereo (Samples)/Snare65_Reg_Stereo/RR1/31_Snare65_Reg_Stereo_RR1.wav"
+      },
+      "tom3": {
+        "normal": "Samples/SMDrum Stereo (Samples)/Toms_Stereo/Tom3/RR1/14_Tom3_Stereo_RR1.wav",
+        "ghost": "Samples/SMDrum Stereo (Samples)/Toms_Stereo/Tom3/RR1/05_Tom3_Stereo_RR1.wav",
+        "accent": "Samples/SMDrum Stereo (Samples)/Toms_Stereo/Tom3/RR1/24_Tom3_Stereo_RR1.wav"
+      },
+      "kick": {
+        "normal": "Samples/SMDrum Stereo (Samples)/Kik_Stereo/RR1/17_Kik_Stereo_RR1.wav",
+        "ghost": "Samples/SMDrum Stereo (Samples)/Kik_Stereo/RR1/06_Kik_Stereo_RR1.wav",
+        "accent": "Samples/SMDrum Stereo (Samples)/Kik_Stereo/RR1/29_Kik_Stereo_RR1.wav"
+      }
+    },
+    "articulations": {
+      "ride-bell": "Samples/SMD Cymbals Stereo (Samples)/Ride (Samples)/Ride 20 Bell (Samples)/RR1/16_Ride_Bell_20in_R_Tip_RR1.wav",
+      "snare-cross-stick": "Samples/SMDrum Stereo (Samples)/SideStick_Stereo/RR1/20_SideStick_Stereo_RR1.wav",
+      "snare-rimshot": "Samples/SMDrum Stereo (Samples)/RimShot_Stereo/RR1/08_RimShot_Stereo_RR1.wav",
+      "hihat-pedal": "Samples/SMD Cymbals Stereo (Samples)/Hi-Hat (Samples)/05 Hat, Foot/RR1/22_Hat_Foot_RR1.wav",
+      "hihat-half": "Samples/SMD Cymbals Stereo (Samples)/Hi-Hat (Samples)/02 Hat, Loose/RR1/25_Hat_Loose_Cnt_RR1.wav",
+      "crash-choke": {
+        "path": "Samples/SMD Cymbals Stereo (Samples)/Crash (Samples)/Crash 16 (Samples)/RR1/14_Crash_16in_R_edge_RR1.wav",
+        "choke": true
+      },
+      "crash2-choke": {
+        "path": "Samples/SMD Cymbals Stereo (Samples)/Crash (Samples)/Crash 17 (Samples)/RR1/15_Crash_17in_L_edge_RR1.wav",
+        "choke": true
+      },
+      "china-choke": {
+        "path": "Samples/SMD Cymbals Stereo (Samples)/Crash (Samples)/China Cymbal (Samples)/RR1/04_China_RR1.wav",
+        "choke": true
+      }
+    }
+  },
+  "rock-studio": {
+    "repository": "https://github.com/sfzinstruments/DrumGizmo.DRSKit",
+    "revision": "b01448990a31f722542f1812e56159a97a6a2a82",
+    "license": "CC-BY-4.0",
+    "licenseEvidence": "https://github.com/sfzinstruments/DrumGizmo.DRSKit/blob/b01448990a31f722542f1812e56159a97a6a2a82/LICENSE",
+    "samples": {
+      "crash": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Crash_left_shank/7-Crash_left_shank-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Crash_left_shank/7-Crash_left_shank-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Crash_left_shank/3-Crash_left_shank-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Crash_left_shank/3-Crash_left_shank-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Crash_left_shank/11-Crash_left_shank-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Crash_left_shank/11-Crash_left_shank-OHR.flac"
+          ]
+        }
+      },
+      "crash2": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Crash_right_shank/6-Crash_right_shank-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Crash_right_shank/6-Crash_right_shank-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Crash_right_shank/3-Crash_right_shank-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Crash_right_shank/3-Crash_right_shank-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Crash_right_shank/10-Crash_right_shank-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Crash_right_shank/10-Crash_right_shank-OHR.flac"
+          ]
+        }
+      },
+      "china": {
+        "normal": {
+          "repository": "https://github.com/sfzinstruments/DrumGizmo.MuldjordKit",
+          "revision": "fc165714974aa843125ce88597f341b31376e1d5",
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/China/6-China-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/China/6-China-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "repository": "https://github.com/sfzinstruments/DrumGizmo.MuldjordKit",
+          "revision": "fc165714974aa843125ce88597f341b31376e1d5",
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/China/3-China-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/China/3-China-OHR.flac"
+          ]
+        },
+        "accent": {
+          "repository": "https://github.com/sfzinstruments/DrumGizmo.MuldjordKit",
+          "revision": "fc165714974aa843125ce88597f341b31376e1d5",
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/China/9-China-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/China/9-China-OHR.flac"
+          ]
+        }
+      },
+      "hi-hat-open": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Hihat_open/8-Hihat_open-Hihat.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_open/8-Hihat_open-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_open/8-Hihat_open-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Hihat_open/4-Hihat_open-Hihat.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_open/4-Hihat_open-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_open/4-Hihat_open-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Hihat_open/13-Hihat_open-Hihat.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_open/13-Hihat_open-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_open/13-Hihat_open-OHR.flac"
+          ]
+        }
+      },
+      "hi-hat-closed": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Hihat_closed/10-Hihat_closed-Hihat.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_closed/10-Hihat_closed-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_closed/10-Hihat_closed-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Hihat_closed/4-Hihat_closed-Hihat.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_closed/4-Hihat_closed-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_closed/4-Hihat_closed-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Hihat_closed/17-Hihat_closed-Hihat.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_closed/17-Hihat_closed-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_closed/17-Hihat_closed-OHR.flac"
+          ]
+        }
+      },
+      "ride": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Ride_tip/7-Ride_tip-Ride.flac",
+            "DrumGizmo/DRSKit/Samples/Ride_tip/7-Ride_tip-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Ride_tip/7-Ride_tip-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Ride_tip/3-Ride_tip-Ride.flac",
+            "DrumGizmo/DRSKit/Samples/Ride_tip/3-Ride_tip-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Ride_tip/3-Ride_tip-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Ride_tip/11-Ride_tip-Ride.flac",
+            "DrumGizmo/DRSKit/Samples/Ride_tip/11-Ride_tip-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Ride_tip/11-Ride_tip-OHR.flac"
+          ]
+        }
+      },
+      "tom1": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Tom1/14-Tom1-Tom1.flac",
+            "DrumGizmo/DRSKit/Samples/Tom1/14-Tom1-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Tom1/14-Tom1-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Tom1/6-Tom1-Tom1.flac",
+            "DrumGizmo/DRSKit/Samples/Tom1/6-Tom1-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Tom1/6-Tom1-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Tom1/23-Tom1-Tom1.flac",
+            "DrumGizmo/DRSKit/Samples/Tom1/23-Tom1-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Tom1/23-Tom1-OHR.flac"
+          ]
+        }
+      },
+      "tom2": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Tom2/11-Tom2-Tom2.flac",
+            "DrumGizmo/DRSKit/Samples/Tom2/11-Tom2-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Tom2/11-Tom2-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Tom2/5-Tom2-Tom2.flac",
+            "DrumGizmo/DRSKit/Samples/Tom2/5-Tom2-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Tom2/5-Tom2-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Tom2/17-Tom2-Tom2.flac",
+            "DrumGizmo/DRSKit/Samples/Tom2/17-Tom2-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Tom2/17-Tom2-OHR.flac"
+          ]
+        }
+      },
+      "snare": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Snare/28-Snare-Snare_top.flac",
+            "DrumGizmo/DRSKit/Samples/Snare/28-Snare-Snare_bottom.flac",
+            "DrumGizmo/DRSKit/Samples/Snare/28-Snare-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Snare/28-Snare-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Snare/10-Snare-Snare_top.flac",
+            "DrumGizmo/DRSKit/Samples/Snare/10-Snare-Snare_bottom.flac",
+            "DrumGizmo/DRSKit/Samples/Snare/10-Snare-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Snare/10-Snare-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Snare/46-Snare-Snare_top.flac",
+            "DrumGizmo/DRSKit/Samples/Snare/46-Snare-Snare_bottom.flac",
+            "DrumGizmo/DRSKit/Samples/Snare/46-Snare-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Snare/46-Snare-OHR.flac"
+          ]
+        }
+      },
+      "tom3": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Tom3/11-Tom3-Tom3.flac",
+            "DrumGizmo/DRSKit/Samples/Tom3/11-Tom3-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Tom3/11-Tom3-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Tom3/5-Tom3-Tom3.flac",
+            "DrumGizmo/DRSKit/Samples/Tom3/5-Tom3-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Tom3/5-Tom3-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Tom3/17-Tom3-Tom3.flac",
+            "DrumGizmo/DRSKit/Samples/Tom3/17-Tom3-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Tom3/17-Tom3-OHR.flac"
+          ]
+        }
+      },
+      "kick": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Kdrum_with_contact/13-Kdrum_with_contact-Kdrum_front.flac",
+            "DrumGizmo/DRSKit/Samples/Kdrum_with_contact/13-Kdrum_with_contact-Kdrum_back.flac",
+            "DrumGizmo/DRSKit/Samples/Kdrum_with_contact/13-Kdrum_with_contact-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Kdrum_with_contact/13-Kdrum_with_contact-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Kdrum_with_contact/5-Kdrum_with_contact-Kdrum_front.flac",
+            "DrumGizmo/DRSKit/Samples/Kdrum_with_contact/5-Kdrum_with_contact-Kdrum_back.flac",
+            "DrumGizmo/DRSKit/Samples/Kdrum_with_contact/5-Kdrum_with_contact-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Kdrum_with_contact/5-Kdrum_with_contact-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Kdrum_with_contact/21-Kdrum_with_contact-Kdrum_front.flac",
+            "DrumGizmo/DRSKit/Samples/Kdrum_with_contact/21-Kdrum_with_contact-Kdrum_back.flac",
+            "DrumGizmo/DRSKit/Samples/Kdrum_with_contact/21-Kdrum_with_contact-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Kdrum_with_contact/21-Kdrum_with_contact-OHR.flac"
+          ]
+        }
+      }
+    },
+    "articulations": {
+      "ride-bell": {
+        "mix": [
+          "DrumGizmo/DRSKit/Samples/Ride_tip_bell/8-Ride_tip_bell-Ride.flac",
+          "DrumGizmo/DRSKit/Samples/Ride_tip_bell/8-Ride_tip_bell-OHL.flac",
+          "DrumGizmo/DRSKit/Samples/Ride_tip_bell/8-Ride_tip_bell-OHR.flac"
+        ]
+      },
+      "snare-cross-stick": {
+        "mix": [
+          "DrumGizmo/DRSKit/Samples/Snare_rest/7-Snare_rest-Snare_top.flac",
+          "DrumGizmo/DRSKit/Samples/Snare_rest/7-Snare_rest-OHL.flac",
+          "DrumGizmo/DRSKit/Samples/Snare_rest/7-Snare_rest-OHR.flac"
+        ]
+      },
+      "snare-rimshot": {
+        "mix": [
+          "DrumGizmo/DRSKit/Samples/Snare_rim/8-Snare_rim-Snare_top.flac",
+          "DrumGizmo/DRSKit/Samples/Snare_rim/8-Snare_rim-Snare_bottom.flac",
+          "DrumGizmo/DRSKit/Samples/Snare_rim/8-Snare_rim-OHL.flac",
+          "DrumGizmo/DRSKit/Samples/Snare_rim/8-Snare_rim-OHR.flac"
+        ]
+      },
+      "hihat-pedal": {
+        "mix": [
+          "DrumGizmo/DRSKit/Samples/Hihat_foot/6-Hihat_foot-Hihat.flac",
+          "DrumGizmo/DRSKit/Samples/Hihat_foot/6-Hihat_foot-OHL.flac",
+          "DrumGizmo/DRSKit/Samples/Hihat_foot/6-Hihat_foot-OHR.flac"
+        ]
+      },
+      "hihat-half": {
+        "mix": [
+          "DrumGizmo/DRSKit/Samples/Hihat_semi_open/8-Hihat_semi_open-Hihat.flac",
+          "DrumGizmo/DRSKit/Samples/Hihat_semi_open/8-Hihat_semi_open-OHL.flac",
+          "DrumGizmo/DRSKit/Samples/Hihat_semi_open/8-Hihat_semi_open-OHR.flac"
+        ]
+      },
+      "crash-choke": {
+        "mix": [
+          "DrumGizmo/DRSKit/Samples/Crash_left_shank/8-Crash_left_shank-OHL.flac",
+          "DrumGizmo/DRSKit/Samples/Crash_left_shank/8-Crash_left_shank-OHR.flac"
+        ],
+        "choke": true
+      },
+      "crash2-choke": {
+        "mix": [
+          "DrumGizmo/DRSKit/Samples/Crash_right_shank/7-Crash_right_shank-OHL.flac",
+          "DrumGizmo/DRSKit/Samples/Crash_right_shank/7-Crash_right_shank-OHR.flac"
+        ],
+        "choke": true
+      },
+      "china-choke": {
+        "repository": "https://github.com/sfzinstruments/DrumGizmo.MuldjordKit",
+        "revision": "fc165714974aa843125ce88597f341b31376e1d5",
+        "mix": [
+          "DrumGizmo/MuldjordKit/Samples/China/7-China-OHL.flac",
+          "DrumGizmo/MuldjordKit/Samples/China/7-China-OHR.flac"
+        ],
+        "choke": true
+      }
+    }
+  },
+  "rock-metal": {
+    "repository": "https://github.com/sfzinstruments/DrumGizmo.MuldjordKit",
+    "revision": "fc165714974aa843125ce88597f341b31376e1d5",
+    "license": "CC-BY-4.0",
+    "licenseEvidence": "https://github.com/sfzinstruments/DrumGizmo.MuldjordKit/blob/fc165714974aa843125ce88597f341b31376e1d5/LICENSE",
+    "samples": {
+      "crash": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/CrashL/6-CrashL-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/CrashL/6-CrashL-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/CrashL/3-CrashL-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/CrashL/3-CrashL-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/CrashL/9-CrashL-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/CrashL/9-CrashL-OHR.flac"
+          ]
+        }
+      },
+      "crash2": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/CrashR/6-CrashR-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/CrashR/6-CrashR-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/CrashR/3-CrashR-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/CrashR/3-CrashR-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/CrashR/10-CrashR-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/CrashR/10-CrashR-OHR.flac"
+          ]
+        }
+      },
+      "china": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/China/7-China-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/China/7-China-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/China/3-China-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/China/3-China-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/China/10-China-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/China/10-China-OHR.flac"
+          ]
+        }
+      },
+      "hi-hat-open": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/HihatOpen/11-HihatOpen-Hihat.flac",
+            "DrumGizmo/MuldjordKit/Samples/HihatOpen/11-HihatOpen-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/HihatOpen/11-HihatOpen-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/HihatOpen/5-HihatOpen-Hihat.flac",
+            "DrumGizmo/MuldjordKit/Samples/HihatOpen/5-HihatOpen-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/HihatOpen/5-HihatOpen-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/HihatOpen/17-HihatOpen-Hihat.flac",
+            "DrumGizmo/MuldjordKit/Samples/HihatOpen/17-HihatOpen-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/HihatOpen/17-HihatOpen-OHR.flac"
+          ]
+        }
+      },
+      "hi-hat-closed": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/HihatClosed/13-HihatClosed-Hihat.flac",
+            "DrumGizmo/MuldjordKit/Samples/HihatClosed/13-HihatClosed-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/HihatClosed/13-HihatClosed-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/HihatClosed/5-HihatClosed-Hihat.flac",
+            "DrumGizmo/MuldjordKit/Samples/HihatClosed/5-HihatClosed-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/HihatClosed/5-HihatClosed-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/HihatClosed/21-HihatClosed-Hihat.flac",
+            "DrumGizmo/MuldjordKit/Samples/HihatClosed/21-HihatClosed-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/HihatClosed/21-HihatClosed-OHR.flac"
+          ]
+        }
+      },
+      "ride": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/RideR/6-RideR-RideR.flac",
+            "DrumGizmo/MuldjordKit/Samples/RideR/6-RideR-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/RideR/6-RideR-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/RideR/3-RideR-RideR.flac",
+            "DrumGizmo/MuldjordKit/Samples/RideR/3-RideR-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/RideR/3-RideR-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/RideR/9-RideR-RideR.flac",
+            "DrumGizmo/MuldjordKit/Samples/RideR/9-RideR-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/RideR/9-RideR-OHR.flac"
+          ]
+        }
+      },
+      "tom1": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/Tom1/6-Tom1-Tom1.flac",
+            "DrumGizmo/MuldjordKit/Samples/Tom1/6-Tom1-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/Tom1/6-Tom1-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/Tom1/3-Tom1-Tom1.flac",
+            "DrumGizmo/MuldjordKit/Samples/Tom1/3-Tom1-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/Tom1/3-Tom1-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/Tom1/9-Tom1-Tom1.flac",
+            "DrumGizmo/MuldjordKit/Samples/Tom1/9-Tom1-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/Tom1/9-Tom1-OHR.flac"
+          ]
+        }
+      },
+      "tom2": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/Tom2/6-Tom2-Tom2.flac",
+            "DrumGizmo/MuldjordKit/Samples/Tom2/6-Tom2-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/Tom2/6-Tom2-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/Tom2/3-Tom2-Tom2.flac",
+            "DrumGizmo/MuldjordKit/Samples/Tom2/3-Tom2-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/Tom2/3-Tom2-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/Tom2/10-Tom2-Tom2.flac",
+            "DrumGizmo/MuldjordKit/Samples/Tom2/10-Tom2-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/Tom2/10-Tom2-OHR.flac"
+          ]
+        }
+      },
+      "snare": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/Snare/34-Snare-Snare_top.flac",
+            "DrumGizmo/MuldjordKit/Samples/Snare/34-Snare-Snare_bottom.flac",
+            "DrumGizmo/MuldjordKit/Samples/Snare/34-Snare-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/Snare/34-Snare-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/Snare/12-Snare-Snare_top.flac",
+            "DrumGizmo/MuldjordKit/Samples/Snare/12-Snare-Snare_bottom.flac",
+            "DrumGizmo/MuldjordKit/Samples/Snare/12-Snare-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/Snare/12-Snare-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/Snare/54-Snare-Snare_top.flac",
+            "DrumGizmo/MuldjordKit/Samples/Snare/54-Snare-Snare_bottom.flac",
+            "DrumGizmo/MuldjordKit/Samples/Snare/54-Snare-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/Snare/54-Snare-OHR.flac"
+          ]
+        }
+      },
+      "tom3": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/Tom4/7-Tom4-Tom4.flac",
+            "DrumGizmo/MuldjordKit/Samples/Tom4/7-Tom4-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/Tom4/7-Tom4-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/Tom4/3-Tom4-Tom4.flac",
+            "DrumGizmo/MuldjordKit/Samples/Tom4/3-Tom4-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/Tom4/3-Tom4-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/Tom4/11-Tom4-Tom4.flac",
+            "DrumGizmo/MuldjordKit/Samples/Tom4/11-Tom4-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/Tom4/11-Tom4-OHR.flac"
+          ]
+        }
+      },
+      "kick": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/KdrumL/16-KdrumL-KdrumL.flac",
+            "DrumGizmo/MuldjordKit/Samples/KdrumL/16-KdrumL-Trigger.flac",
+            "DrumGizmo/MuldjordKit/Samples/KdrumL/16-KdrumL-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/KdrumL/16-KdrumL-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/KdrumL/6-KdrumL-KdrumL.flac",
+            "DrumGizmo/MuldjordKit/Samples/KdrumL/6-KdrumL-Trigger.flac",
+            "DrumGizmo/MuldjordKit/Samples/KdrumL/6-KdrumL-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/KdrumL/6-KdrumL-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/MuldjordKit/Samples/KdrumL/24-KdrumL-KdrumL.flac",
+            "DrumGizmo/MuldjordKit/Samples/KdrumL/24-KdrumL-Trigger.flac",
+            "DrumGizmo/MuldjordKit/Samples/KdrumL/24-KdrumL-OHL.flac",
+            "DrumGizmo/MuldjordKit/Samples/KdrumL/24-KdrumL-OHR.flac"
+          ]
+        }
+      }
+    },
+    "articulations": {
+      "ride-bell": {
+        "mix": [
+          "DrumGizmo/MuldjordKit/Samples/RideRBell/6-RideRBell-RideR.flac",
+          "DrumGizmo/MuldjordKit/Samples/RideRBell/6-RideRBell-OHL.flac",
+          "DrumGizmo/MuldjordKit/Samples/RideRBell/6-RideRBell-OHR.flac"
+        ]
+      },
+      "snare-cross-stick": {
+        "mix": [
+          "DrumGizmo/MuldjordKit/Samples/SnareRest/5-SnareRest-Snare_top.flac",
+          "DrumGizmo/MuldjordKit/Samples/SnareRest/5-SnareRest-OHL.flac",
+          "DrumGizmo/MuldjordKit/Samples/SnareRest/5-SnareRest-OHR.flac"
+        ]
+      },
+      "snare-rimshot": {
+        "mix": [
+          "DrumGizmo/MuldjordKit/Samples/Snare/56-Snare-Snare_top.flac",
+          "DrumGizmo/MuldjordKit/Samples/Snare/56-Snare-Snare_bottom.flac",
+          "DrumGizmo/MuldjordKit/Samples/Snare/56-Snare-OHL.flac",
+          "DrumGizmo/MuldjordKit/Samples/Snare/56-Snare-OHR.flac"
+        ]
+      },
+      "hihat-pedal": {
+        "repository": "https://github.com/sfzinstruments/DrumGizmo.DRSKit",
+        "revision": "b01448990a31f722542f1812e56159a97a6a2a82",
+        "mix": [
+          "DrumGizmo/DRSKit/Samples/Hihat_foot/7-Hihat_foot-Hihat.flac",
+          "DrumGizmo/DRSKit/Samples/Hihat_foot/7-Hihat_foot-OHL.flac",
+          "DrumGizmo/DRSKit/Samples/Hihat_foot/7-Hihat_foot-OHR.flac"
+        ]
+      },
+      "hihat-half": {
+        "mix": [
+          "DrumGizmo/MuldjordKit/Samples/HihatOpen/7-HihatOpen-Hihat.flac",
+          "DrumGizmo/MuldjordKit/Samples/HihatOpen/7-HihatOpen-OHL.flac",
+          "DrumGizmo/MuldjordKit/Samples/HihatOpen/7-HihatOpen-OHR.flac"
+        ]
+      },
+      "crash-choke": {
+        "mix": [
+          "DrumGizmo/MuldjordKit/Samples/CrashL/7-CrashL-OHL.flac",
+          "DrumGizmo/MuldjordKit/Samples/CrashL/7-CrashL-OHR.flac"
+        ],
+        "choke": true
+      },
+      "crash2-choke": {
+        "mix": [
+          "DrumGizmo/MuldjordKit/Samples/CrashR/7-CrashR-OHL.flac",
+          "DrumGizmo/MuldjordKit/Samples/CrashR/7-CrashR-OHR.flac"
+        ],
+        "choke": true
+      },
+      "china-choke": {
+        "mix": [
+          "DrumGizmo/MuldjordKit/Samples/China/8-China-OHL.flac",
+          "DrumGizmo/MuldjordKit/Samples/China/8-China-OHR.flac"
+        ],
+        "choke": true
+      }
+    }
+  },
+  "jazz": {
+    "repository": "https://github.com/sfzinstruments/virtuosity_drums",
+    "revision": "9f04cf9a734527edfbb0a4eee1f674e45bbf71bc",
+    "license": "CC0-1.0",
+    "licenseEvidence": "https://github.com/sfzinstruments/virtuosity_drums/blob/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/LICENSE",
+    "samples": {
+      "crash": {
+        "normal": "Samples/mid/crash/mid_crash_crash_vl2_rr1.flac",
+        "ghost": "Samples/mid/crash/mid_crash_crash_vl1_rr1.flac",
+        "accent": "Samples/mid/crash/mid_crash_crash_vl3_rr1.flac"
+      },
+      "crash2": {
+        "normal": "Samples/mid/flatride/mid_flatride_crash_vl2.flac",
+        "ghost": "Samples/mid/flatride/mid_flatride_crash_vl1.flac",
+        "accent": "Samples/mid/flatride/mid_flatride_crash_vl4.flac"
+      },
+      "china": {
+        "normal": {
+          "repository": "https://github.com/sfzinstruments/karoryfer.swirly-drums",
+          "revision": "c40dafe0011cb2e54c0c220ff0fa308a11fc60f5",
+          "path": "Samples/china/china_vl6_rr1.wav"
+        },
+        "ghost": {
+          "repository": "https://github.com/sfzinstruments/karoryfer.swirly-drums",
+          "revision": "c40dafe0011cb2e54c0c220ff0fa308a11fc60f5",
+          "path": "Samples/china/china_vl2_rr1.wav"
+        },
+        "accent": {
+          "repository": "https://github.com/sfzinstruments/karoryfer.swirly-drums",
+          "revision": "c40dafe0011cb2e54c0c220ff0fa308a11fc60f5",
+          "path": "Samples/china/china_vl10_rr1.wav"
+        }
+      },
+      "hi-hat-open": {
+        "normal": "Samples/mid/hh/mid_hh_open_vl2_rr1.flac",
+        "ghost": "Samples/mid/hh/mid_hh_open_vl1_rr1.flac",
+        "accent": "Samples/mid/hh/mid_hh_open_vl4_rr1.flac"
+      },
+      "hi-hat-closed": {
+        "normal": "Samples/mid/hh/mid_hh_closed_vl2_rr1.flac",
+        "ghost": "Samples/mid/hh/mid_hh_closed_vl1_rr1.flac",
+        "accent": "Samples/mid/hh/mid_hh_closed_vl4_rr1.flac"
+      },
+      "ride": {
+        "normal": "Samples/mid/ride/mid_ride_ride_vl2_rr1.flac",
+        "ghost": "Samples/mid/ride/mid_ride_ride_vl1_rr1.flac",
+        "accent": "Samples/mid/ride/mid_ride_ride_vl3_rr1.flac"
+      },
+      "tom1": {
+        "normal": "Samples/mid/htom/mid_htom_center_vl8.flac",
+        "ghost": "Samples/mid/htom/mid_htom_center_vl3.flac",
+        "accent": "Samples/mid/htom/mid_htom_center_vl15.flac"
+      },
+      "tom2": {
+        "normal": "Samples/mid/ltom/mid_ltom_offcenter_vl6.flac",
+        "ghost": "Samples/mid/ltom/mid_ltom_offcenter_vl2.flac",
+        "accent": "Samples/mid/ltom/mid_ltom_offcenter_vl11.flac"
+      },
+      "snare": {
+        "normal": "Samples/mid/snare/mid_snare_center_vl19.flac",
+        "ghost": "Samples/mid/snare/mid_snare_center_vl7.flac",
+        "accent": "Samples/mid/snare/mid_snare_center_vl33.flac"
+      },
+      "tom3": {
+        "normal": {
+          "path": "Samples/mid/ltom/mid_ltom_center_vl8.flac",
+          "pitchRate": 39289
+        },
+        "ghost": {
+          "path": "Samples/mid/ltom/mid_ltom_center_vl3.flac",
+          "pitchRate": 39289
+        },
+        "accent": {
+          "path": "Samples/mid/ltom/mid_ltom_center_vl15.flac",
+          "pitchRate": 39289
+        }
+      },
+      "kick": {
+        "normal": "Samples/mid/kick/mid_kick_snon_vl2_rr1.flac",
+        "ghost": "Samples/mid/kick/mid_kick_snon_vl1_rr1.flac",
+        "accent": "Samples/mid/kick/mid_kick_snon_vl4_rr1.flac"
+      }
+    },
+    "articulations": {
+      "ride-bell": "Samples/mid/ride/mid_ride_bell_vl2_rr1.flac",
+      "snare-cross-stick": "Samples/mid/snare/mid_snare_crossstick_vl11.flac",
+      "snare-rimshot": "Samples/mid/snare/mid_snare_rimshot_vl9.flac",
+      "hihat-pedal": "Samples/mid/hh/mid_hh_pedal_vl2_rr1.flac",
+      "hihat-half": "Samples/mid/hh/mid_hh_half_vl2_rr1.flac",
+      "crash-choke": {
+        "path": "Samples/mid/crash/mid_crash_crash_vl2_rr2.flac",
+        "choke": true
+      },
+      "crash2-choke": {
+        "path": "Samples/mid/flatride/mid_flatride_crash_vl3.flac",
+        "choke": true
+      },
+      "china-choke": {
+        "repository": "https://github.com/sfzinstruments/karoryfer.swirly-drums",
+        "revision": "c40dafe0011cb2e54c0c220ff0fa308a11fc60f5",
+        "path": "Samples/china/china_vl7_rr1.wav",
+        "choke": true
+      }
+    }
+  },
+  "jazz-brush": {
+    "repository": "https://github.com/sfzinstruments/karoryfer.swirly-drums",
+    "revision": "c40dafe0011cb2e54c0c220ff0fa308a11fc60f5",
+    "license": "CC0-1.0",
+    "licenseEvidence": "https://github.com/sfzinstruments/karoryfer.swirly-drums/blob/c40dafe0011cb2e54c0c220ff0fa308a11fc60f5/license",
+    "samples": {
+      "crash": {
+        "normal": "Samples/crash/crash_vl6_rr1.wav",
+        "ghost": "Samples/crash/crash_vl2_rr1.wav",
+        "accent": "Samples/crash/crash_vl10_rr1.wav"
+      },
+      "crash2": {
+        "normal": "Samples/crash_broken/crash_vl6_rr1.wav",
+        "ghost": "Samples/crash_broken/crash_vl2_rr1.wav",
+        "accent": "Samples/crash_broken/crash_vl10_rr1.wav"
+      },
+      "china": {
+        "normal": "Samples/china/china_vl6_rr2.wav",
+        "ghost": "Samples/china/china_vl2_rr2.wav",
+        "accent": "Samples/china/china_vl10_rr2.wav"
+      },
+      "hi-hat-open": {
+        "normal": "Samples/hat_open/hh_open_vl6_rr1.wav",
+        "ghost": "Samples/hat_open/hh_open_vl2_rr1.wav",
+        "accent": "Samples/hat_open/hh_open_vl10_rr1.wav"
+      },
+      "hi-hat-closed": {
+        "normal": "Samples/hat_closed/hh_closed_vl6_rr1.wav",
+        "ghost": "Samples/hat_closed/hh_closed_vl2_rr1.wav",
+        "accent": "Samples/hat_closed/hh_closed_vl10_rr1.wav"
+      },
+      "ride": {
+        "normal": "Samples/ride/ride_vl6_rr1.wav",
+        "ghost": "Samples/ride/ride_vl2_rr1.wav",
+        "accent": "Samples/ride/ride_vl10_rr1.wav"
+      },
+      "tom1": {
+        "normal": "Samples/tom_vhi/tom_vhi_vl5_rr1.wav",
+        "ghost": "Samples/tom_vhi/tom_vhi_vl2_rr1.wav",
+        "accent": "Samples/tom_vhi/tom_vhi_vl9_rr1.wav"
+      },
+      "tom2": {
+        "normal": "Samples/tom_mhi/tom_mhi_vl5_rr1.wav",
+        "ghost": "Samples/tom_mhi/tom_mhi_vl2_rr1.wav",
+        "accent": "Samples/tom_mhi/tom_mhi_vl10_rr1.wav"
+      },
+      "snare": {
+        "normal": {
+          "mix": [
+            "Samples/snare_main/snare_hit_vl6_rr1_top.wav",
+            "Samples/snare_main/snare_hit_vl6_rr1_btm.wav"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "Samples/snare_main/snare_hit_vl2_rr1_top.wav",
+            "Samples/snare_main/snare_hit_vl2_rr1_btm.wav"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "Samples/snare_main/snare_hit_vl10_rr1_top.wav",
+            "Samples/snare_main/snare_hit_vl10_rr1_btm.wav"
+          ]
+        }
+      },
+      "tom3": {
+        "normal": "Samples/tom_floor/tom_floor_vl6_rr1.wav",
+        "ghost": "Samples/tom_floor/tom_floor_vl2_rr1.wav",
+        "accent": "Samples/tom_floor/tom_floor_vl10_rr1.wav"
+      },
+      "kick": {
+        "normal": {
+          "mix": [
+            "Samples/marching_kick/marching_kick_vl10_rr1_beater.wav",
+            "Samples/marching_kick/marching_kick_vl10_rr1_reso.wav"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "Samples/marching_kick/marching_kick_vl4_rr1_beater.wav",
+            "Samples/marching_kick/marching_kick_vl4_rr1_reso.wav"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "Samples/marching_kick/marching_kick_vl18_rr1_beater.wav",
+            "Samples/marching_kick/marching_kick_vl18_rr1_reso.wav"
+          ]
+        }
+      }
+    },
+    "articulations": {
+      "ride-bell": {
+        "repository": "https://github.com/sfzinstruments/virtuosity_drums",
+        "revision": "9f04cf9a734527edfbb0a4eee1f674e45bbf71bc",
+        "path": "Samples/mid/ride/mid_ride_bell_vl1_rr2.flac"
+      },
+      "snare-cross-stick": {
+        "mix": [
+          "Samples/snare_edge/snare_edge_vl7_rr1_top.wav",
+          "Samples/snare_edge/snare_edge_vl7_rr1_btm.wav"
+        ]
+      },
+      "snare-rimshot": {
+        "mix": [
+          "Samples/snare_dig/snare_dig_vl10_rr1_top.wav",
+          "Samples/snare_dig/snare_dig_vl10_rr1_btm.wav"
+        ]
+      },
+      "hihat-pedal": "Samples/hat_foot/hh_foot_vl6_rr1.wav",
+      "hihat-half": "Samples/hat_half/hh_half_vl6_rr1.wav",
+      "crash-choke": {
+        "path": "Samples/crash/crash_vl7_rr2.wav",
+        "choke": true
+      },
+      "crash2-choke": {
+        "path": "Samples/crash_broken/crash_vl7_rr2.wav",
+        "choke": true
+      },
+      "china-choke": {
+        "path": "Samples/china/china_vl7_rr2.wav",
+        "choke": true
+      }
+    }
+  },
+  "jazz-club": {
+    "repository": "https://github.com/sfzinstruments/DrumGizmo.DRSKit",
+    "revision": "b01448990a31f722542f1812e56159a97a6a2a82",
+    "license": "CC-BY-4.0",
+    "licenseEvidence": "https://github.com/sfzinstruments/DrumGizmo.DRSKit/blob/b01448990a31f722542f1812e56159a97a6a2a82/LICENSE",
+    "samples": {
+      "crash": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Crash_left_whisker/5-Crash_left_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Crash_left_whisker/5-Crash_left_whisker-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Crash_left_whisker/2-Crash_left_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Crash_left_whisker/2-Crash_left_whisker-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Crash_left_whisker/9-Crash_left_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Crash_left_whisker/9-Crash_left_whisker-OHR.flac"
+          ]
+        }
+      },
+      "crash2": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Crash_right_whisker/5-Crash_right_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Crash_right_whisker/5-Crash_right_whisker-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Crash_right_whisker/2-Crash_right_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Crash_right_whisker/2-Crash_right_whisker-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Crash_right_whisker/9-Crash_right_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Crash_right_whisker/9-Crash_right_whisker-OHR.flac"
+          ]
+        }
+      },
+      "china": {
+        "normal": {
+          "repository": "https://github.com/sfzinstruments/karoryfer.swirly-drums",
+          "revision": "c40dafe0011cb2e54c0c220ff0fa308a11fc60f5",
+          "path": "Samples/china/china_vl5_rr3.wav"
+        },
+        "ghost": {
+          "repository": "https://github.com/sfzinstruments/karoryfer.swirly-drums",
+          "revision": "c40dafe0011cb2e54c0c220ff0fa308a11fc60f5",
+          "path": "Samples/china/china_vl2_rr3.wav"
+        },
+        "accent": {
+          "repository": "https://github.com/sfzinstruments/karoryfer.swirly-drums",
+          "revision": "c40dafe0011cb2e54c0c220ff0fa308a11fc60f5",
+          "path": "Samples/china/china_vl9_rr3.wav"
+        }
+      },
+      "hi-hat-open": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Hihat_open_whisker/7-Hihat_open_whisker-Hihat.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_open_whisker/7-Hihat_open_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_open_whisker/7-Hihat_open_whisker-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Hihat_open_whisker/3-Hihat_open_whisker-Hihat.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_open_whisker/3-Hihat_open_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_open_whisker/3-Hihat_open_whisker-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Hihat_open_whisker/12-Hihat_open_whisker-Hihat.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_open_whisker/12-Hihat_open_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_open_whisker/12-Hihat_open_whisker-OHR.flac"
+          ]
+        }
+      },
+      "hi-hat-closed": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Hihat_closed_whisker/6-Hihat_closed_whisker-Hihat.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_closed_whisker/6-Hihat_closed_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_closed_whisker/6-Hihat_closed_whisker-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Hihat_closed_whisker/3-Hihat_closed_whisker-Hihat.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_closed_whisker/3-Hihat_closed_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_closed_whisker/3-Hihat_closed_whisker-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Hihat_closed_whisker/11-Hihat_closed_whisker-Hihat.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_closed_whisker/11-Hihat_closed_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Hihat_closed_whisker/11-Hihat_closed_whisker-OHR.flac"
+          ]
+        }
+      },
+      "ride": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Ride_tip_chain/6-Ride_tip_chain-Ride.flac",
+            "DrumGizmo/DRSKit/Samples/Ride_tip_chain/6-Ride_tip_chain-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Ride_tip_chain/6-Ride_tip_chain-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Ride_tip_chain/2-Ride_tip_chain-Ride.flac",
+            "DrumGizmo/DRSKit/Samples/Ride_tip_chain/2-Ride_tip_chain-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Ride_tip_chain/2-Ride_tip_chain-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Ride_tip_chain/10-Ride_tip_chain-Ride.flac",
+            "DrumGizmo/DRSKit/Samples/Ride_tip_chain/10-Ride_tip_chain-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Ride_tip_chain/10-Ride_tip_chain-OHR.flac"
+          ]
+        }
+      },
+      "tom1": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Tom1_whisker/6-Tom1_whisker-Tom1.flac",
+            "DrumGizmo/DRSKit/Samples/Tom1_whisker/6-Tom1_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Tom1_whisker/6-Tom1_whisker-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Tom1_whisker/3-Tom1_whisker-Tom1.flac",
+            "DrumGizmo/DRSKit/Samples/Tom1_whisker/3-Tom1_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Tom1_whisker/3-Tom1_whisker-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Tom1_whisker/10-Tom1_whisker-Tom1.flac",
+            "DrumGizmo/DRSKit/Samples/Tom1_whisker/10-Tom1_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Tom1_whisker/10-Tom1_whisker-OHR.flac"
+          ]
+        }
+      },
+      "tom2": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Tom2_whisker/7-Tom2_whisker-Tom2.flac",
+            "DrumGizmo/DRSKit/Samples/Tom2_whisker/7-Tom2_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Tom2_whisker/7-Tom2_whisker-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Tom2_whisker/3-Tom2_whisker-Tom2.flac",
+            "DrumGizmo/DRSKit/Samples/Tom2_whisker/3-Tom2_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Tom2_whisker/3-Tom2_whisker-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Tom2_whisker/12-Tom2_whisker-Tom2.flac",
+            "DrumGizmo/DRSKit/Samples/Tom2_whisker/12-Tom2_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Tom2_whisker/12-Tom2_whisker-OHR.flac"
+          ]
+        }
+      },
+      "snare": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Snare_whisker/9-Snare_whisker-Snare_top.flac",
+            "DrumGizmo/DRSKit/Samples/Snare_whisker/9-Snare_whisker-Snare_bottom.flac",
+            "DrumGizmo/DRSKit/Samples/Snare_whisker/9-Snare_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Snare_whisker/9-Snare_whisker-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Snare_whisker/3-Snare_whisker-Snare_top.flac",
+            "DrumGizmo/DRSKit/Samples/Snare_whisker/3-Snare_whisker-Snare_bottom.flac",
+            "DrumGizmo/DRSKit/Samples/Snare_whisker/3-Snare_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Snare_whisker/3-Snare_whisker-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Snare_whisker/15-Snare_whisker-Snare_top.flac",
+            "DrumGizmo/DRSKit/Samples/Snare_whisker/15-Snare_whisker-Snare_bottom.flac",
+            "DrumGizmo/DRSKit/Samples/Snare_whisker/15-Snare_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Snare_whisker/15-Snare_whisker-OHR.flac"
+          ]
+        }
+      },
+      "tom3": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Tom3_whisker/8-Tom3_whisker-Tom3.flac",
+            "DrumGizmo/DRSKit/Samples/Tom3_whisker/8-Tom3_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Tom3_whisker/8-Tom3_whisker-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Tom3_whisker/3-Tom3_whisker-Tom3.flac",
+            "DrumGizmo/DRSKit/Samples/Tom3_whisker/3-Tom3_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Tom3_whisker/3-Tom3_whisker-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Tom3_whisker/14-Tom3_whisker-Tom3.flac",
+            "DrumGizmo/DRSKit/Samples/Tom3_whisker/14-Tom3_whisker-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Tom3_whisker/14-Tom3_whisker-OHR.flac"
+          ]
+        }
+      },
+      "kick": {
+        "normal": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Kdrum_without_contact/13-Kdrum_without_contact-Kdrum_front.flac",
+            "DrumGizmo/DRSKit/Samples/Kdrum_without_contact/13-Kdrum_without_contact-Kdrum_back.flac",
+            "DrumGizmo/DRSKit/Samples/Kdrum_without_contact/13-Kdrum_without_contact-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Kdrum_without_contact/13-Kdrum_without_contact-OHR.flac"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Kdrum_without_contact/5-Kdrum_without_contact-Kdrum_front.flac",
+            "DrumGizmo/DRSKit/Samples/Kdrum_without_contact/5-Kdrum_without_contact-Kdrum_back.flac",
+            "DrumGizmo/DRSKit/Samples/Kdrum_without_contact/5-Kdrum_without_contact-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Kdrum_without_contact/5-Kdrum_without_contact-OHR.flac"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "DrumGizmo/DRSKit/Samples/Kdrum_without_contact/22-Kdrum_without_contact-Kdrum_front.flac",
+            "DrumGizmo/DRSKit/Samples/Kdrum_without_contact/22-Kdrum_without_contact-Kdrum_back.flac",
+            "DrumGizmo/DRSKit/Samples/Kdrum_without_contact/22-Kdrum_without_contact-OHL.flac",
+            "DrumGizmo/DRSKit/Samples/Kdrum_without_contact/22-Kdrum_without_contact-OHR.flac"
+          ]
+        }
+      }
+    },
+    "articulations": {
+      "ride-bell": {
+        "mix": [
+          "DrumGizmo/DRSKit/Samples/Ride_tip_bell_chain/6-Ride_tip_bell_chain-Ride.flac",
+          "DrumGizmo/DRSKit/Samples/Ride_tip_bell_chain/6-Ride_tip_bell_chain-OHL.flac",
+          "DrumGizmo/DRSKit/Samples/Ride_tip_bell_chain/6-Ride_tip_bell_chain-OHR.flac"
+        ]
+      },
+      "snare-cross-stick": {
+        "mix": [
+          "DrumGizmo/DRSKit/Samples/Snare_rest/5-Snare_rest-Snare_top.flac",
+          "DrumGizmo/DRSKit/Samples/Snare_rest/5-Snare_rest-OHL.flac",
+          "DrumGizmo/DRSKit/Samples/Snare_rest/5-Snare_rest-OHR.flac"
+        ]
+      },
+      "snare-rimshot": {
+        "mix": [
+          "DrumGizmo/DRSKit/Samples/Snare_rim/6-Snare_rim-Snare_top.flac",
+          "DrumGizmo/DRSKit/Samples/Snare_rim/6-Snare_rim-Snare_bottom.flac",
+          "DrumGizmo/DRSKit/Samples/Snare_rim/6-Snare_rim-OHL.flac",
+          "DrumGizmo/DRSKit/Samples/Snare_rim/6-Snare_rim-OHR.flac"
+        ]
+      },
+      "hihat-pedal": {
+        "mix": [
+          "DrumGizmo/DRSKit/Samples/Hihat_foot/5-Hihat_foot-Hihat.flac",
+          "DrumGizmo/DRSKit/Samples/Hihat_foot/5-Hihat_foot-OHL.flac",
+          "DrumGizmo/DRSKit/Samples/Hihat_foot/5-Hihat_foot-OHR.flac"
+        ]
+      },
+      "hihat-half": {
+        "mix": [
+          "DrumGizmo/DRSKit/Samples/Hihat_semi_open/6-Hihat_semi_open-Hihat.flac",
+          "DrumGizmo/DRSKit/Samples/Hihat_semi_open/6-Hihat_semi_open-OHL.flac",
+          "DrumGizmo/DRSKit/Samples/Hihat_semi_open/6-Hihat_semi_open-OHR.flac"
+        ]
+      },
+      "crash-choke": {
+        "mix": [
+          "DrumGizmo/DRSKit/Samples/Crash_left_whisker/6-Crash_left_whisker-OHL.flac",
+          "DrumGizmo/DRSKit/Samples/Crash_left_whisker/6-Crash_left_whisker-OHR.flac"
+        ],
+        "choke": true
+      },
+      "crash2-choke": {
+        "mix": [
+          "DrumGizmo/DRSKit/Samples/Crash_right_whisker/6-Crash_right_whisker-OHL.flac",
+          "DrumGizmo/DRSKit/Samples/Crash_right_whisker/6-Crash_right_whisker-OHR.flac"
+        ],
+        "choke": true
+      },
+      "china-choke": {
+        "repository": "https://github.com/sfzinstruments/karoryfer.swirly-drums",
+        "revision": "c40dafe0011cb2e54c0c220ff0fa308a11fc60f5",
+        "path": "Samples/china/china_vl6_rr3.wav",
+        "choke": true
+      }
+    }
+  },
+  "vintage": {
+    "repository": "https://github.com/sfzinstruments/karoryfer.big-rusty-drums",
+    "revision": "f07ce00df34a46b6b08375be56fe116cf15782bc",
+    "license": "CC0-1.0",
+    "licenseEvidence": "https://github.com/sfzinstruments/karoryfer.big-rusty-drums/blob/f07ce00df34a46b6b08375be56fe116cf15782bc/LICENSE",
+    "samples": {
+      "crash": {
+        "normal": "Samples/crash_17/cr/oh/cr_vl3_rr1.flac",
+        "ghost": "Samples/crash_17/cr/oh/cr_vl1_rr1.flac",
+        "accent": "Samples/crash_17/cr/oh/cr_vl5_rr1.flac"
+      },
+      "crash2": {
+        "normal": "Samples/crash_sizzle_17/cr/oh/crs_vl3_rr1.flac",
+        "ghost": "Samples/crash_sizzle_17/cr/oh/crs_vl1_rr1.flac",
+        "accent": "Samples/crash_sizzle_17/cr/oh/crs_vl6_rr1.flac"
+      },
+      "china": {
+        "normal": "Samples/china_18/cn/oh/cn_vl3_rr1.flac",
+        "ghost": "Samples/china_18/cn/oh/cn_vl1_rr1.flac",
+        "accent": "Samples/china_18/cn/oh/cn_vl5_rr1.flac"
+      },
+      "hi-hat-open": {
+        "normal": "Samples/hihat_14/open/oh/ht_open_vl3_rr1.flac",
+        "ghost": "Samples/hihat_14/open/oh/ht_open_vl1_rr1.flac",
+        "accent": "Samples/hihat_14/open/oh/ht_open_vl6_rr1.flac"
+      },
+      "hi-hat-closed": {
+        "normal": "Samples/hihat_14/cl/oh/ht_cl_vl3_rr1.flac",
+        "ghost": "Samples/hihat_14/cl/oh/ht_cl_vl1_rr1.flac",
+        "accent": "Samples/hihat_14/cl/oh/ht_cl_vl6_rr1.flac"
+      },
+      "ride": {
+        "normal": "Samples/ride_22/rd/oh/rd_vl5_rr1.flac",
+        "ghost": "Samples/ride_22/rd/oh/rd_vl2_rr1.flac",
+        "accent": "Samples/ride_22/rd/oh/rd_vl9_rr1.flac"
+      },
+      "tom1": {
+        "normal": "Samples/tom_14/center/oh/t14_vl3_rr1.flac",
+        "ghost": "Samples/tom_14/center/oh/t14_vl1_rr1.flac",
+        "accent": "Samples/tom_14/center/oh/t14_vl6_rr1.flac"
+      },
+      "tom2": {
+        "normal": "Samples/tom_15/center/oh/t15_vl4_rr1.flac",
+        "ghost": "Samples/tom_15/center/oh/t15_vl2_rr1.flac",
+        "accent": "Samples/tom_15/center/oh/t15_vl7_rr1.flac"
+      },
+      "snare": {
+        "normal": "Samples/snare_14/center/oh/sn_center_vl5_rr1.flac",
+        "ghost": "Samples/snare_14/center/oh/sn_center_vl2_rr1.flac",
+        "accent": "Samples/snare_14/center/oh/sn_center_vl10_rr1.flac"
+      },
+      "tom3": {
+        "normal": "Samples/tom_18/center/oh/t18_vl4_rr1.flac",
+        "ghost": "Samples/tom_18/center/oh/t18_vl2_rr1.flac",
+        "accent": "Samples/tom_18/center/oh/t18_vl8_rr1.flac"
+      },
+      "kick": {
+        "normal": "Samples/kick_24/kick/oh/k_vl7_rr1.flac",
+        "ghost": "Samples/kick_24/kick/oh/k_vl3_rr1.flac",
+        "accent": "Samples/kick_24/kick/oh/k_vl13_rr1.flac"
+      }
+    },
+    "articulations": {
+      "ride-bell": "Samples/ride_22/bl/oh/rd_bl_vl3_rr1.flac",
+      "snare-cross-stick": "Samples/snare_14/sidestick/oh/sn_ss_vl3_rr1.flac",
+      "snare-rimshot": "Samples/snare_14/rimshot/oh/sn_rims_vl5_rr1.flac",
+      "hihat-pedal": "Samples/hihat_14/chik/oh/ht_chik_vl3_rr1.flac",
+      "hihat-half": "Samples/hihat_14/ho/oh/ht_ho_vl3_rr1.flac",
+      "crash-choke": "Samples/crash_17/choke/oh/cr_choke_rr1.flac",
+      "crash2-choke": "Samples/crash_sizzle_17/choke/oh/crs_ed_choke_rr1.flac",
+      "china-choke": "Samples/china_18/choke/oh/cn_choke_rr1.flac"
+    }
+  },
+  "funk": {
+    "repository": "https://github.com/sfzinstruments/karoryfer.gogodze-phu-vol-ii",
+    "revision": "69a0274cdc39c99c3098cde1bc3789690de86d62",
+    "license": "CC0-1.0",
+    "licenseEvidence": "https://github.com/sfzinstruments/karoryfer.gogodze-phu-vol-ii/blob/69a0274cdc39c99c3098cde1bc3789690de86d62/LICENSE",
+    "samples": {
+      "crash": {
+        "normal": {
+          "repository": "https://github.com/sfzinstruments/SMDrums",
+          "revision": "32cfbff5df7f33226dfd64d021a58beed8c71ba6",
+          "path": "Samples/SMD Cymbals Stereo (Samples)/Crash (Samples)/Crash 15 (Samples)/RR1/11_Crash_15in_L_edge_RR1.wav"
+        },
+        "ghost": {
+          "repository": "https://github.com/sfzinstruments/SMDrums",
+          "revision": "32cfbff5df7f33226dfd64d021a58beed8c71ba6",
+          "path": "Samples/SMD Cymbals Stereo (Samples)/Crash (Samples)/Crash 15 (Samples)/RR1/04_Crash_15in_L_edge_RR1.wav"
+        },
+        "accent": {
+          "repository": "https://github.com/sfzinstruments/SMDrums",
+          "revision": "32cfbff5df7f33226dfd64d021a58beed8c71ba6",
+          "path": "Samples/SMD Cymbals Stereo (Samples)/Crash (Samples)/Crash 15 (Samples)/RR1/20_Crash_15in_L_edge_RR1.wav"
+        }
+      },
+      "crash2": {
+        "normal": {
+          "repository": "https://github.com/sfzinstruments/SMDrums",
+          "revision": "32cfbff5df7f33226dfd64d021a58beed8c71ba6",
+          "path": "Samples/SMD Cymbals Stereo (Samples)/Crash (Samples)/Crash 13 (Samples)/RR1/12_Crash_13in_R_edge_RR1.wav"
+        },
+        "ghost": {
+          "repository": "https://github.com/sfzinstruments/SMDrums",
+          "revision": "32cfbff5df7f33226dfd64d021a58beed8c71ba6",
+          "path": "Samples/SMD Cymbals Stereo (Samples)/Crash (Samples)/Crash 13 (Samples)/RR1/04_Crash_13in_R_edge_RR1.wav"
+        },
+        "accent": {
+          "repository": "https://github.com/sfzinstruments/SMDrums",
+          "revision": "32cfbff5df7f33226dfd64d021a58beed8c71ba6",
+          "path": "Samples/SMD Cymbals Stereo (Samples)/Crash (Samples)/Crash 13 (Samples)/RR1/22_Crash_13in_R_edge_RR1.wav"
+        }
+      },
+      "china": {
+        "normal": {
+          "repository": "https://github.com/sfzinstruments/karoryfer.big-rusty-drums",
+          "revision": "f07ce00df34a46b6b08375be56fe116cf15782bc",
+          "path": "Samples/china_18/cn/cl/cn_vl3_rr2.flac"
+        },
+        "ghost": {
+          "repository": "https://github.com/sfzinstruments/karoryfer.big-rusty-drums",
+          "revision": "f07ce00df34a46b6b08375be56fe116cf15782bc",
+          "path": "Samples/china_18/cn/cl/cn_vl1_rr2.flac"
+        },
+        "accent": {
+          "repository": "https://github.com/sfzinstruments/karoryfer.big-rusty-drums",
+          "revision": "f07ce00df34a46b6b08375be56fe116cf15782bc",
+          "path": "Samples/china_18/cn/cl/cn_vl5_rr2.flac"
+        }
+      },
+      "hi-hat-open": {
+        "normal": {
+          "mix": [
+            "Samples/oh_mic/ho_vl3_rr1.wav",
+            "Samples/front_mic/ho_vl3_rr1.wav"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "Samples/oh_mic/ho_vl1_rr1.wav",
+            "Samples/front_mic/ho_vl1_rr1.wav"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "Samples/oh_mic/ho_vl5_rr1.wav",
+            "Samples/front_mic/ho_vl5_rr1.wav"
+          ]
+        }
+      },
+      "hi-hat-closed": {
+        "normal": {
+          "mix": [
+            "Samples/oh_mic/hc_vl2_rr1.wav",
+            "Samples/front_mic/hc_vl2_rr1.wav"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "Samples/oh_mic/hc_vl1_rr1.wav",
+            "Samples/front_mic/hc_vl1_rr1.wav"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "Samples/oh_mic/hc_vl4_rr1.wav",
+            "Samples/front_mic/hc_vl4_rr1.wav"
+          ]
+        }
+      },
+      "ride": {
+        "normal": {
+          "repository": "https://github.com/sfzinstruments/karoryfer.big-rusty-drums",
+          "revision": "f07ce00df34a46b6b08375be56fe116cf15782bc",
+          "path": "Samples/ride_22/rd/cl/rd_vl5_rr2.flac"
+        },
+        "ghost": {
+          "repository": "https://github.com/sfzinstruments/karoryfer.big-rusty-drums",
+          "revision": "f07ce00df34a46b6b08375be56fe116cf15782bc",
+          "path": "Samples/ride_22/rd/cl/rd_vl2_rr2.flac"
+        },
+        "accent": {
+          "repository": "https://github.com/sfzinstruments/karoryfer.big-rusty-drums",
+          "revision": "f07ce00df34a46b6b08375be56fe116cf15782bc",
+          "path": "Samples/ride_22/rd/cl/rd_vl9_rr2.flac"
+        }
+      },
+      "tom1": {
+        "normal": {
+          "mix": [
+            "Samples/oh_mic/th_vl3_rr1.wav",
+            "Samples/front_mic/th_vl3_rr1.wav"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "Samples/oh_mic/th_vl1_rr1.wav",
+            "Samples/front_mic/th_vl1_rr1.wav"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "Samples/oh_mic/th_vl5_rr1.wav",
+            "Samples/front_mic/th_vl5_rr1.wav"
+          ]
+        }
+      },
+      "tom2": {
+        "normal": {
+          "mix": [
+            "Samples/oh_mic/tm_vl3_rr1.wav",
+            "Samples/front_mic/tm_vl3_rr1.wav"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "Samples/oh_mic/tm_vl1_rr1.wav",
+            "Samples/front_mic/tm_vl1_rr1.wav"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "Samples/oh_mic/tm_vl5_rr1.wav",
+            "Samples/front_mic/tm_vl5_rr1.wav"
+          ]
+        }
+      },
+      "snare": {
+        "normal": {
+          "mix": [
+            "Samples/snare_mic/sc_vl3_rr1.wav",
+            "Samples/oh_mic/sc_vl3_rr1.wav"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "Samples/snare_mic/sc_vl1_rr1.wav",
+            "Samples/oh_mic/sc_vl1_rr1.wav"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "Samples/snare_mic/sc_vl6_rr1.wav",
+            "Samples/oh_mic/sc_vl6_rr1.wav"
+          ]
+        }
+      },
+      "tom3": {
+        "normal": {
+          "mix": [
+            "Samples/oh_mic/tl_vl3_rr1.wav",
+            "Samples/front_mic/tl_vl3_rr1.wav"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "Samples/oh_mic/tl_vl1_rr1.wav",
+            "Samples/front_mic/tl_vl1_rr1.wav"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "Samples/oh_mic/tl_vl5_rr1.wav",
+            "Samples/front_mic/tl_vl5_rr1.wav"
+          ]
+        }
+      },
+      "kick": {
+        "normal": {
+          "mix": [
+            "Samples/kick_mic/ks_vl3_rr1.wav",
+            "Samples/front_mic/ks_vl3_rr1.wav"
+          ]
+        },
+        "ghost": {
+          "mix": [
+            "Samples/kick_mic/ks_vl1_rr1.wav",
+            "Samples/front_mic/ks_vl1_rr1.wav"
+          ]
+        },
+        "accent": {
+          "mix": [
+            "Samples/kick_mic/ks_vl6_rr1.wav",
+            "Samples/front_mic/ks_vl6_rr1.wav"
+          ]
+        }
+      }
+    },
+    "articulations": {
+      "ride-bell": {
+        "repository": "https://github.com/sfzinstruments/karoryfer.big-rusty-drums",
+        "revision": "f07ce00df34a46b6b08375be56fe116cf15782bc",
+        "path": "Samples/ride_22/bl/cl/rd_bl_vl3_rr2.flac"
+      },
+      "snare-cross-stick": {
+        "mix": [
+          "Samples/snare_mic/ss_vl3_rr1.wav",
+          "Samples/oh_mic/ss_vl3_rr1.wav"
+        ]
+      },
+      "snare-rimshot": {
+        "mix": [
+          "Samples/snare_mic/se_vl5_rr1.wav",
+          "Samples/oh_mic/se_vl5_rr1.wav"
+        ]
+      },
+      "hihat-pedal": {
+        "mix": [
+          "Samples/oh_mic/hf_vl2_rr1.wav",
+          "Samples/front_mic/hf_vl2_rr1.wav"
+        ]
+      },
+      "hihat-half": {
+        "mix": [
+          "Samples/oh_mic/hh_vl3_rr1.wav",
+          "Samples/front_mic/hh_vl3_rr1.wav"
+        ]
+      },
+      "crash-choke": {
+        "repository": "https://github.com/sfzinstruments/SMDrums",
+        "revision": "32cfbff5df7f33226dfd64d021a58beed8c71ba6",
+        "path": "Samples/SMD Cymbals Stereo (Samples)/Crash (Samples)/Crash 15 (Samples)/RR1/14_Crash_15in_L_edge_RR1.wav",
+        "choke": true
+      },
+      "crash2-choke": {
+        "repository": "https://github.com/sfzinstruments/SMDrums",
+        "revision": "32cfbff5df7f33226dfd64d021a58beed8c71ba6",
+        "path": "Samples/SMD Cymbals Stereo (Samples)/Crash (Samples)/Crash 13 (Samples)/RR1/14_Crash_13in_R_edge_RR1.wav",
+        "choke": true
+      },
+      "china-choke": {
+        "repository": "https://github.com/sfzinstruments/karoryfer.big-rusty-drums",
+        "revision": "f07ce00df34a46b6b08375be56fe116cf15782bc",
+        "path": "Samples/china_18/choke/cl/cn_choke_rr2.flac"
+      }
+    }
+  }
+}

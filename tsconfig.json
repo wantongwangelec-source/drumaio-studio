@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "useDefineForClassFields": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "strict": true,
+    // vite.config.ts imports tools/dev-ports.mjs and tools/dev-proxy.mjs. Without allowJs
+    // TypeScript sees them as untyped under strict mode; with checkJs it reads the JSDoc in
+    // them, so the types come from the implementation instead of a hand-written .d.mts.
+    "allowJs": true,
+    "checkJs": true,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": ["web/src", "vite.config.ts", "vitest.config.ts", "tools/dev-ports.mjs", "tools/dev-proxy.mjs"]
+}

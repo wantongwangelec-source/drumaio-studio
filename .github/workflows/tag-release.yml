@@ -1,0 +1,28 @@
+name: Create release tag
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version matching package.json, e.g. 0.1.0'
+        required: true
+permissions:
+  contents: write
+  actions: write
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate and tag
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node -e "const v=process.env.VERSION;if(!/^\d+\.\d+\.\d+(-[\w.-]+)?$/.test(v)||v!==require('./package.json').version)throw Error('Version must match package.json')"
+          git tag "v$VERSION"
+          git push origin "v$VERSION"
+          # Tags pushed with GITHUB_TOKEN do not trigger push workflows.
+          gh workflow run release.yml --ref "v$VERSION"
