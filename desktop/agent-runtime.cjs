@@ -2,9 +2,10 @@
 
 const { spawn, spawnSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
-const { existsSync } = require('node:fs');
+const { accessSync, constants: fsConstants, existsSync, readdirSync, statSync } = require('node:fs');
 const { mkdir, unlink, writeFile } = require('node:fs/promises');
-const { join } = require('node:path');
+const { homedir } = require('node:os');
+const { delimiter, join } = require('node:path');
 
 const DETECTED_CLI_IDS = Object.freeze(['claude', 'codex', 'gemini', 'opencode']);
 const MAX_TOOL_ROUNDS = 8;
@@ -42,19 +43,195 @@ function pickPreferredCliPath(matches, platform = process.platform) {
   return best;
 }
 
-function detectLocalClis() {
-  const locator = process.platform === 'win32' ? 'where' : 'which';
+let cachedLoginShellPath = null;
+
+function readLoginShellPath(platform = process.platform, env = process.env) {
+  if (platform === 'win32') return '';
+  if (cachedLoginShellPath !== null) return cachedLoginShellPath;
+  const shell = env.SHELL || (platform === 'darwin' ? '/bin/zsh' : '/bin/sh');
+  try {
+    const res = spawnSync(shell, ['-lc', 'printf "%s" "$PATH"'], {
+      encoding: 'utf8',
+      timeout: 1500,
+      env,
+      windowsHide: true,
+    });
+    cachedLoginShellPath = res.status === 0 && typeof res.stdout === 'string' ? res.stdout.trim() : '';
+  } catch {
+    cachedLoginShellPath = '';
+  }
+  return cachedLoginShellPath;
+}
+
+function listVersionedNodeBins(rootDir, subpath) {
+  try {
+    if (!existsSync(rootDir)) return [];
+    const entries = readdirSync(rootDir)
+      .filter((name) => name && !name.startsWith('.'))
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+    return entries
+      .map((name) => join(rootDir, name, ...subpath))
+      .filter((dir) => existsSync(dir));
+  } catch {
+    return [];
+  }
+}
+
+function buildCliSearchDirs({
+  platform = process.platform,
+  env = process.env,
+  homeDir = homedir(),
+  loginShellPath,
+} = {}) {
+  const sep = platform === 'win32' ? ';' : ':';
+  const rawPath = env.PATH || env.Path || '';
+  const loginPath =
+    loginShellPath !== undefined ? loginShellPath : readLoginShellPath(platform, env);
+
+  const candidates = [
+    ...rawPath.split(sep),
+    ...(loginPath ? loginPath.split(sep) : []),
+  ];
+
+  if (platform === 'win32') {
+    const appData = env.APPDATA || (homeDir ? join(homeDir, 'AppData', 'Roaming') : '');
+    const localAppData = env.LOCALAPPDATA || (homeDir ? join(homeDir, 'AppData', 'Local') : '');
+    const programFiles = env.ProgramFiles || 'C:\\Program Files';
+    candidates.push(
+      appData && join(appData, 'npm'),
+      localAppData && join(localAppData, 'pnpm'),
+      localAppData && join(localAppData, 'Programs', 'claude'),
+      localAppData && join(localAppData, 'Programs', 'opencode'),
+      homeDir && join(homeDir, '.local', 'bin'),
+      homeDir && join(homeDir, '.opencode', 'bin'),
+      homeDir && join(homeDir, '.bun', 'bin'),
+      homeDir && join(homeDir, '.volta', 'bin'),
+      homeDir && join(homeDir, '.cargo', 'bin'),
+      homeDir && join(homeDir, 'scoop', 'shims'),
+      join(programFiles, 'nodejs'),
+    );
+  } else {
+    candidates.push(
+      homeDir && join(homeDir, '.local', 'bin'),
+      homeDir && join(homeDir, '.opencode', 'bin'),
+      homeDir && join(homeDir, '.bun', 'bin'),
+      homeDir && join(homeDir, '.npm-global', 'bin'),
+      homeDir && join(homeDir, '.npm', 'bin'),
+      homeDir && join(homeDir, '.volta', 'bin'),
+      homeDir && join(homeDir, '.asdf', 'shims'),
+      homeDir && join(homeDir, '.mise', 'shims'),
+      homeDir && join(homeDir, '.cargo', 'bin'),
+      homeDir && join(homeDir, '.yarn', 'bin'),
+      homeDir && join(homeDir, '.pnpm'),
+      homeDir && join(homeDir, 'Library', 'pnpm'),
+      ...(homeDir ? listVersionedNodeBins(join(homeDir, '.nvm', 'versions', 'node'), ['bin']) : []),
+      ...(homeDir ? listVersionedNodeBins(join(homeDir, '.fnm', 'node-versions'), ['installation', 'bin']) : []),
+      '/opt/homebrew/bin',
+      '/opt/homebrew/sbin',
+      '/usr/local/bin',
+      '/opt/local/bin',
+      '/usr/bin',
+      '/bin',
+    );
+  }
+
+  const seen = new Set();
+  const dirs = [];
+  for (const dir of candidates) {
+    const cleaned = String(dir || '').trim();
+    if (!cleaned) continue;
+    const key = platform === 'win32' ? cleaned.toLowerCase() : cleaned;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    dirs.push(cleaned);
+  }
+  return dirs;
+}
+
+function isExecutableFile(filePath, platform = process.platform) {
+  try {
+    const st = statSync(filePath);
+    if (!st.isFile()) return false;
+    if (platform === 'win32') return true;
+    accessSync(filePath, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function findCliInDirs(id, dirs, platform = process.platform, env = process.env) {
+  const matches = [];
+  if (platform === 'win32') {
+    const exts = String(env.PATHEXT || '.EXE;.CMD;.BAT;.COM')
+      .split(';')
+      .map((ext) => ext.trim())
+      .filter(Boolean);
+    const suffixes = [...new Set([...exts, ...exts.map((e) => e.toLowerCase()), ''])];
+    for (const dir of dirs) {
+      for (const suffix of suffixes) {
+        const full = join(dir, `${id}${suffix}`);
+        if (isExecutableFile(full, platform)) {
+          matches.push(full);
+        }
+      }
+      if (matches.length > 0) break;
+    }
+    return pickPreferredCliPath(matches, platform);
+  }
+
+  for (const dir of dirs) {
+    const full = join(dir, id);
+    if (isExecutableFile(full, platform)) {
+      return full;
+    }
+  }
+  return '';
+}
+
+function buildEnrichedCliEnv(baseEnv = process.env, platform = process.platform) {
+  const dirs = buildCliSearchDirs({ platform, env: baseEnv });
+  const sep = platform === 'win32' ? ';' : delimiter;
+  const pathKey = platform === 'win32' && 'Path' in baseEnv && !('PATH' in baseEnv) ? 'Path' : 'PATH';
+  return {
+    ...baseEnv,
+    [pathKey]: dirs.join(sep),
+  };
+}
+
+function detectLocalClis(options = {}) {
+  const platform = options.platform || process.platform;
+  const env = options.env || process.env;
+  const dirs = buildCliSearchDirs({
+    platform,
+    env,
+    homeDir: options.homeDir !== undefined ? options.homeDir : homedir(),
+    loginShellPath: options.loginShellPath,
+  });
+  const locator = platform === 'win32' ? 'where' : 'which';
+  const pathSep = platform === 'win32' ? ';' : ':';
+  const lookupEnv = { ...env, PATH: dirs.join(pathSep) };
+
   return DETECTED_CLI_IDS.map((id) => {
     try {
+      const direct = findCliInDirs(id, dirs, platform, env);
+      if (direct) {
+        return { id, available: true, command: direct };
+      }
+      // Only fall back to system locator when checking the real host environment (not isolated unit mocks)
+      if (options.platform && options.platform !== process.platform) {
+        return { id, available: false, command: '' };
+      }
       const result = spawnSync(locator, [id], {
         encoding: 'utf8',
         timeout: 1500,
+        env: lookupEnv,
         windowsHide: true,
       });
       if (result.status !== 0 || !result.stdout) {
         return { id, available: false, command: '' };
       }
-      const preferred = pickPreferredCliPath(result.stdout.split(/\r?\n/));
+      const preferred = pickPreferredCliPath(result.stdout.split(/\r?\n/), platform);
       return {
         id,
         available: Boolean(preferred),
@@ -472,7 +649,7 @@ function createAgentRuntime({
         const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(command);
         const child = spawn(command, args, {
           env: {
-            ...process.env,
+            ...buildEnrichedCliEnv(process.env),
             DRUMAIO_MCP_URL: mcpStatus.url,
             DRUMAIO_MCP_TOKEN: mcpStatus.token,
             DRUMAIO_MCP_CONFIG: mcpConfigPath,
@@ -585,6 +762,8 @@ module.exports = {
   DETECTED_CLI_IDS,
   MAX_TOOL_ROUNDS,
   pickPreferredCliPath,
+  buildCliSearchDirs,
+  buildEnrichedCliEnv,
   detectLocalClis,
   createAgentRuntime,
 };

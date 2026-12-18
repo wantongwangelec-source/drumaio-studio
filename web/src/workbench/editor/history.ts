@@ -83,7 +83,11 @@ function cloneTuplets(tuplets: PatternTuplet[] | undefined): PatternTuplet[] | u
   return tuplets?.map((t) => ({
     ...t,
     rows: t.rows ? [...t.rows] : undefined,
-    hits: t.hits.map((h) => ({ slot: h.slot, drums: { ...h.drums } })),
+    hits: t.hits.map((h) => ({
+      slot: h.slot,
+      drums: { ...h.drums },
+      ...(h.sticking ? { sticking: { ...h.sticking } } : {}),
+    })),
   }));
 }
 
@@ -98,8 +102,12 @@ export function cloneSnapshot(s: EditorSnapshot): EditorSnapshot {
     meter: [s.meter[0], s.meter[1]],
     cellsPerBar: s.cellsPerBar,
     barBpm: { ...s.barBpm },
-    bars: s.bars.map((b) => ({ ...b, tuplets: cloneTuplets(b.tuplets),
-      cellTechniques: b.cellTechniques && { ...b.cellTechniques } })),
+    bars: s.bars.map((b) => ({
+      ...b,
+      tuplets: cloneTuplets(b.tuplets),
+      cellTechniques: b.cellTechniques && { ...b.cellTechniques },
+      sticking: b.sticking && { ...b.sticking },
+    })),
     dynamics: s.dynamics.map((d) => ({ ...d, rows: d.rows ? [...d.rows] : undefined })),
     systemBreaks: [...s.systemBreaks],
     loopRange: s.loopRange && [...s.loopRange],
@@ -209,6 +217,7 @@ function insertBarAt(
     ins: true,
     tuplets: cloneTuplets(source?.tuplets) ?? [],
     cellTechniques: source?.cellTechniques && { ...source.cellTechniques },
+    sticking: source?.sticking && { ...source.sticking },
     meter: source?.meter,
   };
 
@@ -292,7 +301,7 @@ export function clearBarAt(song: SongPayload, barIndex: number): SongPayload {
   const nextGrid = song.grid.map((row) =>
     row.map((cell, idx) => (idx >= start && idx < end ? CELL_OFF : cell)),
   );
-  const nextBars = song.bars.map((b, i) => (i === barIndex ? { ...b, tuplets: [], cellTechniques: {} } : b));
+  const nextBars = song.bars.map((b, i) => (i === barIndex ? { ...b, tuplets: [], cellTechniques: {}, sticking: undefined } : b));
   return { ...song, grid: nextGrid, bars: nextBars };
 }
 

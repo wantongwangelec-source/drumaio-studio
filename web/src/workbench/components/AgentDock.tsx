@@ -163,6 +163,67 @@ const HARD_DENY_LABELS: Record<string, [string, string]> = {
   "fs-outside-data": ["曲库外的文件", "Files outside data dir"],
 };
 
+export function buildExternalMcpPrompt(mcpStatus: McpStatus | null, lang: Lang): string {
+  const configJson = JSON.stringify(mcpStatus?.clientConfig ?? {}, null, 2);
+  const endpointLine = mcpStatus?.url
+    ? tPair(
+        lang,
+        `- 当前本机 MCP 服务地址：\`${mcpStatus.url}\`（${mcpStatus.running ? "运行中" : "已停止，请先在 Drumaio 中开启"}）`,
+        `- Local MCP endpoint: \`${mcpStatus.url}\` (${mcpStatus.running ? "running" : "stopped — start MCP in Drumaio first"})`,
+      )
+    : tPair(
+        lang,
+        "- 请确认 Drumaio Studio 桌面版已打开且「连接与权限」中的 MCP 服务处于运行状态。",
+        "- Make sure Drumaio Studio desktop is open and the MCP server in Connect & Safety is running.",
+      );
+
+  if (lang === "zh") {
+    return [
+      "你现在可以通过本地 MCP 服务器 `drumaio` 直接操作我正在运行的 **Drumaio Studio（鼓谱工作台）**。",
+      "",
+      "## 1. 连接配置（如尚未接入 `drumaio` MCP，请先按以下配置接入）",
+      endpointLine,
+      "```json",
+      configJson,
+      "```",
+      "",
+      "## 2. 常用 MCP 工具",
+      "- **读取状态与曲库**：`get_workbench_state`、`list_songs`、`get_song`、`open_song`、`list_skills`、`read_skill`",
+      "- **编辑鼓谱（可撤销）**：`edit_cells`、`edit_bar_bpm`、`edit_tuplet`、`insert_bar`、`delete_bar`、`set_tempo`、`set_groove_feel`、`set_playback`、`save_current_song`、`undo_editor`、`redo_editor`",
+      "- **动态界面定制**：`get_ui_spec`、`patch_ui_spec`、`rollback_ui_spec`",
+      "",
+      "## 3. 操作规范",
+      "1. 修改任何小节前，先调用 `get_workbench_state` 查看当前打开的曲目、拍号、BPM 和小节内容（小节号从 1 开始）。",
+      "2. 保留精准分数连音与 `.dmo` 无损数据，不随意四舍五入连音或删掉已有音符。",
+      "3. 如 Drumaio 弹出修改/保存授权确认，请等待我在客户端点击同意后继续。",
+      "",
+      "请先连接 `drumaio` MCP，调用 `get_workbench_state` 汇报当前打开的鼓谱概况，然后等待我的下一步指令。",
+    ].join("\n");
+  }
+
+  return [
+    "You can directly inspect and edit my running **Drumaio Studio** drum score workbench via the local `drumaio` MCP server.",
+    "",
+    "## 1. MCP Connection (register `drumaio` if not connected yet)",
+    endpointLine,
+    "```json",
+    configJson,
+    "```",
+    "",
+    "## 2. Key MCP Tools",
+    "- **Inspect library & workbench**: `get_workbench_state`, `list_songs`, `get_song`, `open_song`, `list_skills`, `read_skill`",
+    "- **Edit scores (undoable)**: `edit_cells`, `edit_bar_bpm`, `edit_tuplet`, `insert_bar`, `delete_bar`, `set_tempo`, `set_groove_feel`, `set_playback`, `save_current_song`, `undo_editor`, `redo_editor`",
+    "- **Live UI Studio**: `get_ui_spec`, `patch_ui_spec`, `rollback_ui_spec`",
+    "",
+    "## 3. Working Guidelines",
+    "1. Call `get_workbench_state` before mutating any bars (bar numbers are 1-based).",
+    "2. Preserve exact rational tuplets and lossless `.dmo` fidelity; never round tuplets or drop existing hits.",
+    "3. When Drumaio prompts for approval on edits or saves, wait for me to approve in the desktop app.",
+    "",
+    "Please connect to the `drumaio` MCP server, call `get_workbench_state` to summarize the active drum score, and wait for my next instruction.",
+  ].join("\n");
+}
+
 export const AgentDock: React.FC<AgentDockProps> = ({
   lang,
   bridge: bridgeProp,
@@ -209,7 +270,9 @@ export const AgentDock: React.FC<AgentDockProps> = ({
   // MCP & Policy state
   const [mcpStatus, setMcpStatus] = useState<McpStatus | null>(null);
   const [copiedConfig, setCopiedConfig] = useState(false);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [showMcpJson, setShowMcpJson] = useState(false);
+  const [showMcpPrompt, setShowMcpPrompt] = useState(false);
   const [showAdvancedPolicy, setShowAdvancedPolicy] = useState(false);
   const [policy, setPolicy] = useState<AgentPolicyState | null>(null);
   const [showAudit, setShowAudit] = useState(false);
@@ -601,6 +664,17 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     }
   };
 
+  const handleCopyMcpPrompt = async () => {
+    if (!mcpStatus?.clientConfig) return;
+    try {
+      await navigator.clipboard?.writeText(buildExternalMcpPrompt(mcpStatus, lang));
+      setCopiedPrompt(true);
+      setTimeout(() => setCopiedPrompt(false), 1800);
+    } catch {
+      setCopiedPrompt(false);
+    }
+  };
+
   const handlePolicyRuleChange = async (category: string, decision: PolicyDecision) => {
     if (!bridge?.writeAgentPolicy) return;
     setDockError("");
@@ -717,6 +791,10 @@ export const AgentDock: React.FC<AgentDockProps> = ({
   const mcpClientConfigJson = useMemo(() => {
     return JSON.stringify(mcpStatus?.clientConfig ?? {}, null, 2);
   }, [mcpStatus]);
+
+  const mcpExternalPrompt = useMemo(() => {
+    return buildExternalMcpPrompt(mcpStatus, lang);
+  }, [mcpStatus, lang]);
 
   const hardDenyList = policy?.hardDeny ?? HARD_DENY_FALLBACK;
 
@@ -1181,13 +1259,39 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                         : tPair(lang, "复制配置", "Copy Config")}
                     </Button>
                   </div>
+                  <div className="wb-toolbar-row">
+                    <Button
+                      id="copyMcpPrompt"
+                      size="xs"
+                      variant={mcpStatus?.running ? "primary" : "default"}
+                      disabled={!mcpStatus?.clientConfig}
+                      onClick={() => void handleCopyMcpPrompt()}
+                    >
+                      {copiedPrompt ? <Check size={11} aria-hidden="true" /> : <Sparkles size={11} aria-hidden="true" />}
+                      {copiedPrompt
+                        ? tPair(lang, "已复制 Prompt", "Prompt Copied")
+                        : tPair(lang, "一键复制 Prompt", "Copy Agent Prompt")}
+                    </Button>
+                    <span className="wb-note" style={{ margin: 0 }}>
+                      {tPair(
+                        lang,
+                        "粘贴到 Claude / Codex / Cursor 等本地 Agent 即可直接上手操作",
+                        "Paste into Claude, Codex, Cursor, or another local AI agent to start immediately",
+                      )}
+                    </span>
+                  </div>
                   {mcpStatus?.url && <div className="wb-note">{mcpStatus.url}</div>}
                   <div className="wb-toolbar-row">
+                    <Button size="xs" variant="ghost" onClick={() => setShowMcpPrompt((v) => !v)}>
+                      {showMcpPrompt ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
+                      {tPair(lang, "预览 Prompt", "Show Prompt")}
+                    </Button>
                     <Button size="xs" variant="ghost" onClick={() => setShowMcpJson((v) => !v)}>
                       {showMcpJson ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
                       {tPair(lang, "查看配置 JSON", "Show JSON")}
                     </Button>
                   </div>
+                  {showMcpPrompt && <pre className="wb-pre">{mcpExternalPrompt}</pre>}
                   {showMcpJson && <pre className="wb-pre">{mcpClientConfigJson}</pre>}
                 </div>
 

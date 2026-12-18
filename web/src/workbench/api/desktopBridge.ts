@@ -27,7 +27,8 @@ export interface AISettings {
   key: string;
 }
 
-import type { CursorStepMode } from "../../drummer-shared/utils/cursor";
+import { isCursorStepMode, type CursorStepMode } from "../../drummer-shared/utils/cursor";
+import { sanitizeDrumMix, type DrumMixMap } from "../../drummer-shared/domain/drumMix";
 
 export type TranscriptionRoute = "auto" | "omr" | "adt";
 
@@ -61,6 +62,7 @@ export interface DesktopPreferences {
   showDrumLabels?: boolean;
   barsPerRow?: BarsPerRowPreference;
   cursorStep?: CursorStepPreference;
+  drumMix?: DrumMixMap;
   onboardingCompleted?: boolean;
   pdfImportMode?: PdfImportMode;
   videoImportMode?: VideoImportMode;
@@ -196,6 +198,7 @@ export async function loadInitialPreferences(): Promise<{
   showDrumLabels: boolean;
   barsPerRow: BarsPerRowPreference;
   cursorStep: CursorStepPreference;
+  drumMix: DrumMixMap;
   onboardingCompleted: boolean;
   pdfImportMode: PdfImportMode;
   videoImportMode: VideoImportMode;
@@ -208,6 +211,7 @@ export async function loadInitialPreferences(): Promise<{
   let showDrumLabels: boolean | undefined;
   let barsPerRow: BarsPerRowPreference | undefined;
   let cursorStep: CursorStepPreference | undefined;
+  let drumMix: DrumMixMap | undefined;
   let onboardingCompleted: boolean | undefined;
   let pdfImportMode: PdfImportMode | undefined;
   let videoImportMode: VideoImportMode | undefined;
@@ -231,8 +235,11 @@ export async function loadInitialPreferences(): Promise<{
       ) {
         barsPerRow = prefs.barsPerRow;
       }
-      if (prefs.cursorStep === "sixteenth" || prefs.cursorStep === "beat") {
+      if (isCursorStepMode(prefs.cursorStep)) {
         cursorStep = prefs.cursorStep;
+      }
+      if (prefs.drumMix && typeof prefs.drumMix === "object") {
+        drumMix = sanitizeDrumMix(prefs.drumMix);
       }
       if (typeof prefs.onboardingCompleted === "boolean") {
         onboardingCompleted = prefs.onboardingCompleted;
@@ -301,8 +308,16 @@ export async function loadInitialPreferences(): Promise<{
   }
   if (!cursorStep && typeof localStorage !== "undefined") {
     const savedStep = localStorage.getItem("drumaio.cursorStep");
-    if (savedStep === "sixteenth" || savedStep === "beat") {
+    if (isCursorStepMode(savedStep)) {
       cursorStep = savedStep;
+    }
+  }
+  if (!drumMix && typeof localStorage !== "undefined") {
+    try {
+      const savedMix = localStorage.getItem("drumaio.drumMix");
+      if (savedMix) drumMix = sanitizeDrumMix(JSON.parse(savedMix));
+    } catch {
+      // ignore malformed stored mix
     }
   }
   if (onboardingCompleted === undefined && typeof localStorage !== "undefined") {
@@ -329,6 +344,7 @@ export async function loadInitialPreferences(): Promise<{
     showDrumLabels: Boolean(showDrumLabels),
     barsPerRow: barsPerRow || "auto",
     cursorStep: cursorStep || "sixteenth",
+    drumMix: drumMix || {},
     onboardingCompleted: Boolean(onboardingCompleted),
     pdfImportMode: pdfImportMode || "ask",
     videoImportMode: videoImportMode || "ask",
@@ -353,6 +369,14 @@ export function persistDesktopPreferences(prefs: DesktopPreferences): void {
     }
     if (prefs.cursorStep) {
       localStorage.setItem("drumaio.cursorStep", prefs.cursorStep);
+    }
+    if (prefs.drumMix) {
+      const cleanMix = sanitizeDrumMix(prefs.drumMix);
+      if (Object.keys(cleanMix).length > 0) {
+        localStorage.setItem("drumaio.drumMix", JSON.stringify(cleanMix));
+      } else {
+        localStorage.removeItem("drumaio.drumMix");
+      }
     }
     if (typeof prefs.onboardingCompleted === "boolean") {
       localStorage.setItem("drumaio.onboardingCompleted", prefs.onboardingCompleted ? "1" : "0");

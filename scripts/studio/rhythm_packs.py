@@ -37,6 +37,16 @@ def pattern(rhythm_id, lang, preview=False):
         p.pop("barTimeSignatures", None)
         p.pop("loopRange", None)
         p["barTuplets"] = {k: v for k, v in p.get("barTuplets", {}).items() if k == "0"}
+        if p.get("sticking"):
+            trimmed = {}
+            for k, v in p["sticking"].items():
+                drum, sep, col = k.rpartition(":")
+                if sep and col.isdecimal() and int(col) < width:
+                    trimmed[k] = v
+            if trimmed:
+                p["sticking"] = trimmed
+            else:
+                p.pop("sticking", None)
         p["dynamics"] = [{**d, "len": min(d["len"], width - d["start"])}
                          for d in p.get("dynamics", []) if d["start"] < width]
     return p

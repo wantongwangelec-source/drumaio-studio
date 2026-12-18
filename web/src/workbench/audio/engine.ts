@@ -28,6 +28,7 @@ import {
 import { studioApi, type GrooveFeel, type SongPayload } from "../api/client";
 import { computeBarStarts, locateTimeCell } from "../editor/history";
 import { barSteps, meterAt } from "../../drummer-shared/domain/meter";
+import { getDrumVolumeGain, sanitizeDrumMix, type DrumMixMap } from "../../drummer-shared/domain/drumMix";
 import { parseTechniqueKey, techniqueKey, type DrumTechnique } from "../../drummer-shared/domain/techniques";
 import { backingTimeline, backingTrackTime, scheduleBackingTrack } from "./sourceTimeline";
 export { backingTrackTime } from "./sourceTimeline";
@@ -130,6 +131,7 @@ export class WorkbenchAudioEngine {
   private song: SongPayload | null = null;
   private drumKit: DrumKitId = "rock";
   private variants: Record<string, string> = {};
+  private drumMix: DrumMixMap = {};
   private onTick: ((state: PlaybackState) => void) | null = null;
   private lastTickKey = "";
 
@@ -285,6 +287,10 @@ export class WorkbenchAudioEngine {
     this.sampleBuffers.clear();
   }
 
+  setDrumMix(mix: DrumMixMap): void {
+    this.drumMix = sanitizeDrumMix(mix);
+  }
+
   setSoundVariant(drum: string, variant: string): void {
     if (!variant) delete this.variants[drum];
     else this.variants[drum] = variant;
@@ -392,7 +398,8 @@ export class WorkbenchAudioEngine {
     layer: "normal" | "ghost" | "accent" = "normal",
     technique?: DrumTechnique,
   ): void {
-    if (this.drumVolume <= 0.001 || gainMul <= 0.001) return;
+    const drumGain = getDrumVolumeGain(this.drumMix, drum);
+    if (this.drumVolume <= 0.001 || gainMul <= 0.001 || drumGain <= 0.001) return;
     const variant = this.activeVariantFor(drum, technique);
     const cacheKey = `${drum}::${variant}::${technique ?? layer}`;
     const normalKey = `${drum}::${this.activeVariantFor(drum)}::normal`;
@@ -400,7 +407,7 @@ export class WorkbenchAudioEngine {
     const buf = this.sampleBuffers.get(cacheKey) || this.sampleBuffers.get(normalKey);
     const hasDedicatedLayer = !technique && isKit && this.sampleBuffers.has(cacheKey) && layer !== "normal";
     const effectiveMul = hasDedicatedLayer ? gainMul / (layer === "ghost" ? 0.3 : 1.2) : gainMul;
-    const vol = Math.min(2, this.drumVolume * effectiveMul);
+    const vol = Math.min(2.5, this.drumVolume * effectiveMul * drumGain);
     if (buf) {
       const src = ctx.createBufferSource();
       src.buffer = buf;

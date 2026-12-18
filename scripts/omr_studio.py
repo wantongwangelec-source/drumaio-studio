@@ -1186,8 +1186,10 @@ def build_zip(name, grid, total, bpm_override=None, offset_override=None, bar_bp
     bar_meters_list = bar_meters(stored, total) if stored else [signature] * total
     from scripts.studio.meter import grid_stride
     from scripts.studio.techniques import stored_techniques
+    from scripts.studio.sticking import stored_sticking
     stride = grid_stride(bar_meters_list)
     techniques = stored_techniques(song_dir(name), _saved_bars(name) or [], grid, DRUMS, stride, bar_meters_list)
+    stickings = stored_sticking(song_dir(name), _saved_bars(name) or [], grid, DRUMS, stride, bar_meters_list, techniques)
     bar_tuplets = {}
     for bi, meter in enumerate(bar_meters_list):
         tups = _normalize_tuplet_beats(_notation_data.stored_bar_tuplets(stored or {}, bi),
@@ -1213,6 +1215,13 @@ def build_zip(name, grid, total, bpm_override=None, offset_override=None, bar_bp
             flat_techniques[f"{drum}:{bi * stride + int(cell)}"] = technique
     if flat_techniques:
         pat["cellTechniques"] = flat_techniques
+    flat_sticking = {}
+    for bi, entries in enumerate(stickings):
+        for key, hand in entries.items():
+            drum, cell = key.rsplit(":", 1)
+            flat_sticking[f"{drum}:{bi * stride + int(cell)}"] = hand
+    if flat_sticking:
+        pat["sticking"] = flat_sticking
     loop = checked_loop_range(stored.get("loopRange"), total) if stored else None
     if loop:
         pat["loopRange"] = loop
@@ -1963,8 +1972,10 @@ def song(name: str):
     signature = default_meter(stored) if stored else [4, 4]
     meters = bar_meters(stored, total) if stored else [signature] * total
     from scripts.studio.techniques import stored_techniques
+    from scripts.studio.sticking import stored_sticking
     try:
         techniques = stored_techniques(song_dir(name), saved or [], grid, DRUMS, cpb, meters)
+        stickings = stored_sticking(song_dir(name), saved or [], grid, DRUMS, cpb, meters, techniques)
         source_tempo = _stored_source_tempo(name, stored)
     except ValueError as e:
         return JSONResponse({"err": str(e)}, status_code=409)
@@ -1973,6 +1984,8 @@ def song(name: str):
             entry["meter"] = list(meters[i])
         if i < len(techniques):
             entry["cellTechniques"] = techniques[i]
+        if i < len(stickings) and stickings[i]:
+            entry["sticking"] = stickings[i]
     return {"name": name, "total": total, "drums": DRUMS, "bars": bars,
             "timeSignature": signature,
             "dynamics": dyn_flat,
@@ -2516,6 +2529,7 @@ def _write_annotated(name, grid, total, bpm=None, offsetMs=None, ts=None, barBpm
     # bars 条目里 —— 拼接迁移成扁平后再入库
     flat = list(_normalize_dynamics(dynamics or [], total, cpb))
     from scripts.studio.techniques import stored_techniques, validate_local_techniques
+    from scripts.studio.sticking import validate_local_sticking
     if not any("cellTechniques" in b for b in (bars or [])):
         previous_doc = _stored_doc(name)
         if previous_doc and stored_techniques(song_dir(name), previous_doc.get("bars") or [],
@@ -2542,6 +2556,12 @@ def _write_annotated(name, grid, total, bpm=None, offsetMs=None, ts=None, barBpm
             if "cellTechniques" in b:
                 entry["cellTechniques"] = validate_local_techniques(b["cellTechniques"], grid, DRUMS,
                                                                     bi, cpb, width)
+            if b.get("sticking"):
+                valid_hands = validate_local_sticking(
+                    b["sticking"], grid, DRUMS, bi, cpb, width, entry.get("cellTechniques")
+                )
+                if valid_hands:
+                    entry["sticking"] = valid_hands
             legacy = b.get("dynamics")
             if legacy:
                 for e in _normalize_dynamics(legacy, 1, cpb):

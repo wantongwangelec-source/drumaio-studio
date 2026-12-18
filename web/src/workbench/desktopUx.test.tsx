@@ -2679,12 +2679,12 @@ describe("Home hub, header trimming & export split button", () => {
         onClose={vi.fn()}
       />,
     );
-    expect(baseElement.querySelector("#updateToken")).toBeInTheDocument();
-    expect(baseElement.querySelector("#updateClearToken")).toBeInTheDocument();
+    expect(baseElement.querySelector("#updateToken")).not.toBeInTheDocument();
+    expect(baseElement.querySelector("#updateClearToken")).not.toBeInTheDocument();
     expect(baseElement.querySelector("#updateCheck")).toBeInTheDocument();
     expect(baseElement.querySelector("#updateDownload")).toBeInTheDocument();
     expect(baseElement.querySelector("#desktopSettingsModal")).toHaveTextContent(/wantongwangelec-source\/drumaio-studio/);
-    expect(baseElement.querySelector("#desktopSettingsModal")).toHaveTextContent(/optional; leave blank for public repo/i);
+    expect(baseElement.querySelector("#desktopSettingsModal")).not.toHaveTextContent(/regional CDN/i);
 
     rerender(
       <SettingsModal

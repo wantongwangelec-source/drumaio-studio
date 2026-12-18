@@ -15,7 +15,19 @@ import {
   Voice,
   type RenderContext,
 } from "vexflow";
-import { CELL_ACCENT, CELL_GHOST, CELL_GRACE, CELL_NORMAL, CELL_ROLL, type CellState, type PatternTuplet, type TimeSignature } from "../types/pattern";
+import {
+  CELL_ACCENT,
+  CELL_GHOST,
+  CELL_GRACE,
+  CELL_NORMAL,
+  CELL_ROLL,
+  type BarSticking,
+  type CellState,
+  type Hand,
+  type PatternTuplet,
+  type PatternTupletHit,
+  type TimeSignature,
+} from "../types/pattern";
 import {
   buildVoiceTimeline,
   DRUM_TO_VEXFLOW,
@@ -28,6 +40,7 @@ import {
 } from "./vexflowNotation";
 import { tupletRangeOf } from "./specialNotes";
 import { sixteenthSteps } from "../domain/meter";
+import { isValidHand, stickingKey } from "../domain/sticking";
 import type { CellTechniques, DrumTechnique } from "../domain/techniques";
 import type { NotationDynamic } from "./notationDynamics";
 
@@ -40,6 +53,7 @@ export interface RenderBarOptions {
   isLastBar?: boolean;
   tuplets?: PatternTuplet[];
   cellTechniques?: CellTechniques;
+  sticking?: BarSticking;
   dynamics?: NotationDynamic[];
   inkColor?: string;
   spacingMode?: "grid" | "natural";
@@ -67,6 +81,7 @@ export interface ScoreMeasure {
   meter: TimeSignature;
   tuplets?: PatternTuplet[];
   cellTechniques?: CellTechniques;
+  sticking?: BarSticking;
   dynamics?: NotationDynamic[];
   width: number;
   bpmChange?: number;
@@ -84,6 +99,7 @@ interface VerticalBounds {
   top: number;
   bottom: number;
   lowerBottom?: number;
+  hairpinBottom?: number;
 }
 
 interface AccentMeta {
@@ -98,12 +114,16 @@ export interface ScoreLegendEntry {
   technique?: DrumTechnique;
 }
 
+const HEAD_WHOLE_CODE = 57506;
+const HEAD_HALF_CODE = 57507;
 const HEAD_FILLED_CODE = 57508;
 const HEAD_X_CODE = 57513;
 const GHOST_HEAD_SCALE = 0.75;
-const GHOST_COLOR = "rgba(80,80,90,0.55)";
+const GHOST_COLOR = "#7d808a";
 const STEM_PATH = /^M([\d.+-]+) ([\d.+-]+)L([\d.+-]+) ([\d.+-]+)$/;
 const HEAD_WIDTH: Partial<Record<number, number>> = {
+  [HEAD_WHOLE_CODE]: 14.0,
+  [HEAD_HALF_CODE]: 11.8,
   [HEAD_FILLED_CODE]: 11.8,
   [HEAD_X_CODE]: 11.6,
 };
@@ -195,6 +215,119 @@ function getNoteVisualBox(
 const techniqueMarksByNote = new WeakMap<StaveNote, Map<string, DrumTechnique>>();
 const graceKeysByNote = new WeakMap<StaveNote, Set<string>>();
 const ghostAllByNote = new WeakMap<StaveNote, boolean>();
+const stickingMetaByNote = new WeakMap<StaveNote, { event: VexflowNoteEvent; tupletHit?: PatternTupletHit }>();
+
+// Portable vector hand outlines aligned with Drummer 1.8.7 (font-independent for SVG & Canvas export).
+const HAND_PATHS: Record<Hand, string> = {
+  R: "M0 8V0H3C6 0 6 4 3 4H0M2.5 4L5.5 8",
+  L: "M0 0V8H5",
+  l: "M1 0H2V7Q2 8 4 8",
+  r: "M0 8V3M0 5Q1 2 4 3",
+};
+
+interface StickingColumnEntry {
+  x: number;
+  items: Array<{ y: number; hand: Hand; grace: boolean }>;
+  dense: boolean;
+}
+
+function collectStickingEntries(
+  svg: SVGElement | null,
+  notes: StaveNote[],
+  barSticking?: BarSticking,
+): StickingColumnEntry[] {
+  if (!svg || !notes.length) return [];
+  const heads = renderedHeadsMap(svg);
+  const columns: StickingColumnEntry[] = [];
+  for (const note of notes) {
+    if (note.isRest()) continue;
+    const meta = stickingMetaByNote.get(note);
+    if (!meta) continue;
+    const { event, tupletHit } = meta;
+    const items: Array<{ y: number; hand: Hand; grace: boolean; cx: number }> = [];
+    const noteKeys = note.getKeys();
+    for (const d of event.drums) {
+      const hand = tupletHit
+        ? tupletHit.sticking?.[d.drum]
+        : barSticking?.[stickingKey(d.drum, event.subdivision)]?.[event.subPosition];
+      if (!isValidHand(hand)) continue;
+      const spec = DRUM_TO_VEXFLOW[d.drum];
+      const key =
+        d.technique === "snare-cross-stick"
+          ? "c/5/x"
+          : d.technique === "hihat-pedal"
+            ? "d/4/x"
+            : spec?.keys[0];
+      if (!key) continue;
+      const idx = noteKeys.indexOf(key);
+      const head = idx >= 0 ? note.noteHeads[idx] : undefined;
+      const glyph = head && heads.get("vf-" + head.getAttribute("id"));
+      if (!glyph) continue;
+      const code = (glyph.textContent ?? "").charCodeAt(0);
+      const width = HEAD_WIDTH[code] ?? 11.4;
+      const gx = Number(glyph.getAttribute("x"));
+      const gy = Number(glyph.getAttribute("y"));
+      if (!Number.isFinite(gx) || !Number.isFinite(gy)) continue;
+      const grace = Boolean(event.graceDrums?.some((g) => g.drum === d.drum));
+      items.push({ y: gy, hand, grace, cx: gx + width / 2 });
+    }
+    if (!items.length) continue;
+    items.sort((a, b) => a.y - b.y);
+    const x = items.reduce((sum, entry) => sum + entry.cx, 0) / items.length;
+    columns.push({
+      x,
+      items: items.map(({ y, hand, grace }) => ({ y, hand, grace })),
+      dense: Boolean(event.is32nd || tupletHit),
+    });
+  }
+  return columns;
+}
+
+function drawStickingEntries(
+  svg: SVGElement | null,
+  columns: StickingColumnEntry[],
+  rowTopY: number,
+  ink: string,
+  bounds?: VerticalBounds,
+): void {
+  if (!svg || !columns.length) return;
+  let maxBottom = rowTopY;
+  for (const col of columns) {
+    const scale = col.dense ? 0.92 : 1.05;
+    col.items.forEach(({ hand, grace }, stackIdx) => {
+      const y = rowTopY + stackIdx * 11 * scale;
+      const drawGlyph = (key: Hand, cx: number, s: number, isGracePrefix: boolean) => {
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("class", "vf-sticking-mark");
+        path.setAttribute("data-hand", key);
+        path.setAttribute("data-x", cx.toFixed(2));
+        path.setAttribute("data-y", y.toFixed(2));
+        if (isGracePrefix) path.setAttribute("data-grace", "true");
+        path.setAttribute("fill", "none");
+        path.setAttribute("stroke", ink);
+        path.setAttribute("stroke-width", "1.45");
+        path.setAttribute("stroke-linecap", "round");
+        path.setAttribute("stroke-linejoin", "round");
+        path.setAttribute("pointer-events", "none");
+        path.setAttribute(
+          "transform",
+          `translate(${(cx - 2.6 * s).toFixed(2)}, ${(y + 8 * (scale - s)).toFixed(2)}) scale(${s.toFixed(2)})`,
+        );
+        path.setAttribute("d", HAND_PATHS[key]);
+        svg.appendChild(path);
+      };
+      drawGlyph(hand, col.x, scale, false);
+      if (grace) {
+        const prefix: Hand = hand.toUpperCase() === "R" ? "l" : "r";
+        drawGlyph(prefix, col.x - 6.0 * scale, 0.72 * scale, true);
+      }
+      maxBottom = Math.max(maxBottom, y + 8.5 * scale + 3);
+    });
+  }
+  if (bounds) {
+    bounds.bottom = Math.max(bounds.bottom, Math.ceil(maxBottom));
+  }
+}
 const ABOVE_STAFF_TECHNIQUES: Partial<Record<DrumTechnique, string>> = {
   "ride-bell": "M0 -3.5L4 0L0 3.5L-4 0Z",
   "cymbal-choke": "M-3.2 0H3.2M0 -3.2V3.2",
@@ -309,14 +442,16 @@ function drawGhostParentheses(
   for (const note of notes) {
     const ghostSet = ghostKeysByNote.get(note);
     if (!ghostSet?.size) continue;
-    const allGhost = ghostAllByNote.get(note) ?? false;
-    const stroke = allGhost ? "rgba(80,80,90,0.68)" : ink;
+    const stroke = GHOST_COLOR;
     const stemX = (note as unknown as { getStemX?: () => number }).getStemX?.();
     note.getKeys().forEach((key, idx) => {
       if (!ghostSet.has(key)) return;
       const head = note.noteHeads[idx];
       const glyph = head && heads.get("vf-" + head.getAttribute("id"));
       if (!glyph) return;
+      glyph.setAttribute("fill", GHOST_COLOR);
+      glyph.setAttribute("stroke", GHOST_COLOR);
+      glyph.removeAttribute("fill-opacity");
       const code = (glyph.textContent ?? "").charCodeAt(0);
       const width = HEAD_WIDTH[code] ?? 11.4;
       const gx = Number(glyph.getAttribute("x"));
@@ -326,6 +461,12 @@ function drawGhostParentheses(
         Number.isFinite(stemX) && stemX! >= gx - 1 && stemX! <= gx + width + 1
           ? stemX!
           : gx + width / 2;
+      if (!glyph.getAttribute("transform")) {
+        glyph.setAttribute(
+          "transform",
+          `translate(${pivot}, ${gy}) scale(${GHOST_HEAD_SCALE}) translate(${-pivot}, ${-gy})`,
+        );
+      }
       const scaledLeft = pivot + (gx - pivot) * GHOST_HEAD_SCALE;
       const scaledRight = pivot + (gx + width - pivot) * GHOST_HEAD_SCALE;
       const lx = Math.max(left + 0.8, scaledLeft - 1.7);
@@ -566,18 +707,20 @@ function joinDrumStems(
       if (delta < -Stem.WIDTH / 2 || delta > width + Stem.WIDTH / 2) return;
 
       const isGhostHead = Boolean(ghostSet && noteKeys[idx] && ghostSet.has(noteKeys[idx]));
-      if (isGhostHead && !glyph.getAttribute("transform")) {
-        const stemX = noteAny.getStemX?.();
-        const pivot =
-          Number.isFinite(stemX) && stemX! >= glyphX - 1 && stemX! <= glyphX + width + 1
-            ? stemX!
-            : glyphX + width / 2;
-        glyph.setAttribute(
-          "transform",
-          `translate(${pivot}, ${y}) scale(${GHOST_HEAD_SCALE}) translate(${-pivot}, ${-y})`,
-        );
-        if (!ghostAllByNote.get(staveNote)) {
-          glyph.setAttribute("fill-opacity", "0.72");
+      if (isGhostHead) {
+        glyph.setAttribute("fill", GHOST_COLOR);
+        glyph.setAttribute("stroke", GHOST_COLOR);
+        glyph.removeAttribute("fill-opacity");
+        if (!glyph.getAttribute("transform")) {
+          const stemX = noteAny.getStemX?.();
+          const pivot =
+            Number.isFinite(stemX) && stemX! >= glyphX - 1 && stemX! <= glyphX + width + 1
+              ? stemX!
+              : glyphX + width / 2;
+          glyph.setAttribute(
+            "transform",
+            `translate(${pivot}, ${y}) scale(${GHOST_HEAD_SCALE}) translate(${-pivot}, ${-y})`,
+          );
         }
       }
 
@@ -641,6 +784,7 @@ function createVoiceNote(
   ghostKeysByNote: Map<StaveNote, Set<string>>,
   openHiHats: Set<StaveNote>,
   accentNotes: Map<StaveNote, AccentMeta>,
+  tupletHit?: PatternTupletHit,
 ): StaveNote {
   if (item.type === "rest" || !item.event) {
     const rest = new StaveNote({
@@ -686,6 +830,7 @@ function createVoiceNote(
     stemDirection: isLower ? Stem.DOWN : Stem.UP,
   });
   const allGhost = ev.drums.every((d) => d.kind === "ghost");
+  stickingMetaByNote.set(note, { event: ev, tupletHit });
   if (techniqueMarks.size) techniqueMarksByNote.set(note, techniqueMarks);
   if (graceKeys.size) graceKeysByNote.set(note, graceKeys);
   if (ghostKeys.size) {
@@ -750,9 +895,17 @@ export function renderBarNotation(
   if (spacingMode === "natural" && opts.showTimeSignature) {
     stave.addTimeSignature(`${opts.timeSignature?.[0] ?? Math.max(1, Math.round(cpb / 4))}/${opts.timeSignature?.[1] ?? 4}`);
   }
-  const bounds = { top: 0, bottom: height };
-  const metrics = drawBarNotation(ctx, svg, stave, barGrid, drums, { ...opts, width, height }, bounds);
+  const bounds: VerticalBounds = { top: 0, bottom: height };
+  const barNotes: StaveNote[] = [];
+  const metrics = drawBarNotation(ctx, svg, stave, barGrid, drums, { ...opts, width, height }, bounds, undefined, barNotes);
   drawHairpins(svg, stave, metrics, opts.dynamics, opts.inkColor, bounds);
+  if (svg) {
+    const stickingCols = collectStickingEntries(svg, barNotes, opts.sticking);
+    if (stickingCols.length) {
+      const rowTopY = Math.max(stave.getYForLine(4) + 18, (bounds.lowerBottom ?? 0) + 8, (bounds.hairpinBottom ?? 0) + 6);
+      drawStickingEntries(svg, stickingCols, rowTopY, opts.inkColor ?? "#1f1e1b", bounds);
+    }
+  }
   fitNotationHeight(svg, width, height, bounds);
   return metrics;
 }
@@ -779,14 +932,75 @@ function createNotationSurface(container: HTMLElement, width: number, height: nu
   return { ctx: renderer.getContext(), svg };
 }
 
+function minPathY(d: string | null | undefined): number {
+  if (!d) return Infinity;
+  const nums = d.match(/-?[\d.]+/g);
+  if (!nums || nums.length < 2) return Infinity;
+  let min = Infinity;
+  for (let i = 1; i < nums.length; i += 2) {
+    const y = Number(nums[i]);
+    if (Number.isFinite(y) && y < min) min = y;
+  }
+  return min;
+}
+
+/** Find the highest (smallest Y) rendered upper-staff notation element in a measure group. */
+function measureUpperVisualTop(group: SVGElement, staffTopY: number): number {
+  let top = staffTopY;
+  const lowerCutoff = staffTopY + 25;
+
+  group.querySelectorAll(".vf-notehead > text").forEach((el) => {
+    const y = Number(el.getAttribute("y"));
+    if (Number.isFinite(y)) top = Math.min(top, y - 6);
+  });
+  group.querySelectorAll(".vf-stem path").forEach((el) => {
+    const span = parseStemSpan(el as SVGPathElement);
+    if (span) top = Math.min(top, span.topY);
+  });
+  group.querySelectorAll(".vf-beam path").forEach((el) => {
+    const y = minPathY(el.getAttribute("d"));
+    if (Number.isFinite(y) && y < lowerCutoff) top = Math.min(top, y - 3);
+  });
+  group.querySelectorAll(".vf-open-hihat-marker").forEach((el) => {
+    const cy = Number(el.getAttribute("cy"));
+    const r = Number(el.getAttribute("r")) || OPEN_HIHAT_RADIUS;
+    if (Number.isFinite(cy)) top = Math.min(top, cy - r - 1);
+  });
+  group.querySelectorAll(".vf-accent-marker").forEach((el) => {
+    if (el.getAttribute("data-voice") === "lower") return;
+    const y = Number(el.getAttribute("data-y"));
+    if (Number.isFinite(y)) top = Math.min(top, y - 4);
+  });
+  group.querySelectorAll(".vf-grace-marker").forEach((el) => {
+    const y = Number(el.getAttribute("data-y"));
+    if (Number.isFinite(y)) top = Math.min(top, y - 6);
+  });
+  group.querySelectorAll('[class*="vf-technique-"]').forEach((el) => {
+    const y = Number(el.getAttribute("data-y"));
+    if (Number.isFinite(y) && y < lowerCutoff) top = Math.min(top, y - 5);
+  });
+  group.querySelectorAll(".vf-tuplet text").forEach((el) => {
+    const y = Number(el.getAttribute("y"));
+    if (Number.isFinite(y) && y < lowerCutoff) top = Math.min(top, y - 10);
+  });
+  group.querySelectorAll(".vf-tuplet path").forEach((el) => {
+    const y = minPathY(el.getAttribute("d"));
+    if (Number.isFinite(y) && y < lowerCutoff) top = Math.min(top, y - 2);
+  });
+
+  return top;
+}
+
 export function renderScoreSystem(
   container: HTMLElement, measures: ScoreMeasure[], drums: string[],
   options: { width: number; height: number; spacingMode: "grid" | "natural"; omitInitialBarNumber?: boolean },
 ): BarNotationMetrics[] {
   container.replaceChildren();
   const { ctx, svg } = createNotationSurface(container, options.width, options.height);
-  const bounds = { top: 0, bottom: options.height };
+  const bounds: VerticalBounds = { top: 0, bottom: options.height };
   let x = SCORE_SYSTEM_INSET;
+  let maxStaffBottom = 0;
+  const barStickingRows: Array<{ group: SVGGElement; columns: StickingColumnEntry[] }> = [];
   const metrics = measures.map((bar, index) => {
     const group: SVGGElement = ctx.openGroup("score-measure");
     group.setAttribute("data-measure", String(bar.startBar + 1));
@@ -795,16 +1009,22 @@ export function renderScoreSystem(
     stave.setEndBarType(bar.isLastBar ? Barline.type.END : Barline.type.SINGLE);
     if (index === 0) stave.addClef("percussion");
     if (bar.showTimeSignature) stave.addTimeSignature(`${bar.meter[0]}/${bar.meter[1]}`);
+    const barNotes: StaveNote[] = [];
     const metrics = drawBarNotation(ctx, group, stave, bar.grid, drums, {
-      timeSignature: bar.meter, tuplets: bar.tuplets, cellTechniques: bar.cellTechniques, width: bar.width, height: options.height,
+      timeSignature: bar.meter, tuplets: bar.tuplets, cellTechniques: bar.cellTechniques, sticking: bar.sticking,
+      width: bar.width, height: options.height,
       spacingMode: options.spacingMode,
-    }, bounds, { startX: x, measureCount: bar.endBar - bar.startBar + 1 });
+    }, bounds, { startX: x, measureCount: bar.endBar - bar.startBar + 1 }, barNotes);
     drawHairpins(group, stave, metrics, bar.dynamics, undefined, bounds);
+    maxStaffBottom = Math.max(maxStaffBottom, stave.getYForLine(4));
+    const columns = collectStickingEntries(group, barNotes, bar.sticking);
+    if (columns.length) barStickingRows.push({ group, columns });
     styleScoreStave(group);
     const multi = bar.endBar > bar.startBar;
     const label = multi ? `${bar.startBar + 1}–${bar.endBar + 1}` : String(bar.startBar + 1);
     const labelX = index === 0 ? 4 : x + 4;
-    const labelY = stave.getYForLine(0) - 7;
+    const staffTopY = stave.getYForLine(0);
+    const labelY = staffTopY - 7;
     if (multi || (index === 0 && !(options.omitInitialBarNumber && bar.startBar === 0))) {
       const number = addScoreLabel(group, label, labelX, labelY, multi ? "vf-covered-bars-label" : "vf-bar-number");
       if (multi) {
@@ -813,11 +1033,24 @@ export function renderScoreSystem(
         number.setAttribute("stroke-width", "0.14");
       }
     }
-    if (bar.bpmChange) addScoreLabel(group, `♩ = ${bar.bpmChange}`, index === 0 ? SCORE_SYSTEM_INSET : x + 16, labelY, "vf-bpm-change");
+    if (bar.bpmChange) {
+      const upperTop = measureUpperVisualTop(group, staffTopY);
+      const bpmX = index === 0 ? SCORE_SYSTEM_INSET : (multi ? x + 40 : x + 6);
+      const bpmY = Math.min(staffTopY - 18, upperTop - 8);
+      const bpmLabel = addScoreLabel(group, `♩ = ${bar.bpmChange}`, bpmX, bpmY, "vf-bpm-change");
+      bpmLabel.setAttribute("data-y", bpmY.toFixed(2));
+      bounds.top = Math.min(bounds.top, Math.floor(bpmY - 14));
+    }
     ctx.closeGroup();
     x += bar.width;
     return metrics;
   });
+  if (barStickingRows.length) {
+    const rowTopY = Math.max(maxStaffBottom + 18, (bounds.lowerBottom ?? 0) + 8, (bounds.hairpinBottom ?? 0) + 6);
+    for (const { group, columns } of barStickingRows) {
+      drawStickingEntries(group, columns, rowTopY, "#1f1e1b", bounds);
+    }
+  }
   fitNotationHeight(svg, options.width, options.height, bounds);
   return metrics;
 }
@@ -857,6 +1090,7 @@ function drawHairpins(svg: SVGElement | null, stave: Stave, metrics: BarNotation
     path.setAttribute("fill", "none");
     svg.appendChild(path);
     bounds.bottom = Math.max(bounds.bottom, y + 6);
+    bounds.hairpinBottom = Math.max(bounds.hairpinBottom ?? 0, y + 6);
   }
 }
 
@@ -933,6 +1167,7 @@ function drawBarNotation(
   drums: string[], opts: RenderBarOptions & { width: number; height: number },
   bounds: VerticalBounds,
   system?: { startX: number; measureCount: number },
+  renderedNotesOut?: StaveNote[],
 ): BarNotationMetrics {
   const { width, height } = opts;
   const cpb = opts.timeSignature ? sixteenthSteps(opts.timeSignature) : (barGrid[0]?.length || 16);
@@ -1074,7 +1309,8 @@ function drawBarNotation(
                 groups: [new Fraction(1, 4)],
               });
               generated.forEach((b) => {
-                b.setStyle({ fillStyle: inkColor, strokeStyle: inkColor });
+                const beamColor = grp.every((n) => ghostAllByNote.get(n)) ? GHOST_COLOR : inkColor;
+                b.setStyle({ fillStyle: beamColor, strokeStyle: beamColor });
                 beams.push(b);
               });
             } catch {
@@ -1083,8 +1319,9 @@ function drawBarNotation(
           }
         } else if (halfNotes.length >= 2) {
           try {
+            const halfTickables = halfNotes.map((e) => e.tickable);
             const generated = Beam.generateBeams(
-              halfNotes.map((e) => e.tickable),
+              halfTickables,
               {
                 stemDirection: stemDir,
                 flatBeams: true,
@@ -1092,7 +1329,8 @@ function drawBarNotation(
               },
             );
             generated.forEach((b) => {
-              b.setStyle({ fillStyle: inkColor, strokeStyle: inkColor });
+              const beamColor = halfTickables.every((n) => ghostAllByNote.get(n)) ? GHOST_COLOR : inkColor;
+              b.setStyle({ fillStyle: beamColor, strokeStyle: beamColor });
               beams.push(b);
             });
           } catch {
@@ -1129,6 +1367,7 @@ function drawBarNotation(
       const standard = isLower ? lower : upper;
       const tupletNotes = slots.map((hits, slot) => {
         const onset = range.start + slot * slotSpan;
+        const tupletHit = tuplet.hits.find((hit) => hit.slot === slot);
         const notes = hits.filter(([drum]) => DRUM_TO_VEXFLOW[drum]?.isLowerVoice === isLower)
           .map(([drum, kind]) => ({
             drum,
@@ -1141,7 +1380,7 @@ function drawBarNotation(
         const note = createVoiceNote({
           type: event ? "note" : "rest", event, startUnits32: onset * 2,
           duration: { base, dots: 0, units32: 32 / base },
-        }, isLower, inkColor, ghostKeysByNote, openHiHats, accentNotes);
+        }, isLower, inkColor, ghostKeysByNote, openHiHats, accentNotes, tupletHit);
         // A conventional hit at the same position remains visible over an overlay rest.
         if (!event && standard.some((entry) => entry.subdivision + entry.subPosition / 2 === onset)) {
           note.setStyle({ fillStyle: "transparent", strokeStyle: "transparent" });
@@ -1172,11 +1411,12 @@ function drawBarNotation(
       voices.push(voice);
       const beamNotes = tupletNotes.filter((note) => !note.isRest());
       if (base >= 8 && beamNotes.length >= 2) {
+        const beamColor = beamNotes.every((n) => ghostAllByNote.get(n)) ? GHOST_COLOR : inkColor;
         for (const beam of Beam.generateBeams(beamNotes, {
           stemDirection: isLower ? Stem.DOWN : Stem.UP, flatBeams: true,
           groups: [new Fraction(range.len, 16)],
         })) {
-          beam.setStyle({ fillStyle: inkColor, strokeStyle: inkColor });
+          beam.setStyle({ fillStyle: beamColor, strokeStyle: beamColor });
           beams.push(beam);
         }
       }
@@ -1292,6 +1532,7 @@ function drawBarNotation(
   }
 
   drawGraceNotes(svgGroup, renderedNotes, inkColor, stave.getX() + 1, bounds);
+  if (renderedNotesOut) renderedNotesOut.push(...renderedNotes);
 
   const anchors: BarNotationAnchor[] = opticalPositions.size ? Array.from(opticalPositions, ([cell, x]) => ({ cell, x })) : Array.from(anchorBuckets.entries())
     .map(([cell, xs]) => ({

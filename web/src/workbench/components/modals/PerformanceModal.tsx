@@ -37,6 +37,7 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
   const [recording, setRecording] = useState(false);
   const [stem, setStem] = useState("");
   const [recordControls, setRecordControls] = useState<HTMLDivElement | null>(null);
+  const [recordStatus, setRecordStatus] = useState<HTMLDivElement | null>(null);
   const scoreHost = useRef<HTMLDivElement>(null);
   const pendingBarFocus = useRef<number | null>(null);
   const systems = useMemo(() => buildScoreSystems(song, naturalSpacing, wideThirtySeconds), [song, naturalSpacing, wideThirtySeconds]);
@@ -211,10 +212,13 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
       </div>
     </>}
     footer={<div className="wb-performance-foot">
-      <span className="wb-performance-meta">
-        {mode === "pdf" ? tPair(lang, `A4 · ${pages.length} 页`, `A4 · ${pages.length} pages`) :
-          tPair(lang, `第 ${active.bar + 1} 小节 / ${song.total} · ${song.bpm} BPM`, `Bar ${active.bar + 1} of ${song.total} · ${song.bpm} BPM`)}
-      </span>
+      <div className="wb-performance-foot-left">
+        <span className="wb-performance-meta">
+          {mode === "pdf" ? tPair(lang, `A4 · ${pages.length} 页`, `A4 · ${pages.length} pages`) :
+            tPair(lang, `第 ${active.bar + 1} 小节 / ${song.total} · ${song.bpm} BPM`, `Bar ${active.bar + 1} of ${song.total} · ${song.bpm} BPM`)}
+        </span>
+        {mode === "score" && <div ref={setRecordStatus} className="wb-performance-status-slot" />}
+      </div>
       {mode === "score" && <div ref={setRecordControls} className="wb-performance-record-controls" />}
     </div>}>
     <div ref={scoreHost} className="wb-performance-score" onKeyDown={(event) => {
@@ -230,7 +234,7 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
       }
     }}>
       {mode === "score" ? <PerformanceVideo lang={lang} song={song} systems={systems} naturalSpacing={naturalSpacing} legend={legend}
-        controlsHost={recordControls} position={active} onStateChange={setRecording} onBegin={() => { if (playing) pause(); }}
+        controlsHost={recordControls} statusHost={recordStatus} position={active} onStateChange={setRecording} onBegin={() => { if (playing) pause(); }}
         mix={mix} stem={stem} onStemChange={(next) => {
           setStem(next);
           if (playing) {

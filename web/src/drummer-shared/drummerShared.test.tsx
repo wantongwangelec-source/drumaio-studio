@@ -43,6 +43,10 @@ import {
 } from "./utils/vexflowRenderer";
 import { createStarterGrooveSong } from "../workbench/onboarding/steps";
 import { VexFlowStave } from "./components/VexFlowStave/VexFlowStave";
+import { handMask, pruneBarSticking, toggleBarSticking } from "./domain/sticking";
+import { reflowSongMeter } from "./domain/meterReflow";
+import { DRUM_COLOR_PALETTE, getDrumColor, getDrumVolumeGain, sanitizeDrumMix } from "./domain/drumMix";
+import { collectBarNoteOnsets, snapCursorCell } from "./utils/cursor";
 import { GridCell } from "./components/GridCell/GridCell";
 import { DrumGrid } from "./components/DrumGrid/DrumGrid";
 
@@ -586,6 +590,145 @@ describe("drummer-shared vexflowNotation & renderer", () => {
     expect(host.querySelector(".vf-grace-marker")?.textContent ?? "").not.toContain("♪");
     expect(host.querySelectorAll(".vf-open-hihat-marker")).toHaveLength(1);
   });
+
+  it("renders ghost noteheads and parentheses in gray for both solo ghost notes and mixed chords while keeping normal hits dark", () => {
+    const drums = ["Hi-Hat Closed", "Snare", "Kick"];
+    const grid = drums.map(() => Array<CellState>(16).fill(CELL_OFF));
+    // Beat 1 (cell 0): mixed chord — normal Hi-Hat Closed + ghost Snare
+    grid[0][0] = CELL_NORMAL;
+    grid[1][0] = CELL_GHOST;
+    // Beat 2 (cell 4): solo ghost Snare
+    grid[1][4] = CELL_GHOST;
+
+    const host = document.createElement("div");
+    renderBarNotation(host, grid, drums, { width: 380, height: 140, spacingMode: "grid", inkColor: "#1f1e1b" });
+    const svg = host.querySelector("svg")!;
+
+    // Both ghost notes (mixed chord + solo) get gray parentheses (never pure black ink)
+    const parens = [...svg.querySelectorAll(".vf-ghost-parens")];
+    expect(parens).toHaveLength(2);
+    for (const group of parens) {
+      for (const arc of group.querySelectorAll("path")) {
+        expect(arc.getAttribute("stroke")).toBe("#7d808a");
+      }
+    }
+
+    // Both ghost notehead glyphs are explicitly colored gray (#7d808a), while normal Hi-Hat stays dark
+    const noteheadCodes = new Set([57506, 57507, 57508, 57513]);
+    const heads = [...svg.querySelectorAll(".vf-notehead > text")].filter((h) =>
+      noteheadCodes.has((h.textContent ?? "").charCodeAt(0)),
+    );
+    const ghostHeads = heads.filter((h) => Boolean(h.getAttribute("transform")));
+    const normalHeads = heads.filter((h) => !h.getAttribute("transform"));
+    expect(ghostHeads.length).toBe(2);
+    expect(normalHeads.length).toBe(1);
+    for (const gh of ghostHeads) {
+      expect(gh.getAttribute("fill")).toBe("#7d808a");
+    }
+    const normalFill =
+      normalHeads[0].getAttribute("fill") ||
+      normalHeads[0].closest("[fill]")?.getAttribute("fill");
+    expect(normalFill).toBe("#1f1e1b");
+
+    // Legend ghost entry also uses gray notehead and gray parentheses
+    const legendHost = document.createElement("div");
+    renderScoreLegend(legendHost, [{ drum: "Snare", variant: "ghost", label: "Ghost" }], 160, 72);
+    const legendParen = legendHost.querySelector(".vf-ghost-parens path")!;
+    expect(legendParen.getAttribute("stroke")).toBe("#7d808a");
+    const legendHead = legendHost.querySelector(".vf-notehead > text")!;
+    expect(legendHead.getAttribute("fill")).toBe("#7d808a");
+  });
+
+  it("places per-bar custom BPM labels cleanly above high cymbals, stems, beams, accents, and tuplets inside the viewBox", () => {
+    const drums = ["Crash 1", "Hi-Hat Open", "Hi-Hat Closed", "Snare", "Kick"];
+    const bar1 = drums.map(() => Array<CellState>(16).fill(CELL_OFF));
+    bar1[0][0] = CELL_ACCENT; // Crash 1 accent on beat 1
+    bar1[1][1] = CELL_NORMAL; // Open Hi-Hat on cell 1
+    bar1[2][2] = CELL_NORMAL;
+    bar1[2][3] = CELL_NORMAL;
+    bar1[3][4] = CELL_NORMAL;
+    bar1[4][0] = CELL_NORMAL;
+
+    const bar2 = drums.map(() => Array<CellState>(16).fill(CELL_OFF));
+    bar2[0][4] = CELL_NORMAL;
+    bar2[2][6] = CELL_NORMAL;
+    const bar2Tuplets: PatternTuplet[] = [
+      {
+        start: 0,
+        len: 4,
+        count: 3,
+        rows: ["Crash 1", "Snare"],
+        hits: [
+          { slot: 0, drums: { "Crash 1": 3, Snare: 1 } },
+          { slot: 1, drums: { Snare: 1 } },
+          { slot: 2, drums: { "Crash 1": 1 } },
+        ],
+      },
+    ];
+
+    const host = document.createElement("div");
+    renderScoreSystem(
+      host,
+      [
+        {
+          startBar: 0,
+          endBar: 0,
+          grid: bar1,
+          meter: [4, 4],
+          bpmChange: 128,
+          width: 360,
+          showTimeSignature: true,
+          isLastBar: false,
+        },
+        {
+          startBar: 1,
+          endBar: 1,
+          grid: bar2,
+          meter: [4, 4],
+          tuplets: bar2Tuplets,
+          bpmChange: 146,
+          width: 360,
+          showTimeSignature: false,
+          isLastBar: true,
+        },
+      ],
+      drums,
+      { width: 778, height: 150, spacingMode: "grid" },
+    );
+
+    const svg = host.querySelector("svg")!;
+    const vb = (svg.getAttribute("viewBox") || "0 0 778 150").split(/\s+/).map(Number);
+    const measures = [...svg.querySelectorAll(".vf-score-measure")];
+    expect(measures).toHaveLength(2);
+
+    for (const [idx, expectedText] of ["♩ = 128", "♩ = 146"].entries()) {
+      const group = measures[idx];
+      const bpmEl = group.querySelector(".vf-bpm-change")!;
+      expect(bpmEl).not.toBeNull();
+      expect(bpmEl.textContent).toBe(expectedText);
+      const bpmY = Number(bpmEl.getAttribute("y"));
+
+      // Must sit inside expanded viewBox without clipping ascenders
+      expect(bpmY - 10).toBeGreaterThanOrEqual(vb[1]);
+
+      // Must sit strictly above EVERY notehead, stem top, accent, open hi-hat ring, and upper tuplet in this measure
+      const headYs = [...group.querySelectorAll(".vf-notehead > text")].map((el) => Number(el.getAttribute("y")) - 5);
+      const stemTops = [...group.querySelectorAll(".vf-stem path")]
+        .map((p) => {
+          const m = /^M[\d.+-]+ ([\d.+-]+)L[\d.+-]+ ([\d.+-]+)$/.exec(p.getAttribute("d") || "");
+          return m ? Math.min(Number(m[1]), Number(m[2])) : Infinity;
+        })
+        .filter(Number.isFinite);
+      const accentYs = [...group.querySelectorAll(".vf-accent-marker")].map((el) => Number(el.getAttribute("data-y")) - 3);
+      const ringYs = [...group.querySelectorAll(".vf-open-hihat-marker")].map((el) => Number(el.getAttribute("cy")) - 3);
+      const tupletYs = [...group.querySelectorAll(".vf-tuplet text")]
+        .map((el) => Number(el.getAttribute("y")) - 9)
+        .filter((y) => y < 70);
+
+      const highestNotationY = Math.min(...headYs, ...stemTops, ...accentYs, ...ringYs, ...tupletYs);
+      expect(bpmY).toBeLessThanOrEqual(highestNotationY - 6);
+    }
+  });
 });
 
 describe("drummer-shared GridCell & DrumGrid", () => {
@@ -886,5 +1029,175 @@ describe("drummer-shared GridCell & DrumGrid", () => {
       />,
     );
     expect(container.querySelector(".vexflow-stave-playhead")).toBeNull();
+  });
+
+  describe("Drummer 1.8.7 sticking, per-drum mix, and played-note cursor", () => {
+    it("validates, toggles, prunes, and meter-reflows sticking while disallowing Kick and hihat-pedal", () => {
+      expect(handMask(CELL_NORMAL, "R")).toBe("R");
+      expect(handMask(CELL_DOUBLE_32, "RL")).toBe("RL");
+      expect(handMask(CELL_SECOND_32, "-l")).toBe("-l");
+      expect(handMask(CELL_FIRST_32, "RL")).toBe("R");
+      expect(handMask(CELL_OFF, "R")).toBe("");
+
+      let barSticking = toggleBarSticking(undefined, "Snare", 0, CELL_NORMAL, 0, "R");
+      expect(barSticking["Snare:0"]).toBe("R");
+      barSticking = toggleBarSticking(barSticking, "Snare", 0, CELL_NORMAL, 0, "R");
+      expect(barSticking["Snare:0"]).toBeUndefined();
+
+      // Double 32nd independent attack slots
+      barSticking = toggleBarSticking(undefined, "Snare", 2, CELL_DOUBLE_32, 0, "R");
+      barSticking = toggleBarSticking(barSticking, "Snare", 2, CELL_DOUBLE_32, 1, "l");
+      expect(barSticking["Snare:2"]).toBe("Rl");
+
+      // Kick and hihat-pedal rejected
+      expect(toggleBarSticking(undefined, "Kick", 0, CELL_NORMAL, 0, "R")).toEqual({});
+      expect(toggleBarSticking(undefined, "Hi-Hat Closed", 0, CELL_NORMAL, 0, "R", "hihat-pedal")).toEqual({});
+
+      // Prune removes stale sticking when cell cleared or turned into hihat-pedal
+      const barGrid: CellState[][] = [Array(16).fill(0), Array(16).fill(0)];
+      barGrid[0][0] = CELL_NORMAL;
+      barGrid[1][2] = CELL_FIRST_32;
+      const pruned = pruneBarSticking(
+        { "Hi-Hat Closed:0": "R", "Snare:2": "RL", "Snare:5": "L" },
+        barGrid,
+        ["Hi-Hat Closed", "Snare"],
+        16,
+        { "Hi-Hat Closed:0": "hihat-pedal" },
+      );
+      expect(pruned).toEqual({ "Snare:2": "R" });
+
+      // Meter reflow remaps sticking into the new bar's local cell index
+      const score = {
+        grid: [Array<CellState>(16).fill(CELL_OFF)],
+        total: 1,
+        ts: 4,
+        meter: [4, 4] as [number, number],
+        cellsPerBar: 16,
+        barBpm: {},
+        bars: [{ sticking: { "Snare:12": "L" } }],
+        dynamics: [],
+        systemBreaks: [],
+      };
+      score.grid[0][12] = CELL_NORMAL;
+      const reflowed = reflowSongMeter(score, [3, 4]);
+      expect(reflowed.total).toBe(2);
+      expect(reflowed.bars[0].sticking).toBeUndefined();
+      expect(reflowed.bars[1].sticking).toEqual({ "Snare:0": "L" });
+    });
+
+    it("renders vector sticking marks (R/L/r/l, grace prefix, double-32nd, tuplet) cleanly below lower voice and hairpins", () => {
+      const drums = ["Snare", "Kick"];
+      const grid = drums.map(() => Array<CellState>(16).fill(CELL_OFF));
+      grid[0][0] = CELL_GRACE;     // Flam with sticking R -> renders lR
+      grid[0][2] = CELL_DOUBLE_32; // Double 32nd with sticking Rl
+      grid[0][4] = CELL_GHOST;     // Ghost snare with soft sticking r
+      grid[1][0] = CELL_NORMAL;    // Kick lower voice
+      grid[1][4] = CELL_NORMAL;
+      const tuplets: PatternTuplet[] = [
+        {
+          start: 8,
+          len: 4,
+          count: 3,
+          rows: ["Snare"],
+          hits: [
+            { slot: 0, drums: { Snare: 1 }, sticking: { Snare: "R" } },
+            { slot: 1, drums: { Snare: 1 }, sticking: { Snare: "L" } },
+            { slot: 2, drums: { Snare: 1 }, sticking: { Snare: "R" } },
+          ],
+        },
+      ];
+      const host = document.createElement("div");
+      renderBarNotation(host, grid, drums, {
+        width: 420,
+        height: 150,
+        tuplets,
+        sticking: { "Snare:0": "R", "Snare:2": "Rl", "Snare:4": "r" },
+        dynamics: [{ start: 0, len: 16, mode: "cresc" }],
+        spacingMode: "grid",
+      });
+      const svg = host.querySelector("svg")!;
+      const marks = [...svg.querySelectorAll(".vf-sticking-mark")];
+      // Grace flam (R + l prefix = 2) + double 32nd (R, l = 2) + ghost (r = 1) + triplet (R, L, R = 3) = 8 paths
+      expect(marks.length).toBe(8);
+      expect(marks.some((m) => m.getAttribute("data-hand") === "l" && m.getAttribute("data-grace") === "true")).toBe(true);
+      expect(marks.filter((m) => m.getAttribute("data-hand") === "r").length).toBeGreaterThanOrEqual(1);
+
+      // Every sticking mark must sit strictly BELOW the dynamics hairpin and inside the expanded viewBox
+      const hairpin = svg.querySelector(".vf-dynamics-cresc")!;
+      const hairpinYs = (hairpin.getAttribute("d") || "").match(/-?[\d.]+/g)!.map(Number).filter((_, idx) => idx % 2 === 1);
+      const maxHairpinY = Math.max(...hairpinYs);
+      const minStickingY = Math.min(...marks.map((m) => Number(m.getAttribute("data-y"))));
+      expect(minStickingY).toBeGreaterThan(maxHairpinY);
+      const vb = (svg.getAttribute("viewBox") || "0 0 420 150").split(/\s+/).map(Number);
+      expect(Math.max(...marks.map((m) => Number(m.getAttribute("data-y")))) + 9).toBeLessThanOrEqual(vb[1] + vb[3]);
+    });
+
+    it("sanitizes per-drum mix preferences and applies custom colors to DrumGrid rows", () => {
+      const clean = sanitizeDrumMix({
+        Kick: { volume: 150, color: 3 },
+        Snare: { volume: 100, color: 5 }, // default vol & default Snare color -> omitted
+        China: { volume: 0, color: -1 },
+        Unknown: { volume: 200, color: 1 },
+      });
+      expect(clean).toEqual({
+        Kick: { volume: 150, color: 3 },
+        China: { volume: 0, color: -1 },
+      });
+      expect(getDrumVolumeGain(clean, "Kick")).toBeCloseTo(1.5);
+      expect(getDrumVolumeGain(clean, "China")).toBe(0);
+      expect(getDrumVolumeGain(clean, "Snare")).toBe(1);
+      expect(getDrumColor(clean, "Kick")).toBe(DRUM_COLOR_PALETTE[3]);
+
+      const grid: CellState[][] = [Array(16).fill(CELL_OFF)];
+      grid[0][0] = CELL_NORMAL;
+      const { container } = render(
+        <DrumGrid
+          barIndex={0}
+          drums={["Kick"]}
+          barGrid={grid}
+          cellsPerBar={16}
+          drumMix={clean}
+          onCellChange={() => {}}
+          onTupletSlotChange={() => {}}
+        />,
+      );
+      const row = container.querySelector(".drum-grid-row") as HTMLElement;
+      expect(row.style.getPropertyValue("--drum-color")).toBe(DRUM_COLOR_PALETTE[3]);
+    });
+
+    it("collects played-note cursor onsets (32nds, tuplets, whole-bar rests) and snaps DrumGrid & VexFlowStave in note mode", () => {
+      const grid: CellState[][] = [Array(16).fill(CELL_OFF)];
+      grid[0][0] = CELL_NORMAL;
+      grid[0][4] = CELL_DOUBLE_32;
+      const tuplets: PatternTuplet[] = [
+        { start: 8, len: 4, count: 3, hits: [{ slot: 0, drums: { Snare: 1 } }, { slot: 2, drums: { Snare: 1 } }] },
+      ];
+      const onsets = collectBarNoteOnsets(grid, 16, tuplets);
+      expect(onsets).toEqual([0, 4, 4.5, 8, 8 + (2 * 4) / 3]);
+      expect(snapCursorCell(3.2, 4, "note", onsets)).toBe(0);
+      expect(snapCursorCell(4.6, 4, "note", onsets)).toBe(4.5);
+      expect(snapCursorCell(9.1, 4, "note", onsets)).toBe(8);
+      expect(snapCursorCell(11.0, 4, "note", onsets)).toBeCloseTo(8 + 8 / 3);
+
+      // Whole-bar rest still tracks bar start (0)
+      const emptyOnsets = collectBarNoteOnsets([Array(16).fill(CELL_OFF)], 16);
+      expect(emptyOnsets).toEqual([0]);
+      expect(snapCursorCell(10, 4, "note", emptyOnsets)).toBe(0);
+
+      // DrumGrid snaps cell 3 back to note onset at cell 0 in "note" cursor mode
+      const { container } = render(
+        <DrumGrid
+          barIndex={0}
+          drums={["Snare"]}
+          barGrid={grid}
+          cellsPerBar={16}
+          playingCell={3}
+          cursorStep="note"
+          onCellChange={() => {}}
+          onTupletSlotChange={() => {}}
+        />,
+      );
+      expect(container.querySelector(".drum-grid-playhead")).toHaveStyle({ transform: "translateX(0%)" });
+    });
   });
 });

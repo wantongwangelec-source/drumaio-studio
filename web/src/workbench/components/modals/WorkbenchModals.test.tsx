@@ -7,6 +7,7 @@ import { AIImportModal, AISettingsModal, DrumSoundsPanel, FullScoreModal, Perfor
 import { PracticeModal } from "./PracticeModal";
 import type { SongPayload } from "../../api/client";
 import { buildScoreSystems, SCORE_SYSTEM_HEIGHT, SCORE_SYSTEM_WIDTH } from "../../utils/scoreSystems";
+import { getPerformanceRecordingLayout } from "../../audio/performanceRecording";
 
 const settings = { endpoint: "https://example.invalid/v1/chat", model: "vision", key: "fixture" };
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
@@ -22,12 +23,26 @@ function performanceSong(total = 1): SongPayload {
   };
 }
 
-it("offers dynamic score recording alongside PDF printing and explains when audio is missing", () => {
+it("offers dynamic score recording alongside PDF printing, shows status in bottom-left footer, and fits 6 stave rows at 1920x1080", () => {
   const song = performanceSong();
   render(<PerformanceModal lang="en" song={song} onClose={vi.fn()} />);
   expect(button("PDF pages")).toBeVisible();
-  expect(screen.getByText("Attach audio before recording a score video.")).toBeVisible();
+  const statusEl = screen.getByRole("status");
+  expect(statusEl).toHaveTextContent("Attach audio before recording a score video.");
+  const modalFootLeft = document.querySelector(".wb-performance-modal .wb-modal-foot .wb-performance-foot-left");
+  const modalBody = document.querySelector(".wb-performance-modal .wb-performance-body");
+  expect(modalFootLeft).toContainElement(statusEl);
+  expect(modalBody).not.toContainElement(statusEl);
   expect(button("Start recording")).toBeDisabled();
+
+  const layout = getPerformanceRecordingLayout();
+  expect(layout.width).toBe(1920);
+  expect(layout.height).toBe(1080);
+  expect(Math.floor(layout.height / layout.rowHeight)).toBe(6);
+  expect(layout.staveHeight).toBeLessThanOrEqual(layout.rowHeight);
+  expect(layout.verticalAspect).toBeGreaterThanOrEqual(0.82);
+  expect(layout.verticalAspect).toBeLessThanOrEqual(0.95);
+
   fireEvent.click(button("PDF pages"));
   expect(button("Print / PDF")).toBeVisible();
 });
@@ -320,12 +335,12 @@ it("saves update preferences before checking and reports a declined restart", as
   const view = render(<UpdateModal lang="en" state={available} onStateChange={onStateChange} onClose={onClose} />);
   fireEvent.click(screen.getByLabelText(/Check at startup/));
   fireEvent.click(screen.getByLabelText(/Download automatically/));
-  fireEvent.click(screen.getByLabelText("Clear saved token"));
+  expect(screen.queryByLabelText(/token/i)).not.toBeInTheDocument();
   fireEvent.click(button("Save & check now"));
   await waitFor(() => expect(checkUpdates).toHaveBeenCalledOnce());
   expect(events).toEqual(["save", "check"]);
   expect(writeUpdateSettings).toHaveBeenCalledWith({
-    autoCheck: true, autoDownload: true, clearToken: true, token: "",
+    autoCheck: true, autoDownload: true, clearToken: false, token: "",
   });
   fireEvent.click(button("Release page"));
   expect(window.drumaio.openUpdateRelease).toHaveBeenCalledOnce();
@@ -483,4 +498,66 @@ it("renders PracticeModal in grouped cards with switches, wheel pickers, and sli
     [0, 3],
   );
   expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("exposes per-drum volume & color mix in DrumSoundsPanel, played-note cursor option, and concise Updates tab", () => {
+  const onChangeDrumMix = vi.fn();
+  const onCursorStepChange = vi.fn();
+  vi.spyOn(studioApi, "listSoundCatalog").mockResolvedValue({
+    kits: ["rock"],
+    sounds: { Kick: [{ id: "kit:rock", origin: "builtin" }] },
+  });
+
+  // 1. DrumSoundsPanel: mute toggle & color swatch selection
+  const soundsView = render(
+    <DrumSoundsPanel
+      lang="en"
+      drums={["Kick"]}
+      drumMix={{}}
+      onSelectVariant={vi.fn()}
+      onChangeDrumMix={onChangeDrumMix}
+      onPreviewDrum={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Kick volume 100%" }));
+  expect(onChangeDrumMix).toHaveBeenLastCalledWith({ Kick: { volume: 0, color: -1 } });
+  fireEvent.click(screen.getByRole("button", { name: "Set Kick color" }));
+  fireEvent.click(screen.getByRole("radio", { name: "Red" }));
+  expect(onChangeDrumMix).toHaveBeenLastCalledWith({ Kick: { volume: 100, color: 3 } });
+  soundsView.unmount();
+
+  // 2. SettingsModal: General tab offers "Played notes" cursor step; Updates tab omits long CDN text and GitHub token
+  const settingsView = render(
+    <SettingsModal
+      open
+      initialTab="general"
+      lang="en"
+      themeName="Light"
+      drumKit="rock"
+      drumVariants={{}}
+      drumMix={{}}
+      cursorStep="sixteenth"
+      onCursorStepChange={onCursorStepChange}
+      aiSettings={{ endpoint: "", model: "", key: "" }}
+      updateState={{ status: "idle", currentVersion: "0.4.1", canInstall: false, loaded: true }}
+      onChangeTheme={vi.fn()}
+      onChangeLang={vi.fn()}
+      onSelectDrumKit={vi.fn()}
+      onSelectVariant={vi.fn()}
+      onChangeDrumMix={onChangeDrumMix}
+      onPreviewDrum={vi.fn()}
+      onPreviewKitGroove={vi.fn()}
+      onSaveAISettings={vi.fn()}
+      onUpdateStateChange={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "1/16 note" }));
+  fireEvent.click(screen.getByRole("option", { name: "Played notes" }));
+  expect(onCursorStepChange).toHaveBeenCalledWith("note");
+
+  fireEvent.click(screen.getByRole("button", { name: /Updates/i }));
+  expect(screen.queryByLabelText(/token/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/regional CDN/i)).not.toBeInTheDocument();
+  settingsView.unmount();
 });

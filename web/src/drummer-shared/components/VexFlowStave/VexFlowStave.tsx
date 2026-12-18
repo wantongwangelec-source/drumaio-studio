@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { CellState, PatternTuplet } from "../../types/pattern";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { BarSticking, CellState, PatternTuplet } from "../../types/pattern";
 import type { CellTechniques } from "../../domain/techniques";
 import type { NotationDynamic } from "../../utils/notationDynamics";
-import { snapCursorCell, type CursorStepMode } from "../../utils/cursor";
+import { collectBarNoteOnsets, snapCursorCell, type CursorStepMode } from "../../utils/cursor";
+import { sixteenthSteps } from "../../domain/meter";
 import {
   cursorFractionForBarMetrics,
   renderBarNotation,
@@ -15,6 +16,7 @@ export interface VexFlowStaveProps {
   timeSignature?: [number, number];
   tuplets?: PatternTuplet[];
   cellTechniques?: CellTechniques;
+  sticking?: BarSticking;
   dynamics?: NotationDynamic[];
   width?: number;
   height?: number;
@@ -38,6 +40,7 @@ export const VexFlowStave: React.FC<VexFlowStaveProps> = React.memo(function Vex
   timeSignature = DEFAULT_TIME_SIGNATURE,
   tuplets,
   cellTechniques,
+  sticking,
   dynamics,
   width,
   height = 130,
@@ -61,6 +64,11 @@ export const VexFlowStave: React.FC<VexFlowStaveProps> = React.memo(function Vex
   const tsNum = timeSignature[0];
   const tsDen = timeSignature[1];
   const cellsPerBeat = 16 / tsDen;
+  const realCells = sixteenthSteps([tsNum, tsDen]);
+  const noteOnsets = useMemo(
+    () => (cursorStep === "note" ? collectBarNoteOnsets(barGrid, realCells, tuplets, cellsPerBar) : undefined),
+    [barGrid, cellsPerBar, cursorStep, realCells, tuplets],
+  );
 
   useEffect(() => {
     if (shouldRender) return;
@@ -104,6 +112,7 @@ export const VexFlowStave: React.FC<VexFlowStaveProps> = React.memo(function Vex
         isLastBar,
         tuplets,
         cellTechniques,
+        sticking,
         dynamics,
         inkColor,
         spacingMode,
@@ -112,28 +121,30 @@ export const VexFlowStave: React.FC<VexFlowStaveProps> = React.memo(function Vex
     } catch {
       // Keep previous render safe if VexFlow encounters transient layout state in tests
     }
-  }, [shouldRender, barGrid, drums, tsNum, tsDen, tuplets, cellTechniques, dynamics, width, height, showClef, showTimeSignature, isLastBar, inkColor, spacingMode]);
+  }, [shouldRender, barGrid, drums, tsNum, tsDen, tuplets, cellTechniques, sticking, dynamics, width, height, showClef, showTimeSignature, isLastBar, inkColor, spacingMode]);
 
   const computeLeftPct = useCallback(
     (cellValue: number) => {
       if (!metrics) return 0;
       if (spacingMode !== "natural") {
-        const effectiveCell = snapCursorCell(cellValue, cellsPerBeat, cursorStep);
-        const clamped = Math.max(0, Math.min(Math.max(0, cellsPerBar - 1), effectiveCell));
+        const effectiveCell = snapCursorCell(cellValue, cellsPerBeat, cursorStep, noteOnsets);
+        const clamped = Math.max(0, Math.min(Math.max(0, cellsPerBar - 0.001), effectiveCell));
         return (clamped / Math.max(1, cellsPerBar)) * 100;
       }
       const effectiveCell =
         cursorStep === "beat"
           ? snapCursorCell(cellValue, cellsPerBeat, "beat")
-          : cellValue;
+          : cursorStep === "note"
+            ? snapCursorCell(cellValue, cellsPerBeat, "note", noteOnsets)
+            : cellValue;
       const halfW = 50 / Math.max(1, cellsPerBar);
       const centerPct = cursorFractionForBarMetrics(metrics, effectiveCell, cellsPerBar) * 100;
       return Math.max(0, Math.min(100 - 2 * halfW, centerPct - halfW));
     },
-    [cellsPerBar, cellsPerBeat, cursorStep, metrics, spacingMode],
+    [cellsPerBar, cellsPerBeat, cursorStep, metrics, noteOnsets, spacingMode],
   );
 
-  const useSmoothLoop = Boolean(readCursorCell && spacingMode === "natural");
+  const useSmoothLoop = Boolean(readCursorCell && (spacingMode === "natural" || cursorStep === "note"));
 
   useLayoutEffect(() => {
     if (!useSmoothLoop || !readCursorCell || !metrics || !playheadRef.current) return;

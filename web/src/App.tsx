@@ -11,16 +11,21 @@ import {
   CELL_ROLL,
   CELL_SECOND_32,
   isDrumKitId,
+  type BarSticking,
   type CellState,
   type DrumKitId,
   type DynamicsMode,
+  type Hand,
   type PatternDynamics,
   type PatternTuplet,
   type TimeSignature,
   type TupletHitKind,
 } from "./drummer-shared/types/pattern";
-import type { CursorStepMode } from "./drummer-shared/utils/cursor";
+import { isCursorStepMode, type CursorStepMode } from "./drummer-shared/utils/cursor";
+import { sanitizeDrumMix, type DrumMixMap } from "./drummer-shared/domain/drumMix";
+import { attacks, canHaveSticking, stickingHandAt, VALID_HANDS } from "./drummer-shared/domain/sticking";
 import { drumTechniques, parseTechniqueKey, TECHNIQUE_MARKS, techniqueKey, type CellTechniques, type DrumTechnique } from "./drummer-shared/domain/techniques";
+import { clearCellSticking, editCellSticking, pruneSongSticking } from "./workbench/editor/sticking";
 import { editCellTechnique, pruneCellTechniques } from "./workbench/editor/techniques";
 import { resolveEditedHiHats } from "./workbench/editor/hiHatEditing";
 import { applyTheme, getThemeByName } from "./drummer-shared/styles/themes";
@@ -270,6 +275,7 @@ interface CopiedBarClipboard {
   gridByDrum: Record<string, CellState[]>;
   tuplets?: PatternTuplet[];
   cellTechniques?: CellTechniques;
+  sticking?: BarSticking;
   meter: TimeSignature;
 }
 
@@ -301,6 +307,14 @@ export const App: React.FC = () => {
     try {
       const raw = typeof localStorage !== "undefined" ? localStorage.getItem("drumaio.drumVariants") : null;
       return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [drumMix, setDrumMix] = useState<DrumMixMap>(() => {
+    try {
+      const raw = typeof localStorage !== "undefined" ? localStorage.getItem("drumaio.drumMix") : null;
+      return raw ? sanitizeDrumMix(JSON.parse(raw)) : {};
     } catch {
       return {};
     }
@@ -364,7 +378,7 @@ export const App: React.FC = () => {
   );
   const [cursorStep, setCursorStep] = useState<CursorStepMode>(() => {
     const saved = typeof localStorage !== "undefined" ? localStorage.getItem("drumaio.cursorStep") : null;
-    return saved === "beat" ? "beat" : "sixteenth";
+    return isCursorStepMode(saved) ? saved : "sixteenth";
   });
   const [noticesExpanded, setNoticesExpanded] = useState(false);
   const [dragActive, setDragActive] = useState(false);
@@ -492,6 +506,7 @@ export const App: React.FC = () => {
       showDrumLabels: labels,
       barsPerRow: bpr,
       cursorStep: step,
+      drumMix: savedMix,
       onboardingCompleted,
       pdfImportMode: savedPdfMode,
       videoImportMode: savedVideoMode,
@@ -505,6 +520,7 @@ export const App: React.FC = () => {
       setShowDrumLabels(labels);
       setBarsPerRow(bpr);
       setCursorStep(step);
+      setDrumMix(savedMix);
       setPdfImportMode(savedPdfMode);
       setVideoImportMode(savedVideoMode);
       if (!onboardingCompleted) {
@@ -540,6 +556,17 @@ export const App: React.FC = () => {
   useEffect(() => {
     audioRef.current?.setVariants(drumVariants);
   }, [drumVariants]);
+
+  useEffect(() => {
+    audioRef.current?.setDrumMix(drumMix);
+  }, [drumMix]);
+
+  const handleChangeDrumMix = useCallback((next: DrumMixMap) => {
+    const clean = sanitizeDrumMix(next);
+    setDrumMix(clean);
+    audioRef.current?.setDrumMix(clean);
+    persistDesktopPreferences({ drumMix: clean });
+  }, []);
 
   const handleSelectDrumKit = useCallback((nextKit: DrumKitId) => {
     setDrumKit(nextKit);
@@ -709,9 +736,14 @@ export const App: React.FC = () => {
       preferences.barsPerRow = bars;
       setBarsPerRow(bars);
     }
-    if (raw.cursorStep === "beat" || raw.cursorStep === "sixteenth") {
+    if (isCursorStepMode(raw.cursorStep)) {
       preferences.cursorStep = raw.cursorStep;
       setCursorStep(raw.cursorStep);
+    }
+    if (raw.drumMix && typeof raw.drumMix === "object" && !Array.isArray(raw.drumMix)) {
+      const cleanMix = sanitizeDrumMix(raw.drumMix);
+      preferences.drumMix = cleanMix;
+      setDrumMix(cleanMix);
     }
     if (raw.defaultRoute === "auto" || raw.defaultRoute === "omr" || raw.defaultRoute === "adt") {
       preferences.defaultRoute = raw.defaultRoute;
@@ -1185,7 +1217,7 @@ export const App: React.FC = () => {
       if (restartLockedRef.current) return;
       const prev = songRef.current;
       if (!prev) return;
-      const next = pruneCellTechniques(resolveEditedHiHats(prev, updater(prev)));
+      const next = pruneSongSticking(pruneCellTechniques(resolveEditedHiHats(prev, updater(prev))));
       if (next === prev) return;
       if (pushHistory) historyRef.current.push(makeSnapshot(prev));
       docRevRef.current += 1;
@@ -1258,16 +1290,32 @@ export const App: React.FC = () => {
           if (bi !== barIdx) return b;
           const nextTuplets = (b.tuplets || []).map((t, ti) => {
             if (ti !== tupletIdx) return t;
-            const hitsMap = new Map<number, Record<string, TupletHitKind>>();
-            for (const h of t.hits || []) hitsMap.set(h.slot, { ...h.drums });
-            const cur = hitsMap.get(slot) || {};
-            if (nextKind === 0) delete cur[drum];
-            else cur[drum] = nextKind;
-            if (Object.keys(cur).length === 0) hitsMap.delete(slot);
+            const hitsMap = new Map<number, { drums: Record<string, TupletHitKind>; sticking?: Record<string, Hand> }>();
+            for (const h of t.hits || []) {
+              hitsMap.set(h.slot, {
+                drums: { ...h.drums },
+                ...(h.sticking ? { sticking: { ...h.sticking } } : {}),
+              });
+            }
+            const cur = hitsMap.get(slot) || { drums: {} };
+            if (nextKind === 0) {
+              delete cur.drums[drum];
+              if (cur.sticking) {
+                delete cur.sticking[drum];
+                if (!Object.keys(cur.sticking).length) delete cur.sticking;
+              }
+            } else {
+              cur.drums[drum] = nextKind;
+            }
+            if (Object.keys(cur.drums).length === 0) hitsMap.delete(slot);
             else hitsMap.set(slot, cur);
             const hits = Array.from(hitsMap.entries())
               .sort((a, b2) => a[0] - b2[0])
-              .map(([s, d]) => ({ slot: s, drums: d }));
+              .map(([s, entry]) => ({
+                slot: s,
+                drums: entry.drums,
+                ...(entry.sticking ? { sticking: entry.sticking } : {}),
+              }));
             return { ...t, hits };
           });
           return { ...b, tuplets: nextTuplets };
@@ -1708,6 +1756,7 @@ export const App: React.FC = () => {
       gridByDrum,
       tuplets: barMeta?.tuplets ? JSON.parse(JSON.stringify(barMeta.tuplets)) : undefined,
       cellTechniques: { ...barMeta?.cellTechniques },
+      sticking: barMeta?.sticking ? { ...barMeta.sticking } : undefined,
       meter: barMeta?.meter ?? cur.meter,
     });
   }, []);
@@ -1733,8 +1782,12 @@ export const App: React.FC = () => {
         });
         const nextBars = p.bars.map((b, i) =>
           i === bi
-            ? { ...b, tuplets: clip.tuplets ? JSON.parse(JSON.stringify(clip.tuplets)) : [],
-                cellTechniques: { ...clip.cellTechniques } }
+            ? {
+                ...b,
+                tuplets: clip.tuplets ? JSON.parse(JSON.stringify(clip.tuplets)) : [],
+                cellTechniques: { ...clip.cellTechniques },
+                sticking: clip.sticking ? { ...clip.sticking } : undefined,
+              }
             : b,
         );
         return { ...p, grid: nextGrid, bars: nextBars };
@@ -2569,6 +2622,67 @@ export const App: React.FC = () => {
     return items;
   }, [applyTechnique, lang]);
 
+  const stickingActions = useCallback(
+    (current: SongPayload, bar: number, drumIdx: number, cell: number, state: CellState): ContextMenuItem[] => {
+      const drum = current.drums[drumIdx];
+      const parts = attacks(state);
+      const tech = current.bars[bar]?.cellTechniques?.[techniqueKey(drum, cell)];
+      if (!drum || !parts.length || !canHaveSticking(drum, tech)) return [];
+      const barSticking = current.bars[bar]?.sticking;
+      const items: ContextMenuItem[] = [];
+      const handLabel = (hand: Hand) =>
+        hand === "R"
+          ? tPair(lang, "右手 R", "Right R")
+          : hand === "L"
+            ? tPair(lang, "左手 L", "Left L")
+            : hand === "r"
+              ? tPair(lang, "轻右手 r", "Soft right r")
+              : tPair(lang, "轻左手 l", "Soft left l");
+      if (parts.length === 1) {
+        const part = parts[0] as 0 | 1;
+        const active = stickingHandAt(barSticking, drum, cell, part);
+        for (const hand of VALID_HANDS) {
+          items.push({
+            id: `sticking-${part}-${hand}`,
+            label: `${tPair(lang, "手序", "Sticking")}: ${handLabel(hand)}`,
+            checked: active === hand,
+            onSelect: () => mutateSong((p) => editCellSticking(p, bar, drumIdx, cell, part, hand)),
+          });
+        }
+        if (active) {
+          items.push({
+            id: "sticking-clear",
+            label: tPair(lang, "清除手序", "Clear sticking"),
+            onSelect: () => mutateSong((p) => clearCellSticking(p, bar, drumIdx, cell)),
+          });
+        }
+      } else {
+        for (const part of parts as Array<0 | 1>) {
+          const active = stickingHandAt(barSticking, drum, cell, part);
+          const prefix = part === 0 ? tPair(lang, "第1击", "Hit 1") : tPair(lang, "第2击", "Hit 2");
+          for (const hand of VALID_HANDS) {
+            items.push({
+              id: `sticking-${part}-${hand}`,
+              label: `${tPair(lang, "手序", "Sticking")} ${prefix}: ${hand}`,
+              checked: active === hand,
+              onSelect: () => mutateSong((p) => editCellSticking(p, bar, drumIdx, cell, part, hand)),
+            });
+          }
+        }
+        if (barSticking?.[`${drum}:${cell}`]) {
+          items.push({
+            id: "sticking-clear",
+            label: tPair(lang, "清除手序", "Clear sticking"),
+            onSelect: () => mutateSong((p) => clearCellSticking(p, bar, drumIdx, cell)),
+          });
+        }
+      }
+      if (items.length) items.push({ id: "sticking-div", label: "", divider: true });
+      return items;
+    },
+    [lang, mutateSong],
+  );
+
   const openCellContextMenu = useCallback(
     (bi: number, di: number, ci: number, e: React.MouseEvent) => {
       const cur = songRef.current;
@@ -2613,6 +2727,7 @@ export const App: React.FC = () => {
       const curState = (cur.grid[di]?.[bi * cur.cellsPerBar + ci] ?? CELL_OFF) as CellState;
       const items: ContextMenuItem[] = [
         ...techniqueActions(cur, bi, [di, di], [ci, ci]),
+        ...stickingActions(cur, bi, di, ci, curState),
         { id: "c-norm", label: tPair(lang, "普通击打", "Normal Hit"), shortcut: "Enter", checked: curState === CELL_NORMAL, onSelect: () => handleCellChange(bi, di, ci, CELL_NORMAL) },
         { id: "c-ghost", label: tPair(lang, "鬼音 (Ghost)", "Ghost Note"), shortcut: "G", checked: curState === CELL_GHOST, onSelect: () => handleCellChange(bi, di, ci, CELL_GHOST) },
         { id: "c-grace", label: tPair(lang, "倚音 / 装饰音 (Flam)", "Grace / Flam"), shortcut: "F", checked: curState === CELL_GRACE, onSelect: () => handleCellChange(bi, di, ci, CELL_GRACE) },
@@ -2629,7 +2744,7 @@ export const App: React.FC = () => {
       ];
       setContextMenu({ x: e.clientX, y: e.clientY, items });
     },
-    [handleCellChange, handleCycleDynamics, handleCycleTuplet, lang, mutateSong, techniqueActions],
+    [handleCellChange, handleCycleDynamics, handleCycleTuplet, lang, mutateSong, stickingActions, techniqueActions],
   );
 
   const openDrumLabelContextMenu = useCallback(
@@ -3589,6 +3704,7 @@ export const App: React.FC = () => {
                     playRate={barSourceKind === "video" && activePlaybackBar === bi
                       ? Math.max(0.0625, Math.min(16, playRate * (songBarTiming?.source.ratios[bi] ?? 1))) : undefined}
                     showDrumIcons={showDrumLabels}
+                    drumMix={drumMix}
                     compact={barsPerRow !== "1"}
                     playingCell={playingCell}
                     cursorStep={cursorStep}
@@ -3710,10 +3826,11 @@ export const App: React.FC = () => {
           themeName={themeName}
           drumKit={drumKit}
           drumVariants={drumVariants}
+          drumMix={drumMix}
           aiSettings={aiSettings}
           updateState={updateState}
           backupPreferences={{ language: languagePref, theme: themeName, naturalSpacing, defaultRoute, showDrumLabels,
-            barsPerRow, cursorStep, pdfImportMode, videoImportMode, drumKit, drumVariants }}
+            barsPerRow, cursorStep, pdfImportMode, videoImportMode, drumKit, drumVariants, drumMix }}
           onRestoreLibrary={(result) => {
             applyLibraryPreferences(result.preferences);
             void refreshLibrary();
@@ -3735,6 +3852,7 @@ export const App: React.FC = () => {
           onSelectDrumKit={handleSelectDrumKit}
           onResetKitVariants={handleResetKitVariants}
           onSelectVariant={handleSelectDrumVariant}
+          onChangeDrumMix={handleChangeDrumMix}
           onPreviewDrum={(drum) => audioRef.current?.previewDrum(drum)}
           onPreviewKitGroove={() => audioRef.current?.previewKitGroove()}
           onSaveAISettings={setAISettings}
@@ -3818,7 +3936,7 @@ export const App: React.FC = () => {
       {modal === "libraryBackup" && !song && (
         <LibraryBackupModal lang={lang}
           preferences={{ language: languagePref, theme: themeName, naturalSpacing, defaultRoute, showDrumLabels,
-            barsPerRow, cursorStep, pdfImportMode, videoImportMode, drumKit, drumVariants }}
+            barsPerRow, cursorStep, pdfImportMode, videoImportMode, drumKit, drumVariants, drumMix }}
           onRestore={(result) => {
             applyLibraryPreferences(result.preferences);
             void refreshLibrary();
@@ -3850,7 +3968,7 @@ export const App: React.FC = () => {
           lang={lang}
           song={song}
           naturalSpacing={naturalSpacing}
-          mix={{ rate: playRate, drumVolume: drumVol, backingVolume: bgmVol, kit: drumKit, variants: drumVariants }}
+          mix={{ rate: playRate, drumVolume: drumVol, backingVolume: bgmVol, kit: drumKit, variants: drumVariants, drumMix }}
           cursorStep={cursorStep}
           initialBar={playback.playing ? playback.barIndex : (cursorPos?.bar ?? selectedCell?.bar)}
           initialCell={playback.playing ? playback.cellIndex : (cursorPos?.cell ?? selectedCell?.cell)}

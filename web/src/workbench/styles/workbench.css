@@ -1804,7 +1804,7 @@ button.wb-brand-title:hover:not(:disabled) {
 
 /* Performance / Print Sheet */
 .ui-dialog-popup.wb-performance-modal {
-  --performance-preview-width: 1000px;
+  --performance-preview-width: 1080px;
   inset: 0;
   transform: none;
   width: 100%;
@@ -1866,6 +1866,15 @@ button.wb-brand-title:hover:not(:disabled) {
   background: #fff;
   color: #302f2b;
   overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.wb-performance-score {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
 }
 
 .wb-performance-record-controls {
@@ -1890,31 +1899,89 @@ button.wb-brand-title:hover:not(:disabled) {
   flex-wrap: wrap;
 }
 
+.wb-performance-foot-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
 .wb-performance-meta {
   font-size: 12px;
   color: var(--color-text-secondary);
 }
 
+.wb-performance-status-slot {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
 .wb-performance-status:not(:empty) {
-  padding: 6px 14px;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 999px;
   font-size: 12px;
+  line-height: 1.4;
+  color: var(--color-text-secondary);
+  background: color-mix(in srgb, var(--color-text) 6%, transparent);
+}
+
+.wb-performance-status.is-recording:not(:empty) {
+  color: var(--color-danger, #dc2626);
+  background: color-mix(in srgb, var(--color-danger, #dc2626) 11%, transparent);
+  font-weight: 600;
+}
+
+.wb-performance-status.is-error:not(:empty) {
+  color: var(--color-danger, #dc2626);
+  background: color-mix(in srgb, var(--color-danger, #dc2626) 11%, transparent);
+}
+
+.wb-performance-video {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.wb-performance-video.is-media-view {
+  align-items: center;
+  justify-content: center;
+  padding: clamp(16px, 3vh, 32px) clamp(18px, 4vw, 40px);
+  background: #f3f4f6;
 }
 
 .wb-performance-video :is(canvas, video):not([hidden]) {
   display: block;
-  width: min(100%, var(--performance-preview-width));
-  margin-inline: auto;
+  width: min(100%, var(--performance-preview-width), calc((100vh - 148px) * 16 / 9));
+  max-height: calc(100vh - 148px);
+  margin: auto;
   aspect-ratio: 16 / 9;
   background: #fff;
+  border-radius: 14px;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.12);
+  overflow: hidden;
 }
 
 .wb-performance-stage {
-  padding: clamp(10px, 1.8vh, 18px) clamp(18px, 4vw, 58px);
+  padding: clamp(8px, 1.4vh, 14px) clamp(18px, 4vw, 56px);
 }
 
 .wb-performance-stage > * {
   width: min(100%, var(--performance-preview-width));
   margin-inline: auto;
+}
+
+.wb-performance-stage .wb-print-system {
+  margin-bottom: 0;
+}
+
+.wb-performance-stage .wb-print-system svg {
+  aspect-ratio: 1188 / 114;
 }
 
 .wb-performance-stage .wb-score-header {
@@ -3428,11 +3495,21 @@ button.wb-brand-title:hover:not(:disabled) {
 }
 
 /* Drum Sounds Modal Rows */
+.wb-sound-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .wb-sound-row {
   display: grid;
-  grid-template-columns: minmax(70px, 132px) minmax(112px, 1fr) 30px 30px auto;
+  grid-template-columns: minmax(90px, 128px) minmax(112px, 1fr) minmax(118px, 148px) 30px 30px auto;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+}
+
+.wb-sound-row:not(:has(.wb-sound-vol)) {
+  grid-template-columns: minmax(70px, 132px) minmax(112px, 1fr) 30px 30px auto;
 }
 
 .wb-sound-name {
@@ -3446,6 +3523,101 @@ button.wb-brand-title:hover:not(:disabled) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.wb-sound-color-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.wb-sound-color-btn:hover:not(:disabled),
+.wb-sound-color-btn.active {
+  border-color: var(--color-border);
+  background: color-mix(in srgb, var(--color-text) 6%, transparent);
+}
+
+.wb-sound-color-btn:disabled {
+  cursor: default;
+}
+
+.wb-sound-vol {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wb-sound-vol .ui-slider {
+  flex: 1;
+  min-width: 66px;
+}
+
+.wb-sound-vol-pct {
+  min-width: 38px;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius-sm, 5px);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  text-align: right;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.wb-sound-vol-pct:hover {
+  border-color: var(--color-border);
+  color: var(--color-text);
+}
+
+.wb-sound-vol-pct.is-muted {
+  color: var(--color-danger, #dc2626);
+  font-weight: 600;
+}
+
+.wb-sound-vol-pct.is-boosted {
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.wb-sound-palette {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  margin-left: 4px;
+  border-radius: var(--ui-radius-md, 8px);
+  background: color-mix(in srgb, var(--color-text) 4%, transparent);
+}
+
+.wb-sound-swatch {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: var(--swatch-color);
+  cursor: pointer;
+  transition: transform 0.1s ease;
+}
+
+.wb-sound-swatch:hover {
+  transform: scale(1.12);
+}
+
+.wb-sound-swatch.selected {
+  border-color: var(--color-text);
+  box-shadow: 0 0 0 2px var(--bg-color);
 }
 
 /* Drum kit / per-drum sound pickers are WheelSelects: fill their grid/flex track, and let the

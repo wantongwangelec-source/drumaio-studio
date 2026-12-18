@@ -1,9 +1,9 @@
-import React, { useCallback, useEffect, useRef } from "react";
+import React, { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   CELL_NORMAL,
   CELL_OFF,
-  getDrumLaneColor,
   isRowToneAlt,
+  type BarSticking,
   type CellState,
   type DynamicsMode,
   type PatternDynamics,
@@ -11,7 +11,9 @@ import {
   type TimeSignature,
   type TupletHitKind,
 } from "../../types/pattern";
+import { getDrumColor, type DrumMixMap } from "../../domain/drumMix";
 import { sixteenthSteps } from "../../domain/meter";
+import { stickingKey } from "../../domain/sticking";
 import { TECHNIQUE_MARKS, techniqueKey, type CellTechniques, type DrumTechnique } from "../../domain/techniques";
 import {
   findCoveringTuplet,
@@ -19,7 +21,7 @@ import {
   nextLongPressCellState,
   tupletRangeOf,
 } from "../../utils/specialNotes";
-import { snapCursorCell, type CursorStepMode } from "../../utils/cursor";
+import { collectBarNoteOnsets, snapCursorCell, type CursorStepMode } from "../../utils/cursor";
 import { DrumIcon } from "../DrumIcon/DrumIcon";
 import { GridCell } from "../GridCell/GridCell";
 import "./DrumGrid.css";
@@ -45,6 +47,8 @@ export interface DrumGridProps {
   meter?: TimeSignature;
   tuplets?: PatternTuplet[];
   cellTechniques?: CellTechniques;
+  sticking?: BarSticking;
+  drumMix?: DrumMixMap;
   formatTechnique?: (technique: DrumTechnique) => string;
   dynamics?: PatternDynamics[];
   playingCell?: number | null;
@@ -80,6 +84,8 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
   meter,
   tuplets = [],
   cellTechniques,
+  sticking,
+  drumMix,
   formatTechnique,
   dynamics = [],
   playingCell = null,
@@ -261,9 +267,13 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
   const realCells = meter ? sixteenthSteps(meter) : cellsPerBar;
   const cellsPerBeat = meter ? 16 / meter[1] : 4;
   const paddingCells = Math.max(0, cellsPerBar - realCells);
+  const noteOnsets = useMemo(
+    () => (cursorStep === "note" ? collectBarNoteOnsets(barGrid, realCells, tuplets, cellsPerBar) : undefined),
+    [barGrid, cellsPerBar, cursorStep, realCells, tuplets],
+  );
   const displayPlayingCell =
     playingCell !== null && playingCell >= 0 && playingCell < realCells
-      ? snapCursorCell(playingCell, cellsPerBeat, cursorStep)
+      ? Math.floor(snapCursorCell(playingCell, cellsPerBeat, cursorStep, noteOnsets))
       : null;
 
   const barDynamics = dynamics
@@ -319,7 +329,7 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
           <div
             key={drum}
             className="drum-grid-label"
-            style={{ "--drum-color": getDrumLaneColor(drum) } as React.CSSProperties}
+            style={{ "--drum-color": getDrumColor(drumMix, drum) } as React.CSSProperties}
             title={drum}
             aria-label={drum}
             onClick={() => onPreviewDrum?.(drum)}
@@ -378,7 +388,7 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
               <div
                 key={drum}
                 className="drum-grid-row"
-                style={{ "--drum-color": getDrumLaneColor(drum) } as React.CSSProperties}
+                style={{ "--drum-color": getDrumColor(drumMix, drum) } as React.CSSProperties}
               >
                 {Array.from({ length: realCells }, (_, cellIdx) => {
                   const cs = (row[cellIdx] ?? CELL_OFF) as CellState;
@@ -387,6 +397,7 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
                   const beatNo = Math.floor(cellIdx / cellsPerBeat) + 1;
                   const technique = cellTechniques?.[techniqueKey(drum, cellIdx)];
                   const badge = technique && TECHNIQUE_MARKS[technique];
+                  const cellSticking = sticking?.[stickingKey(drum, cellIdx)];
                   return (
                     <GridCell
                       key={cellIdx}
@@ -400,8 +411,9 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
                       isSelected={selectedCell?.drum === drumIdx && selectedCell?.cell === cellIdx}
                       isTupletCovered={covered}
                       consensusMark={mark}
-                      title={`${drum} · ${beatNo}.${(cellIdx % cellsPerBeat) + 1}${technique && badge ? ` · ${formatTechnique?.(technique) ?? badge[1]}` : ""}`}
+                      title={`${drum} · ${beatNo}.${(cellIdx % cellsPerBeat) + 1}${technique && badge ? ` · ${formatTechnique?.(technique) ?? badge[1]}` : ""}${cellSticking ? ` · ${cellSticking}` : ""}`}
                       techniqueMark={badge?.[2]}
+                      stickingMark={cellSticking}
                       onIndexedSelect={handleIndexedSelect}
                       onIndexedPointerStart={handleDragStart}
                       onIndexedToggle={handleIndexedToggle}

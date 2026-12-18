@@ -4,10 +4,23 @@ import {
   ALL_DRUMS,
   DRUM_KIT_LABELS,
   DRUM_KITS,
-  getDrumLaneColor,
   isDrumKitId,
   type DrumKitId,
 } from "../../../drummer-shared/types/pattern";
+import {
+  DEFAULT_DRUM_COLOR_INDEX,
+  DRUM_COLOR_LABELS,
+  DRUM_COLOR_PALETTE,
+  DRUM_VOLUME_DEFAULT,
+  DRUM_VOLUME_MAX,
+  DRUM_VOLUME_MIN,
+  DRUM_VOLUME_STEP,
+  getDrumColor,
+  getDrumColorIndex,
+  getDrumVolumePercent,
+  updateDrumMixEntry,
+  type DrumMixMap,
+} from "../../../drummer-shared/domain/drumMix";
 import { themes } from "../../../drummer-shared/styles/themes";
 import type { CursorStepMode } from "../../../drummer-shared/utils/cursor";
 import {
@@ -35,7 +48,7 @@ import {
   type Lang,
   type LanguagePreference,
 } from "../../i18n";
-import { Badge, Button, Input, ModalDialog, Switch } from "../../ui";
+import { Badge, Button, Input, ModalDialog, Slider, Switch } from "../../ui";
 import { WheelSelect } from "../WheelSelect";
 import type { BarsPerRowMode } from "../EditorToolbar";
 import { LibraryBackupPanel } from "./LibraryBackupModal";
@@ -584,8 +597,6 @@ export const UpdateModal: React.FC<{
   const [autoCheck, setAutoCheck] = useState(state.autoCheck !== false);
   const [autoDownload, setAutoDownload] = useState(state.autoDownload !== false);
   const [touchedPrefs, setTouchedPrefs] = useState(false);
-  const [token, setToken] = useState("");
-  const [clearToken, setClearToken] = useState(false);
   const [error, setError] = useState(state.error || "");
 
   // Synchronize stored checkbox preferences when IPC read finishes (without clobbering user edits)
@@ -648,11 +659,9 @@ export const UpdateModal: React.FC<{
                   const saved = await bridge.writeUpdateSettings({
                     autoCheck,
                     autoDownload,
-                    token,
-                    clearToken,
+                    token: "",
+                    clearToken: false,
                   });
-                  setToken("");
-                  setClearToken(false);
                   setTouchedPrefs(false);
                   onStateChange({ ...saved, loaded: true });
                 }
@@ -715,13 +724,6 @@ export const UpdateModal: React.FC<{
       {state.status === "downloading" && (
         <progress max={100} value={state.progress ?? 0} style={{ width: "100%" }} />
       )}
-      <p className="wb-note">
-        {tPair(
-          lang,
-          "从 GitHub 官方 Release 主动检查并校验 SHA-256。Windows 免安装版支持保存编辑后一键重启替换，失败自动回滚。",
-          "Actively checks official GitHub Releases with SHA-256 verification. Windows portable builds support safe save-and-restart replacement with automatic rollback.",
-        )}
-      </p>
       <label className="wb-form-check">
         <input
           id="updateAutoCheck"
@@ -745,30 +747,6 @@ export const UpdateModal: React.FC<{
           }}
         />
         {tPair(lang, "发现更新后自动下载，准备好后提示重启", "Download automatically; ask before restarting")}
-      </label>
-      <label className="wb-form-label">
-        {tPair(
-          lang,
-          "GitHub 只读 Token（可选，公开仓库留空即可；仅私有仓库或限流时填写）",
-          "GitHub read-only token (optional; leave blank for public repo)",
-        )}
-        <Input
-          id="updateToken"
-          type="password"
-          autoComplete="off"
-          placeholder={state.hasToken ? tPair(lang, "已加密保存", "Saved with OS encryption") : ""}
-          value={token}
-          onChange={(e) => setToken(e.target.value)}
-        />
-      </label>
-      <label className="wb-form-check">
-        <input
-          id="updateClearToken"
-          type="checkbox"
-          checked={clearToken}
-          onChange={(e) => setClearToken(e.target.checked)}
-        />
-        {tPair(lang, "清除已保存的 Token", "Clear saved token")}
       </label>
       {error && <p id="updateError" className="wb-error">{error}</p>}
     </ModalDialog>
@@ -795,9 +773,11 @@ export const DrumSoundsPanel: React.FC<{
   drums?: string[];
   drumKit?: DrumKitId;
   drumVariants?: Record<string, string>;
+  drumMix?: DrumMixMap;
   onSelectDrumKit?: (kit: DrumKitId) => void;
   onResetKitVariants?: () => void;
   onSelectVariant: (drum: string, variant: string) => void;
+  onChangeDrumMix?: (next: DrumMixMap) => void;
   onPreviewDrum: (drum: string) => void;
   onPreviewKitGroove?: () => void;
 }> = ({
@@ -805,9 +785,11 @@ export const DrumSoundsPanel: React.FC<{
   drums = ALL_DRUMS,
   drumKit = "rock",
   drumVariants = {},
+  drumMix = {},
   onSelectDrumKit,
   onResetKitVariants,
   onSelectVariant,
+  onChangeDrumMix,
   onPreviewDrum,
   onPreviewKitGroove,
 }) => {
@@ -816,6 +798,7 @@ export const DrumSoundsPanel: React.FC<{
   const [localSelected, setLocalSelected] = useState<Record<string, string>>({});
   const [uploadError, setUploadError] = useState("");
   const [recordingDrum, setRecordingDrum] = useState<string | null>(null);
+  const [colorPickerDrum, setColorPickerDrum] = useState<string | null>(null);
 
   useEffect(() => {
     void studioApi.listSoundCatalog().then((cat) => {
@@ -829,6 +812,7 @@ export const DrumSoundsPanel: React.FC<{
     const v = drumVariants[d];
     return Boolean(v && v !== `kit:${drumKit}`);
   });
+  const hasMixOverrides = Object.keys(drumMix).length > 0;
 
   const upload = async (drum: string, file: File) => {
     setUploadError("");
@@ -880,6 +864,19 @@ export const DrumSoundsPanel: React.FC<{
               {tPair(lang, "恢复整套", "Reset to Kit")}
             </Button>
           )}
+          {hasMixOverrides && onChangeDrumMix && (
+            <Button
+              size="md"
+              variant="ghost"
+              onClick={() => {
+                setColorPickerDrum(null);
+                onChangeDrumMix({});
+              }}
+            >
+              <RotateCcw size={12} aria-hidden="true" />
+              {tPair(lang, "恢复音量与配色", "Reset Mix & Colors")}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -898,62 +895,150 @@ export const DrumSoundsPanel: React.FC<{
             localSelected[drum] ??
             drumVariants[drum] ??
             (list.some((e) => e.id === fallbackKitId) ? fallbackKitId : list[0]?.id ?? "");
+          const drumColor = getDrumColor(drumMix, drum);
+          const colorIdx = getDrumColorIndex(drumMix, drum);
+          const defaultColorIdx = DEFAULT_DRUM_COLOR_INDEX[drum] ?? 1;
+          const volumePct = getDrumVolumePercent(drumMix, drum);
+          const colorOpen = colorPickerDrum === drum;
           return (
-            <div key={drum} className="wb-sound-row">
-              <span className="wb-sound-name" title={drum}>
-                <span
-                  className="drum-grid-dot"
-                  style={{ background: getDrumLaneColor(drum) }}
-                  aria-hidden="true"
-                />
-                <span>{drum}</span>
-              </span>
-              <WheelSelect
-                id={`drumVariant_${drum}`}
-                className="wb-sound-select"
-                ariaLabel={drum}
-                value={activeVal}
-                options={list.map((entry) => ({
-                  value: entry.id,
-                  label: formatVariantLabel(entry, lang) || "—",
-                }))}
-                onChange={(v) => {
-                  setLocalSelected((prev) => ({ ...prev, [drum]: v }));
-                  onSelectVariant(drum, v);
-                  onPreviewDrum(drum);
-                }}
-              />
-              <Button
-                size="icon"
-                variant="ghost"
-                title={tPair(lang, `试听 ${drum}`, `Preview ${drum}`)}
-                aria-label={tPair(lang, `试听 ${drum}`, `Preview ${drum}`)}
-                onClick={() => onPreviewDrum(drum)}
-              >
-                <Play size={13} fill="currentColor" style={{ marginLeft: 1 }} aria-hidden="true" />
-              </Button>
-              <Button size="icon" variant="ghost" disabled={Boolean(recordingDrum)}
-                title={tPair(lang, `录制 ${drum}`, `Record ${drum}`)}
-                aria-label={tPair(lang, `录制 ${drum}`, `Record ${drum}`)}
-                onClick={() => setRecordingDrum(drum)}>
-                <Mic size={13} aria-hidden="true" />
-              </Button>
-              <label className="ui-btn ui-btn-md wb-sound-upload-btn">
-                <Upload size={13} aria-hidden="true" />
-                <span>{tPair(lang, "上传音色", "Upload")}</span>
-                <input
-                  type="file"
-                  hidden
-                  accept=".wav,.mp3,.ogg,.m4a,.flac"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    e.target.value = "";
-                    if (!f) return;
-                    void upload(drum, f)
-                      .catch((err) => setUploadError(err instanceof Error ? err.message : String(err)));
+            <div key={drum} className="wb-sound-item">
+              <div className="wb-sound-row">
+                <div className="wb-sound-name" title={drum}>
+                  <button
+                    type="button"
+                    className={`wb-sound-color-btn${colorOpen ? " active" : ""}`}
+                    disabled={!onChangeDrumMix}
+                    aria-label={tPair(lang, `设置 ${drum} 颜色`, `Set ${drum} color`)}
+                    aria-expanded={colorOpen}
+                    title={tPair(lang, "点击更改该鼓件网格配色", "Click to customize drum lane color")}
+                    onClick={() => setColorPickerDrum(colorOpen ? null : drum)}
+                  >
+                    <span
+                      className="drum-grid-dot"
+                      style={{ background: drumColor }}
+                      aria-hidden="true"
+                    />
+                  </button>
+                  <span>{drum}</span>
+                </div>
+                <WheelSelect
+                  id={`drumVariant_${drum}`}
+                  className="wb-sound-select"
+                  ariaLabel={drum}
+                  value={activeVal}
+                  options={list.map((entry) => ({
+                    value: entry.id,
+                    label: formatVariantLabel(entry, lang) || "—",
+                  }))}
+                  onChange={(v) => {
+                    setLocalSelected((prev) => ({ ...prev, [drum]: v }));
+                    onSelectVariant(drum, v);
+                    onPreviewDrum(drum);
                   }}
                 />
-              </label>
+                {onChangeDrumMix && (
+                  <div className="wb-sound-vol">
+                    <Slider
+                      ariaLabel={tPair(lang, `${drum} 音量`, `${drum} volume`)}
+                      min={DRUM_VOLUME_MIN}
+                      max={DRUM_VOLUME_MAX}
+                      step={DRUM_VOLUME_STEP}
+                      value={volumePct}
+                      onValueChange={(val) =>
+                        onChangeDrumMix(updateDrumMixEntry(drumMix, drum, { volume: val }))
+                      }
+                    />
+                    <button
+                      type="button"
+                      className={`ui-mono wb-sound-vol-pct${volumePct === 0 ? " is-muted" : volumePct !== DRUM_VOLUME_DEFAULT ? " is-boosted" : ""}`}
+                      title={tPair(
+                        lang,
+                        volumePct === DRUM_VOLUME_DEFAULT ? "点击静音 (0%)" : "点击恢复默认 (100%)",
+                        volumePct === DRUM_VOLUME_DEFAULT ? "Click to mute (0%)" : "Click to reset to 100%",
+                      )}
+                      aria-label={tPair(lang, `${drum} 音量 ${volumePct}%`, `${drum} volume ${volumePct}%`)}
+                      onClick={() =>
+                        onChangeDrumMix(
+                          updateDrumMixEntry(drumMix, drum, {
+                            volume: volumePct === DRUM_VOLUME_DEFAULT ? 0 : DRUM_VOLUME_DEFAULT,
+                          }),
+                        )
+                      }
+                    >
+                      {volumePct}%
+                    </button>
+                  </div>
+                )}
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  title={tPair(lang, `试听 ${drum}`, `Preview ${drum}`)}
+                  aria-label={tPair(lang, `试听 ${drum}`, `Preview ${drum}`)}
+                  onClick={() => onPreviewDrum(drum)}
+                >
+                  <Play size={13} fill="currentColor" style={{ marginLeft: 1 }} aria-hidden="true" />
+                </Button>
+                <Button size="icon" variant="ghost" disabled={Boolean(recordingDrum)}
+                  title={tPair(lang, `录制 ${drum}`, `Record ${drum}`)}
+                  aria-label={tPair(lang, `录制 ${drum}`, `Record ${drum}`)}
+                  onClick={() => setRecordingDrum(drum)}>
+                  <Mic size={13} aria-hidden="true" />
+                </Button>
+                <label className="ui-btn ui-btn-md wb-sound-upload-btn">
+                  <Upload size={13} aria-hidden="true" />
+                  <span>{tPair(lang, "上传音色", "Upload")}</span>
+                  <input
+                    type="file"
+                    hidden
+                    accept=".wav,.mp3,.ogg,.m4a,.flac"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!f) return;
+                      void upload(drum, f)
+                        .catch((err) => setUploadError(err instanceof Error ? err.message : String(err)));
+                    }}
+                  />
+                </label>
+              </div>
+              {colorOpen && onChangeDrumMix && (
+                <div
+                  className="wb-sound-palette"
+                  role="radiogroup"
+                  aria-label={tPair(lang, `${drum} 预设颜色`, `${drum} preset colors`)}
+                >
+                  {DRUM_COLOR_PALETTE.map((hex, idx) => {
+                    const label = DRUM_COLOR_LABELS[idx];
+                    const selected = colorIdx === idx;
+                    return (
+                      <button
+                        key={hex}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        aria-label={tPair(lang, label.zh, label.en)}
+                        title={tPair(lang, label.zh, label.en)}
+                        className={`wb-sound-swatch${selected ? " selected" : ""}`}
+                        style={{ "--swatch-color": hex } as React.CSSProperties}
+                        onClick={() =>
+                          onChangeDrumMix(updateDrumMixEntry(drumMix, drum, { color: idx }))
+                        }
+                      />
+                    );
+                  })}
+                  {colorIdx !== defaultColorIdx && (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() =>
+                        onChangeDrumMix(updateDrumMixEntry(drumMix, drum, { color: -1 }))
+                      }
+                    >
+                      {tPair(lang, "默认色", "Default")}
+                    </Button>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}
@@ -973,6 +1058,7 @@ export const SettingsModal: React.FC<{
   themeName: string;
   drumKit: DrumKitId;
   drumVariants: Record<string, string>;
+  drumMix?: DrumMixMap;
   aiSettings: AISettings;
   updateState: UpdateState;
   backupPreferences?: Record<string, unknown>;
@@ -993,6 +1079,7 @@ export const SettingsModal: React.FC<{
   onSelectDrumKit: (kit: DrumKitId) => void;
   onResetKitVariants?: () => void;
   onSelectVariant: (drum: string, variant: string) => void;
+  onChangeDrumMix?: (next: DrumMixMap) => void;
   onPreviewDrum: (drum: string) => void;
   onPreviewKitGroove: () => void;
   onSaveAISettings: (next: AISettings) => void;
@@ -1006,6 +1093,7 @@ export const SettingsModal: React.FC<{
   themeName,
   drumKit,
   drumVariants,
+  drumMix = {},
   aiSettings,
   updateState,
   backupPreferences = {},
@@ -1026,6 +1114,7 @@ export const SettingsModal: React.FC<{
   onSelectDrumKit,
   onResetKitVariants,
   onSelectVariant,
+  onChangeDrumMix,
   onPreviewDrum,
   onPreviewKitGroove,
   onSaveAISettings,
@@ -1044,8 +1133,6 @@ export const SettingsModal: React.FC<{
   const [autoDownload, setAutoDownload] = useState(updateState.autoDownload !== false);
   const [mirror, setMirror] = useState<"auto" | "cn" | "global">(updateState.mirror || "auto");
   const [touchedPrefs, setTouchedPrefs] = useState(false);
-  const [token, setToken] = useState("");
-  const [clearToken, setClearToken] = useState(false);
   const [updateError, setUpdateError] = useState(updateState.error || "");
 
   useEffect(() => {
@@ -1251,7 +1338,11 @@ export const SettingsModal: React.FC<{
                   <div>
                     <strong>{tPair(lang, "游标步进", "Cursor Step")}</strong>
                     <p className="wb-note">
-                      {tPair(lang, "播放时网格与鼓谱游标按 16 分音符或按拍步进", "Step the playback cursor by 1/16 note or by 1 beat")}
+                      {tPair(
+                        lang,
+                        "播放时网格与鼓谱游标按 16 分音符、按拍或按实奏音符跳动",
+                        "Step the playback cursor by 1/16 note, 1 beat, or played notes",
+                      )}
                     </p>
                   </div>
                   <WheelSelect
@@ -1261,6 +1352,7 @@ export const SettingsModal: React.FC<{
                     options={[
                       { value: "sixteenth", label: tPair(lang, "16分音符", "1/16 note") },
                       { value: "beat", label: tPair(lang, "1拍", "1 beat") },
+                      { value: "note", label: tPair(lang, "音符", "Played notes") },
                     ]}
                     onChange={(v) => onCursorStepChange(v as CursorStepMode)}
                   />
@@ -1345,9 +1437,11 @@ export const SettingsModal: React.FC<{
               lang={lang}
               drumKit={drumKit}
               drumVariants={drumVariants}
+              drumMix={drumMix}
               onSelectDrumKit={onSelectDrumKit}
               onResetKitVariants={onResetKitVariants}
               onSelectVariant={onSelectVariant}
+              onChangeDrumMix={onChangeDrumMix}
               onPreviewDrum={onPreviewDrum}
               onPreviewKitGroove={onPreviewKitGroove}
             />
@@ -1450,21 +1544,14 @@ export const SettingsModal: React.FC<{
               {updateState.status === "downloading" && (
                 <progress max={100} value={updateState.progress ?? 0} style={{ width: "100%" }} />
               )}
-              <p className="wb-note">
-                {tPair(
-                  lang,
-                  "从官方多线路镜像（国内高速 CDN / GitHub Releases）主动检查并严格校验 SHA-256，支持自动回退。Windows 免安装版、Windows 安装版及 macOS（位于“应用程序”目录）支持保存编辑后一键重启更新（免安装版与 macOS 失败自动回滚）。",
-                  "Checks official release channels (regional CDN mirror + GitHub Releases with automatic fallback) and verifies SHA-256 digests. Windows portable, Windows installer, and macOS apps in Applications support safe save-and-restart one-click updates with automatic rollback on failure.",
-                )}
-              </p>
               <div className="wb-settings-row">
                 <div>
                   <strong>{tPair(lang, "更新下载线路", "Update Download Channel")}</strong>
                   <p className="wb-note">
                     {tPair(
                       lang,
-                      "自动按所在地区选择国内高速镜像或 GitHub Releases，异常时自动切换备用线路",
-                      "Automatically picks the fastest regional mirror or GitHub Releases with automatic failover",
+                      "自动选择官方镜像或 GitHub Releases，异常时自动切换备用线路",
+                      "Automatically picks the official mirror or GitHub Releases with failover",
                     )}
                   </p>
                 </div>
@@ -1474,7 +1561,7 @@ export const SettingsModal: React.FC<{
                   value={mirror}
                   options={[
                     { value: "auto", label: tPair(lang, "自动选择（推荐）", "Auto (Recommended)") },
-                    { value: "cn", label: tPair(lang, "官方加速镜像（Cloudflare R2）", "Official Mirror (Cloudflare R2)") },
+                    { value: "cn", label: tPair(lang, "官方镜像（Cloudflare R2）", "Official Mirror (Cloudflare R2)") },
                     { value: "global", label: tPair(lang, "国际直连（GitHub）", "Global (GitHub)") },
                   ]}
                   onChange={(v) => {
@@ -1516,29 +1603,6 @@ export const SettingsModal: React.FC<{
                 />
                 {tPair(lang, "发现更新后自动下载，准备好后提示重启", "Download automatically; ask before restarting")}
               </label>
-              <label className="wb-form-label">
-                {tPair(
-                  lang,
-                  "GitHub 只读 Token（可选，公开仓库留空即可；仅私有仓库或限流时填写）",
-                  "GitHub read-only token (optional; leave blank for public repo)",
-                )}
-                <Input
-                  id="updateToken"
-                  type="password"
-                  autoComplete="off"
-                  placeholder={updateState.hasToken ? tPair(lang, "已加密保存", "Saved with OS encryption") : ""}
-                  value={token}
-                  onChange={(e) => setToken(e.target.value)}
-                />
-              </label>
-              <label className="wb-form-check">
-                <Switch
-                  id="updateClearToken"
-                  checked={clearToken}
-                  onCheckedChange={setClearToken}
-                />
-                {tPair(lang, "清除已保存的 Token", "Clear saved token")}
-              </label>
               <div className="wb-toolbar-row" style={{ padding: 0 }}>
                 <Button
                   disabled={!bridge?.openUpdateRelease}
@@ -1556,12 +1620,10 @@ export const SettingsModal: React.FC<{
                         const saved = await bridge.writeUpdateSettings({
                           autoCheck,
                           autoDownload,
-                          token,
-                          clearToken,
+                          token: "",
+                          clearToken: false,
                           mirror,
                         });
-                        setToken("");
-                        setClearToken(false);
                         setTouchedPrefs(false);
                         onUpdateStateChange({ ...saved, loaded: true });
                       }

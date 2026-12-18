@@ -164,9 +164,13 @@ export const CELL_ROLL = 14 as const;
 
 export type TupletHitKind = 1 | 2 | 3; // 1=normal, 2=ghost, 3=accent
 
+export type Hand = "R" | "L" | "r" | "l";
+export type BarSticking = Record<string, string>;
+
 export interface PatternTupletHit {
   slot: number;
   drums: Record<string, TupletHitKind>;
+  sticking?: Record<string, Hand>;
 }
 
 export interface PatternTuplet {

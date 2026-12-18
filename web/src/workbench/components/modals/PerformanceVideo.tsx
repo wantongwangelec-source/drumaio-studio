@@ -11,13 +11,14 @@ import type { PerformanceMix } from "../../audio/performanceMix";
 
 type CaptureState = "idle" | "preparing" | "recording" | "finishing";
 
-export function PerformanceVideo({ lang, song, systems, naturalSpacing, legend, controlsHost, position, onStateChange, onBegin, stem, onStemChange, mix, children }: {
+export function PerformanceVideo({ lang, song, systems, naturalSpacing, legend, controlsHost, statusHost, position, onStateChange, onBegin, stem, onStemChange, mix, children }: {
   lang: Lang;
   song: SongPayload;
   systems: ScoreMeasure[][];
   naturalSpacing: boolean;
   legend: ScoreLegendEntry[];
   controlsHost: HTMLDivElement | null;
+  statusHost?: HTMLDivElement | null;
   position: ScorePosition;
   stem: string;
   onStemChange: (stem: string) => void;
@@ -93,8 +94,38 @@ export function PerformanceVideo({ lang, song, systems, naturalSpacing, legend, 
     }
   }
 
+  const statusText = !song.hasAudio
+    ? tPair(lang, "请先添加伴奏音频，再录制动态鼓谱。", "Attach audio before recording a score video.")
+    : !supported
+      ? tPair(lang, "当前环境不支持视频录制。", "Video recording is unavailable in this browser.")
+      : failure ||
+        (state === "preparing"
+          ? tPair(lang, "正在准备谱面和音频…", "Preparing notation and audio…")
+          : state === "recording"
+            ? tPair(lang, "正在录制 1920×1080", "Recording at 1920×1080")
+            : state === "finishing"
+              ? tPair(lang, "正在封装视频…", "Finalizing video…")
+              : video && !video.indexed
+                ? tPair(lang, "视频可下载，原始录制可能无法拖动进度。", "The recording can be downloaded. Seeking may be unavailable.")
+                : "");
+
+  const statusNode = (
+    <div
+      role="status"
+      className={[
+        "wb-performance-status",
+        state === "recording" ? "is-recording" : "",
+        failure ? "is-error" : "",
+      ].filter(Boolean).join(" ")}
+    >
+      {statusText}
+    </div>
+  );
+
+  const isMediaView = state === "recording" || Boolean(video);
+
   return (
-    <div className="wb-performance-video no-print">
+    <div className={`wb-performance-video no-print${isMediaView ? " is-media-view" : ""}`}>
       {controlsHost && createPortal(<>
         <label className="wb-field">
           <span className="wb-field-label">{tPair(lang, "试听／录制音轨", "Preview / recording audio")}</span>
@@ -134,18 +165,10 @@ export function PerformanceVideo({ lang, song, systems, naturalSpacing, legend, 
           </Button>
         </>}
       </>, controlsHost)}
-      <div role="status" className="wb-performance-status">
-        {!song.hasAudio ? tPair(lang, "请先添加伴奏音频，再录制动态鼓谱。", "Attach audio before recording a score video.")
-          : !supported ? tPair(lang, "当前环境不支持视频录制。", "Video recording is unavailable in this browser.")
-          : failure || (state === "preparing" ? tPair(lang, "正在准备谱面和音频…", "Preparing notation and audio…")
-            : state === "recording" ? tPair(lang, "正在录制 1920×1080", "Recording at 1920×1080")
-            : state === "finishing" ? tPair(lang, "正在封装视频…", "Finalizing video…")
-            : video && !video.indexed ? tPair(lang, "视频可下载，原始录制可能无法拖动进度。", "The recording can be downloaded. Seeking may be unavailable.")
-            : "")}
-      </div>
+      {statusHost ? createPortal(statusNode, statusHost) : statusNode}
       <canvas ref={canvas} hidden={state !== "recording"} aria-label={tPair(lang, "录制预览", "Recording preview")} />
       {video && <video src={video.url} controls playsInline aria-label={tPair(lang, "已录制的视频", "Recorded video")} />}
-      {state !== "recording" && !video && children}
+      {!isMediaView && children}
     </div>
   );
 }

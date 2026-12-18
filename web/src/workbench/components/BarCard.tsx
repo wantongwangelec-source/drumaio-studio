@@ -10,6 +10,7 @@ import {
 } from "../../drummer-shared/types/pattern";
 import type { CursorStepMode } from "../../drummer-shared/utils/cursor";
 import { sameMeter, sixteenthSteps } from "../../drummer-shared/domain/meter";
+import type { DrumMixMap } from "../../drummer-shared/domain/drumMix";
 import { barNotationDynamics, type NotationDynamic } from "../../drummer-shared/utils/notationDynamics";
 import { TECHNIQUE_MARKS, type DrumTechnique } from "../../drummer-shared/domain/techniques";
 import { DrumGrid, type MarqueeRange } from "../../drummer-shared/components/DrumGrid/DrumGrid";
@@ -57,6 +58,7 @@ export interface BarCardProps {
   canDelete?: boolean;
   compact?: boolean;
   showDrumIcons?: boolean;
+  drumMix?: DrumMixMap;
   isFocused?: boolean;
   hasSystemBreak?: boolean;
   onBarBpmChange: (barIndex: number, bpm: number | undefined) => void;
@@ -109,6 +111,7 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
   readSourceTime,
   playRate = 1,
   showDrumIcons = false,
+  drumMix,
   playingCell,
   cursorStep = "sixteenth",
   readCursorCell,
@@ -362,6 +365,7 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
                 timeSignature={timeSignature}
                 tuplets={tuplets}
                 cellTechniques={barMeta.cellTechniques}
+                sticking={barMeta.sticking}
                 dynamics={notationDynamics}
                 showClef={naturalSpacing}
                 showTimeSignature={naturalSpacing && showMeterSign}
@@ -369,7 +373,7 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
                 spacingMode={naturalSpacing ? "natural" : "grid"}
                 cursorCell={playingCell}
                 cursorStep={cursorStep}
-                readCursorCell={naturalSpacing ? readCursorCell : undefined}
+                readCursorCell={naturalSpacing || cursorStep === "note" ? readCursorCell : undefined}
                 cellsPerBar={cellsPerBar}
                 width={notationWidth}
                 height={EDITOR_STAVE_HEIGHT}
@@ -386,6 +390,8 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
           meter={timeSignature}
           tuplets={tuplets}
           cellTechniques={barMeta.cellTechniques}
+          sticking={barMeta.sticking}
+          drumMix={drumMix}
           formatTechnique={formatTechnique}
           dynamics={dynamics}
           playingCell={playingCell}

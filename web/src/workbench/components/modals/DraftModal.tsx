@@ -503,6 +503,7 @@ export function DraftModal({
                         timeSignature={previewSong.meter}
                         tuplets={previewSong.bars[0]?.tuplets}
                         cellTechniques={previewSong.bars[0]?.cellTechniques}
+                        sticking={previewSong.bars[0]?.sticking}
                         dynamics={previewDynamics}
                         cellsPerBar={previewSong.cellsPerBar}
                         cursorCell={isPlayingCurrent ? previewCursorCell : null}

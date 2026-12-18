@@ -8,13 +8,29 @@ import { scoreCursorX, SCORE_CURSOR_RGB, SCORE_SYSTEM_HEIGHT, SCORE_SYSTEM_WIDTH
 
 const WIDTH = 1920;
 const HEIGHT = 1080;
-const LEFT = Math.round(WIDTH * 0.03);
+const LEFT = Math.round(WIDTH * 0.035);
 const SCORE_WIDTH = WIDTH - LEFT * 2;
 const SCALE = SCORE_WIDTH / SCORE_SYSTEM_WIDTH;
-const STAVE_HEIGHT = SCORE_SYSTEM_HEIGHT * SCALE;
-const ROW_HEIGHT = Math.round(STAVE_HEIGHT * 1.04);
-const CURSOR_WIDTH = Math.round(WIDTH / 80);
+// Mild vertical compaction (~12.5%) keeps notation crisp without distortion while fitting 6 complete stave rows in 1080p.
+const VERTICAL_ASPECT = 0.875;
+const STAVE_HEIGHT = Math.round(SCORE_SYSTEM_HEIGHT * SCALE * VERTICAL_ASPECT);
+const ROW_HEIGHT = Math.round(STAVE_HEIGHT * 1.03);
+const CURSOR_WIDTH = Math.round(WIDTH / 82);
 const SERIF = 'Georgia, "Times New Roman", "Noto Serif SC", serif';
+
+export function getPerformanceRecordingLayout() {
+  return {
+    width: WIDTH,
+    height: HEIGHT,
+    left: LEFT,
+    scoreWidth: SCORE_WIDTH,
+    scale: SCALE,
+    verticalAspect: VERTICAL_ASPECT,
+    staveHeight: STAVE_HEIGHT,
+    rowHeight: ROW_HEIGHT,
+    visibleRows: Math.floor(HEIGHT / ROW_HEIGHT),
+  };
+}
 
 export function scoreVideoMimeType(): string | undefined {
   if (typeof MediaRecorder === "undefined" || !HTMLCanvasElement.prototype.captureStream) return;
@@ -67,6 +83,7 @@ export async function recordScoreVideo(options: {
   const engine = new WorkbenchAudioEngine(context, bus);
   engine.setDrumKit(mix.kit, false);
   engine.setVariants(mix.variants);
+  if (mix.drumMix) engine.setDrumMix(mix.drumMix);
   engine.setVolumes(mix.drumVolume, mix.backingVolume);
   engine.setRate(mix.rate);
   let frame = 0;
@@ -110,13 +127,13 @@ export async function recordScoreVideo(options: {
     const legendWidth = SCORE_WIDTH * (1160 - 2 * 132 - 2 * 20) / 1160;
     const legendHeight = legendWidth * SCORE_LEGEND_HEIGHT / SCORE_LEGEND_WIDTH;
     const legendLabelSize = Math.max(11, Math.round(11 * legendWidth / 900));
-    const headerHeight = Math.round(SCORE_WIDTH * 0.225);
+    const headerHeight = Math.round(SCORE_WIDTH * 0.175);
     const rowTop = headerHeight + (legendImage ? Math.round(legendHeight) + legendLabelSize + 6 : 0);
-    const metaBaseline = Math.round(legendImage ? rowTop - SCORE_WIDTH * 0.028 : headerHeight * 0.9);
+    const metaBaseline = Math.round(legendImage ? rowTop - SCORE_WIDTH * 0.022 : headerHeight * 0.88);
     const rowAt = (bar: number) => systems.findIndex((row) => row[0].startBar <= bar && row[row.length - 1].endBar >= bar);
     const initialRow = rowAt(position.bar);
     const initialStart = Math.max(0, initialRow - 5);
-    const initialEnd = Math.min(systems.length, initialRow + 8);
+    const initialEnd = Math.min(systems.length, initialRow + 9);
     await Promise.all(Array.from({ length: initialEnd - initialStart }, (_, index) => prepare(index + initialStart)));
     signal.throwIfAborted();
 
@@ -135,11 +152,11 @@ export async function recordScoreVideo(options: {
       if (camera < rowTop) {
         painter.fillStyle = "#222";
         painter.textAlign = "center";
-        painter.font = `${SCORE_WIDTH * 0.046}px ${SERIF}`;
-        painter.fillText(song.scoreTitle || song.name, WIDTH / 2, SCORE_WIDTH * 0.143 - camera, SCORE_WIDTH);
+        painter.font = `${SCORE_WIDTH * 0.041}px ${SERIF}`;
+        painter.fillText(song.scoreTitle || song.name, WIDTH / 2, SCORE_WIDTH * 0.105 - camera, SCORE_WIDTH);
         painter.fillStyle = "#6e6b62";
-        painter.font = `${SCORE_WIDTH * 0.016}px system-ui, sans-serif`;
-        if (song.subtitle) painter.fillText(song.subtitle, WIDTH / 2, SCORE_WIDTH * 0.191 - camera, SCORE_WIDTH);
+        painter.font = `${SCORE_WIDTH * 0.015}px system-ui, sans-serif`;
+        if (song.subtitle) painter.fillText(song.subtitle, WIDTH / 2, SCORE_WIDTH * 0.145 - camera, SCORE_WIDTH);
         if (legendImage) {
           const legendX = (WIDTH - legendWidth) / 2;
           painter.drawImage(legendImage, legendX, metaBaseline - legendHeight - legendLabelSize - 6 - camera, legendWidth, legendHeight);

@@ -11,6 +11,7 @@ export function editCellTechnique(
   if (!meta) return song;
   const width = sixteenthSteps(meta.meter ?? song.meter);
   const map = { ...meta.cellTechniques };
+  const sticking = meta.sticking ? { ...meta.sticking } : undefined;
   const grid = [...song.grid];
   let changed = false;
   const single = rows[0] === rows[1] && columns[0] === columns[1];
@@ -36,10 +37,16 @@ export function editCellTechnique(
         grid[di][flat] = CELL_NORMAL;
       }
       map[key] = technique;
+      if (technique === "hihat-pedal" && sticking && key in sticking) {
+        delete sticking[key];
+      }
       changed = true;
     }
   }
-  return changed ? { ...song, grid, bars: song.bars.map((b, i) => i === bar ? { ...b, cellTechniques: map } : b) } : song;
+  const nextSticking = sticking && Object.keys(sticking).length ? sticking : undefined;
+  return changed
+    ? { ...song, grid, bars: song.bars.map((b, i) => (i === bar ? { ...b, cellTechniques: map, sticking: nextSticking } : b)) }
+    : song;
 }
 
 export function pruneCellTechniques(song: SongPayload): SongPayload {

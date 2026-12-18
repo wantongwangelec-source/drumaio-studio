@@ -1,5 +1,6 @@
-import { memo, useLayoutEffect, useRef } from "react";
-import { snapCursorCell, type CursorStepMode } from "../../../drummer-shared/utils/cursor";
+import { memo, useLayoutEffect, useMemo, useRef } from "react";
+import { collectBarNoteOnsets, snapCursorCell, type CursorStepMode } from "../../../drummer-shared/utils/cursor";
+import { sixteenthSteps } from "../../../drummer-shared/domain/meter";
 import { renderScoreLegend, renderScoreSystem, SCORE_SYSTEM_INSET, type BarNotationMetrics, type ScoreLegendEntry, type ScoreMeasure } from "../../../drummer-shared/utils/vexflowRenderer";
 import type { SongPayload } from "../../api/client";
 import { SCORE_LEGEND_HEIGHT, SCORE_LEGEND_WIDTH } from "../../utils/scoreLegend";
@@ -77,6 +78,17 @@ export const PerformanceScoreSystem = memo(function PerformanceScoreSystem({
   const metrics = useRef<BarNotationMetrics[]>([]);
   const cursor = useRef<HTMLSpanElement>(null);
   const spacingMode = naturalSpacing ? "natural" : "grid";
+  const measureOnsets = useMemo(
+    () =>
+      cursorStep === "note"
+        ? measures.map((m) =>
+            m.endBar > m.startBar
+              ? [0]
+              : collectBarNoteOnsets(m.grid, sixteenthSteps(m.meter), m.tuplets),
+          )
+        : undefined,
+    [cursorStep, measures],
+  );
   useLayoutEffect(() => {
     if (host.current) metrics.current = renderScoreSystem(host.current, measures, drums, {
       width: SCORE_SYSTEM_WIDTH, height: SCORE_SYSTEM_HEIGHT, spacingMode, omitInitialBarNumber: print,
@@ -92,14 +104,16 @@ export const PerformanceScoreSystem = memo(function PerformanceScoreSystem({
         const measure = measures[index];
         const cell = cursorStep === "beat"
           ? snapCursorCell(current.cell, 16 / measure.meter[1], "beat")
-          : current.cell;
+          : cursorStep === "note"
+            ? snapCursorCell(current.cell, 16 / measure.meter[1], "note", measureOnsets?.[index])
+            : current.cell;
         cursor.current.style.left = `${scoreCursorX(measure, metrics.current[index], current.bar, cell) * 100 / SCORE_SYSTEM_WIDTH}%`;
       }
       if (readPosition) frame = requestAnimationFrame(draw);
     };
     draw();
     return () => cancelAnimationFrame(frame);
-  }, [measures, restPosition, readPosition, spacingMode, cursorStep, print]);
+  }, [measures, measureOnsets, restPosition, readPosition, spacingMode, cursorStep, print]);
 
   let x = 0;
   return (

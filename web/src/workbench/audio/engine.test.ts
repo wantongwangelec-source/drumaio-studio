@@ -417,3 +417,28 @@ it("schedules each articulation and uses decoded kit samples for previews", asyn
     engine.stop();
   }
 });
+
+it("applies per-drum volume mix (0–200% boost and 0% mute) linearly without affecting other drums", async () => {
+  const audio = audioHarness();
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([1]))));
+  const engine = new WorkbenchAudioEngine();
+  engine.setVolumes(0.8, 0.7);
+  engine.setDrumMix({
+    Kick: { volume: 150, color: -1 },
+    Snare: { volume: 0, color: -1 },
+  });
+  try {
+    engine.previewDrum("Kick", 1);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(audio.buffers).toHaveLength(1);
+    const kickGain = audio.gains[0].gain.setValueAtTime.mock.calls[0][0] as number;
+    expect(kickGain).toBeCloseTo(0.8 * 1.5);
+
+    // Muted drum produces zero buffer triggers
+    engine.previewDrum("Snare", 1);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(audio.buffers).toHaveLength(1);
+  } finally {
+    engine.stop();
+  }
+});

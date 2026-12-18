@@ -218,3 +218,20 @@
 .grid-cell.accent:has(.cell-technique-mark) .cell-accent-mark {
   transform: translateX(-3.5px);
 }
+
+.grid-cell .cell-sticking-mark {
+  position: absolute;
+  right: 2px;
+  bottom: 1px;
+  z-index: 3;
+  font-size: 7.5px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: #111827;
+  pointer-events: none;
+}
+
+.grid-cell.ghost .cell-sticking-mark {
+  color: var(--color-text);
+}

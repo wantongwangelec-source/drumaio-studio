@@ -84,7 +84,21 @@ def normalize_tuplet_beats(tuplets, grid=None, bar_index=0, cpb=CPB, *, width=No
                 drums[dname] = iv
             if not drums:
                 raise ValueError("tuplet hit without drums")
-            hits.append({"slot": slot, "drums": drums})
+            hit_entry = {"slot": slot, "drums": drums}
+            raw_sticking = h.get("sticking")
+            if raw_sticking is not None:
+                if not isinstance(raw_sticking, dict):
+                    raise ValueError("tuplet hit sticking must be an object")
+                sticking = {}
+                for dname, hand in raw_sticking.items():
+                    if dname == "Kick" or dname not in drums:
+                        raise ValueError(f"invalid tuplet sticking drum {dname}")
+                    if hand not in ("R", "L", "r", "l"):
+                        raise ValueError(f"invalid tuplet sticking hand {hand!r}")
+                    sticking[dname] = hand
+                if sticking:
+                    hit_entry["sticking"] = sticking
+            hits.append(hit_entry)
         entry = {"start": start, "len": length, "count": count, "hits": hits}
         if rows:
             entry["rows"] = rows

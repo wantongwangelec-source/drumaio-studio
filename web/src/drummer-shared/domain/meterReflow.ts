@@ -5,7 +5,7 @@
  * bar lines fall; `reflowGrid` and `reflowTuplets` move the cells and tuplets; this module moves the
  * remaining per-bar data (tempo overrides, dynamics, system breaks, bar metadata) around them.
  */
-import type { CellState, LoopRange, PatternDynamics, PatternTuplet, SourceTempo, TimeSignature } from "../types/pattern";
+import type { BarSticking, CellState, LoopRange, PatternDynamics, PatternTuplet, SourceTempo, TimeSignature } from "../types/pattern";
 import { sameMeter, sixteenthSteps, validMeter } from "./meter";
 import {
   barAt,
@@ -17,6 +17,7 @@ import {
 } from "./reflowGrid";
 import { MAX_BARS, planReflow, type ReflowSlice } from "./reflowLayout";
 import { relayoutTuplets } from "./reflowTuplets";
+import { parseStickingKey, stickingKey } from "./sticking";
 import { parseTechniqueKey, techniqueKey, type CellTechniques } from "./techniques";
 
 /** A bar as the reflow sees it: only the meter and tuplets matter for re-laying out. */
@@ -24,6 +25,7 @@ export interface ReflowBar {
   meter?: TimeSignature;
   tuplets?: PatternTuplet[];
   cellTechniques?: CellTechniques;
+  sticking?: BarSticking;
 }
 
 /** Everything the reflow reads and rewrites. `SongPayload` satisfies it. */
@@ -99,6 +101,7 @@ function reflow<Bar extends ReflowBar, T extends MeteredScore<Bar>>(
   );
   const tuplets = relayoutTuplets({ groups: before.bars.map((bar) => bar.tuplets), oldStarts, newBars });
   const techniques = newBars.map((): CellTechniques => ({}));
+  const stickings = newBars.map((): BarSticking => ({}));
   before.bars.forEach((bar, index) => {
     for (const [key, technique] of Object.entries(bar.cellTechniques ?? {})) {
       const [drum, cell] = parseTechniqueKey(key);
@@ -106,12 +109,20 @@ function reflow<Bar extends ReflowBar, T extends MeteredScore<Bar>>(
       const target = barAt(newBars, position);
       techniques[target][techniqueKey(drum, position - newBars[target].start)] = technique;
     }
+    for (const [key, hand] of Object.entries(bar.sticking ?? {})) {
+      const [drum, cell] = parseStickingKey(key);
+      if (!drum || cell < 0) continue;
+      const position = oldStarts[index] + cell;
+      const target = barAt(newBars, position);
+      stickings[target][stickingKey(drum, position - newBars[target].start)] = hand;
+    }
   });
 
   const bars = slices.map((slice, index) => {
     const next = { ...(before.bars[oldBarOf(slice.start)] ?? {}) } as Bar & {
       meter?: TimeSignature;
       tuplets?: PatternTuplet[];
+      sticking?: BarSticking;
     };
     if (sameMeter(slice.meter, signature)) delete next.meter;
     else next.meter = slice.meter;
@@ -119,6 +130,8 @@ function reflow<Bar extends ReflowBar, T extends MeteredScore<Bar>>(
     else delete next.tuplets;
     if (Object.keys(techniques[index]).length) next.cellTechniques = techniques[index];
     else delete next.cellTechniques;
+    if (Object.keys(stickings[index]).length) next.sticking = stickings[index];
+    else delete next.sticking;
     return next;
   });
 

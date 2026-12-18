@@ -22,6 +22,7 @@ export function buildScoreSystems(song: SongPayload, naturalSpacing: boolean, wi
       startBar: index, endBar: index, grid, meter, cellsPerBar: cells,
       tuplets: song.bars[index]?.tuplets,
       cellTechniques: song.bars[index]?.cellTechniques,
+      sticking: song.bars[index]?.sticking,
       dynamics: barNotationDynamics(song.dynamics, index, song.cellsPerBar, cells),
       showTimeSignature: index === 0 || !sameMeter(meter, meterAt(song, index - 1)),
       bpmChange: song.barBpm[String(index + 1)],

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createRequire } from 'node:module';
-import { mkdtemp, mkdir, writeFile, readFile, rm, access } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, access, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -586,4 +586,53 @@ test('pickPreferredCliPath prefers Windows .exe/.cmd/.bat over extensionless shi
     pickPreferredCliPath(['/usr/local/bin/claude', '/opt/bin/claude'], 'linux'),
     '/usr/local/bin/claude',
   );
+});
+
+test('detectLocalClis discovers CLIs in user/package-manager directories even when GUI PATH is minimal', async () => {
+  const { detectLocalClis, buildCliSearchDirs } = require('../desktop/agent-runtime.cjs');
+  assert.equal(typeof buildCliSearchDirs, 'function');
+
+  const fakeHome = await mkdtemp(join(tmpdir(), 'drumaio-cli-home-'));
+  try {
+    const localBin = join(fakeHome, '.local', 'bin');
+    const bunBin = join(fakeHome, '.bun', 'bin');
+    const nvmBin = join(fakeHome, '.nvm', 'versions', 'node', 'v24.12.0', 'bin');
+    await mkdir(localBin, { recursive: true });
+    await mkdir(bunBin, { recursive: true });
+    await mkdir(nvmBin, { recursive: true });
+
+    const claudePath = join(localBin, 'claude');
+    const opencodePath = join(bunBin, 'opencode');
+    const geminiPath = join(nvmBin, 'gemini');
+    for (const p of [claudePath, opencodePath, geminiPath]) {
+      await writeFile(p, '#!/bin/sh\necho ok\n', 'utf8');
+      await chmod(p, 0o755);
+    }
+
+    const dirs = buildCliSearchDirs({
+      platform: 'darwin',
+      homeDir: fakeHome,
+      env: { PATH: '/usr/bin:/bin' },
+      loginShellPath: '',
+    });
+    assert.ok(dirs.includes(localBin));
+    assert.ok(dirs.includes(bunBin));
+    assert.ok(dirs.includes(nvmBin));
+
+    const detected = detectLocalClis({
+      platform: 'darwin',
+      homeDir: fakeHome,
+      env: { PATH: '/usr/bin:/bin' },
+      loginShellPath: '',
+    });
+    const byId = Object.fromEntries(detected.map((d) => [d.id, d]));
+    assert.equal(byId.claude.available, true);
+    assert.equal(byId.claude.command, claudePath);
+    assert.equal(byId.opencode.available, true);
+    assert.equal(byId.opencode.command, opencodePath);
+    assert.equal(byId.gemini.available, true);
+    assert.equal(byId.gemini.command, geminiPath);
+  } finally {
+    await rm(fakeHome, { recursive: true, force: true });
+  }
 });

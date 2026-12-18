@@ -16,7 +16,7 @@ MAX_BYTES = 25 * 1024 ** 3
 MANIFEST = "library.json"
 ALLOWED_PREFS = {
     "language", "theme", "naturalSpacing", "defaultRoute", "showDrumLabels",
-    "barsPerRow", "cursorStep", "drumKit", "drumVariants",
+    "barsPerRow", "cursorStep", "drumKit", "drumVariants", "drumMix",
 }
 SAFE_PART = re.compile(r'[^<>:"/\\|?*\x00-\x1f]+')
 SOUND_NAME = re.compile(r"[A-Za-z0-9_-]+\.mp3")

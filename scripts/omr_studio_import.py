@@ -160,7 +160,9 @@ def score_payload(studio, result, name, offset=0):
         grid = [list(p["grid"][drums.index(d)]) if d in drums else [0] * (total * cpb)
                 for d in studio.DRUMS]
         from scripts.studio.techniques import split_techniques
+        from scripts.studio.sticking import split_sticking
         techniques = split_techniques(p.get("cellTechniques"), grid, studio.DRUMS, cpb, widths)
+        sticking = split_sticking(p.get("sticking"), grid, studio.DRUMS, cpb, widths, techniques)
         raw_tuplets = p.get("barTuplets") or {}
         if any(not str(k).isdigit() or not 0 <= int(k) < total for k in raw_tuplets):
             raise ValueError("连音小节编号不合法")
@@ -169,6 +171,8 @@ def score_payload(studio, result, name, offset=0):
             entry = {"imgBar": 0, "mr": 0, "ins": False}
             if "cellTechniques" in p:
                 entry["cellTechniques"] = techniques[bi]
+            if sticking[bi]:
+                entry["sticking"] = sticking[bi]
             if meters[bi] != signature:
                 entry["meter"] = list(meters[bi])
             tups = studio._normalize_tuplet_beats(raw_tuplets.get(str(bi)), grid, bi, cpb, width=widths[bi])

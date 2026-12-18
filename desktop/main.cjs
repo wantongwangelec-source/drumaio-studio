@@ -181,10 +181,29 @@ ipcMain.handle('system-language', event => {
   return app.getPreferredSystemLanguages()[0] || app.getLocale();
 });
 ipcMain.handle('retry-setup', event => { if (trusted(event)) void boot(); });
+const VALID_DRUM_MIX_NAMES = new Set([
+  'China', 'Crash 1', 'Crash 2', 'Hi-Hat Open', 'Hi-Hat Closed',
+  'Ride', 'Tom 1', 'Tom 2', 'Snare', 'Tom 3', 'Kick',
+]);
+function sanitizeDrumMixPref(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out = {};
+  for (const [drum, entry] of Object.entries(raw)) {
+    if (!VALID_DRUM_MIX_NAMES.has(drum) || !entry || typeof entry !== 'object') continue;
+    const v = entry.volume;
+    const c = entry.color;
+    const volume = typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 200 && v % 5 === 0 ? v : 100;
+    const color = typeof c === 'number' && Number.isInteger(c) && c >= 0 && c < 7 ? c : -1;
+    if (volume !== 100 || color !== -1) out[drum] = { volume, color };
+  }
+  return out;
+}
+
 ipcMain.handle('preferences-read', async event => {
   if (!trusted(event)) throw new Error('Forbidden');
   try {
     const raw = JSON.parse(await readFile(join(dataRoot, 'preferences.json'), 'utf8'));
+    const drumMix = sanitizeDrumMixPref(raw.drumMix);
     return {
       language: typeof raw.language === 'string' && VALID_LANGUAGE_CODES.has(raw.language) ? raw.language : undefined,
       theme: typeof raw.theme === 'string' && raw.theme.length <= 40 ? raw.theme : undefined,
@@ -192,7 +211,8 @@ ipcMain.handle('preferences-read', async event => {
       defaultRoute: ['auto', 'omr', 'adt'].includes(raw.defaultRoute) ? raw.defaultRoute : undefined,
       showDrumLabels: typeof raw.showDrumLabels === 'boolean' ? raw.showDrumLabels : undefined,
       barsPerRow: ['auto', '1', '2', '3', '4'].includes(raw.barsPerRow) ? raw.barsPerRow : undefined,
-      cursorStep: ['sixteenth', 'beat'].includes(raw.cursorStep) ? raw.cursorStep : undefined,
+      cursorStep: ['sixteenth', 'beat', 'note'].includes(raw.cursorStep) ? raw.cursorStep : undefined,
+      ...(drumMix ? { drumMix } : {}),
       onboardingCompleted: typeof raw.onboardingCompleted === 'boolean' ? raw.onboardingCompleted : undefined,
       pdfImportMode: ['ask', 'ai-vision', 'local-omr'].includes(raw.pdfImportMode) ? raw.pdfImportMode : undefined,
       videoImportMode: ['ask', 'ai-vision', 'local-omr', 'local-adt', 'local-auto'].includes(raw.videoImportMode) ? raw.videoImportMode : undefined,
@@ -213,7 +233,11 @@ ipcMain.handle('preferences-write', async (event, prefs) => {
   if (['auto', 'omr', 'adt'].includes(prefs.defaultRoute)) next.defaultRoute = prefs.defaultRoute;
   if (typeof prefs.showDrumLabels === 'boolean') next.showDrumLabels = prefs.showDrumLabels;
   if (['auto', '1', '2', '3', '4'].includes(prefs.barsPerRow)) next.barsPerRow = prefs.barsPerRow;
-  if (['sixteenth', 'beat'].includes(prefs.cursorStep)) next.cursorStep = prefs.cursorStep;
+  if (['sixteenth', 'beat', 'note'].includes(prefs.cursorStep)) next.cursorStep = prefs.cursorStep;
+  if (prefs.drumMix !== undefined) {
+    const cleanMix = sanitizeDrumMixPref(prefs.drumMix);
+    if (cleanMix !== undefined) next.drumMix = cleanMix;
+  }
   if (typeof prefs.onboardingCompleted === 'boolean') next.onboardingCompleted = prefs.onboardingCompleted;
   if (['ask', 'ai-vision', 'local-omr'].includes(prefs.pdfImportMode)) next.pdfImportMode = prefs.pdfImportMode;
   if (['ask', 'ai-vision', 'local-omr', 'local-adt', 'local-auto'].includes(prefs.videoImportMode)) next.videoImportMode = prefs.videoImportMode;

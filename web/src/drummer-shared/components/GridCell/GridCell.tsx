@@ -30,6 +30,7 @@ export interface GridCellProps {
   consensusMark?: "add" | "drop" | null;
   title?: string;
   techniqueMark?: string;
+  stickingMark?: string;
   /** Sixteenth cells per beat: 4 in x/4, 2 in x/8, 1 in x/16. Sets beat shading and bar lines. */
   cellsPerBeat?: number;
   onToggle?: () => void;
@@ -62,6 +63,7 @@ export const GridCell: React.FC<GridCellProps> = React.memo(function GridCell({
   consensusMark = null,
   title,
   techniqueMark,
+  stickingMark,
   cellsPerBeat = 4,
   onToggle,
   onCycleAttr,
@@ -321,6 +323,7 @@ export const GridCell: React.FC<GridCellProps> = React.memo(function GridCell({
       )}
       {isAccent && !isThirtySecond && <span className="cell-accent-mark">&gt;</span>}
       {isActive && techniqueMark && <span className="cell-technique-mark" aria-hidden="true">{techniqueMark}</span>}
+      {isActive && stickingMark && <span className="cell-sticking-mark" aria-hidden="true">{stickingMark}</span>}
     </button>
   );
 });

@@ -1,6 +1,7 @@
 import {
   CELL_OFF,
   canonicalizeDrumOrder,
+  type BarSticking,
   type CellState,
   type PatternDynamics,
   type PatternTuplet,
@@ -69,6 +70,7 @@ export interface BarMeta {
   rhythmBroken?: boolean;
   tuplets?: PatternTuplet[];
   cellTechniques?: CellTechniques;
+  sticking?: BarSticking;
   /** Per-bar meter override `[beats, denominator]`; absent when the bar uses the score default. */
   meter?: TimeSignature;
 }
@@ -132,6 +134,7 @@ export interface SongSavePayload {
     ins: boolean;
     tuplets?: PatternTuplet[];
     cellTechniques: CellTechniques;
+    sticking?: BarSticking;
     meter?: TimeSignature;
   }>;
   dynamics: PatternDynamics[];
@@ -297,6 +300,7 @@ export function buildSavePayload(song: SongPayload): SongSavePayload {
       ins: Boolean(b.ins),
       ...(b.tuplets?.length ? { tuplets: b.tuplets } : {}),
       cellTechniques: b.cellTechniques ?? {},
+      ...(b.sticking && Object.keys(b.sticking).length ? { sticking: b.sticking } : {}),
       ...(b.meter ? { meter: b.meter } : {}),
     })),
     dynamics: song.dynamics,
@@ -356,6 +360,9 @@ function readSongPayload(raw: Record<string, unknown>, name: string, metaHint?: 
       rhythmBroken: Boolean(b.rhythmBroken),
       tuplets: (b.tuplets as PatternTuplet[]) || [],
       cellTechniques: b.cellTechniques as CellTechniques | undefined,
+      sticking: (b.sticking as BarSticking | undefined) && Object.keys(b.sticking as BarSticking).length
+        ? (b.sticking as BarSticking)
+        : undefined,
       ...(validMeter(b.meter) ? { meter: [b.meter[0], b.meter[1]] as TimeSignature } : {}),
     };
   });

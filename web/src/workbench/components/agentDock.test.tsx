@@ -546,6 +546,55 @@ describe("AgentDock", () => {
     expect(await screen.findByText("Inspected DemoBeat")).toBeInTheDocument();
   });
 
+  it("Connect & Safety tab provides a one-click Copy Agent Prompt button and collapsible prompt preview for external AI agents", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const { bridge } = createMockBridge();
+    const { container, rerender } = render(<AgentDock lang="zh" bridge={bridge} />);
+
+    fireEvent.click(screen.getByRole("tab", { name: "连接与权限" }));
+    expect(await screen.findByText("运行中")).toBeInTheDocument();
+
+    // Prompt preview stays collapsed by default
+    expect(container.querySelector("pre.wb-pre")).toBeNull();
+
+    // Click one-click Copy Prompt button
+    const copyPromptBtn = screen.getByRole("button", { name: /一键复制 Prompt/i });
+    fireEvent.click(copyPromptBtn);
+
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledOnce();
+    });
+    const copiedPrompt = (writeText.mock.calls[0] as unknown as [string])[0];
+    expect(copiedPrompt).toContain("mcp-stdio.cjs");
+    expect(copiedPrompt).toContain("http://127.0.0.1:41234/mcp");
+    expect(copiedPrompt).toContain("get_workbench_state");
+    expect(copiedPrompt).toContain("edit_cells");
+    expect(copiedPrompt).toContain("edit_bar_bpm");
+    expect(copiedPrompt).toContain("save_current_song");
+    expect(await screen.findByText(/已复制 Prompt/)).toBeInTheDocument();
+
+    // Toggle prompt preview
+    fireEvent.click(screen.getByRole("button", { name: /预览 Prompt/i }));
+    expect(container.querySelector("pre.wb-pre")).toHaveTextContent(/get_workbench_state/);
+
+    // Switch to English and verify EN button label & prompt language
+    rerender(<AgentDock lang="en" bridge={bridge} />);
+    const enBtn = screen.getByRole("button", { name: /Copy Agent Prompt|Prompt Copied/i });
+    fireEvent.click(enBtn);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(2);
+    });
+    const enPrompt = (writeText.mock.calls[1] as unknown as [string])[0];
+    expect(enPrompt).toContain("Drumaio Studio");
+    expect(enPrompt).toContain("get_workbench_state");
+    expect(enPrompt).toContain("mcp-stdio.cjs");
+  });
+
   it("Skills tab: hides form by default, opens simplified 2-field form, supports auto-ID and More options", async () => {
     const { bridge } = createMockBridge();
     render(<AgentDock lang="en" bridge={bridge} />);
