@@ -153,6 +153,12 @@
       ],
       "category": "public.app-category.music",
       "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "desktop/entitlements.mac.plist",
+      "entitlementsInherit": "desktop/entitlements.mac.plist",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Drumaio Studio uses the microphone when you choose to record custom drum samples."
+      },
       "icon": "assets/icon.icns"
     },
     "linux": {
