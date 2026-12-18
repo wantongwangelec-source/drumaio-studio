@@ -171,7 +171,7 @@ describe("stampPackageVersion", () => {
 
 describe("release workflow quota guardrails", () => {
   it("gates the 4-platform build matrix behind lightweight Ubuntu CI and enables caches + non-release cancellation", () => {
-    const workflow = readFileSync(resolve(".github/workflows/release.yml"), "utf8");
+    const workflow = readFileSync(resolve(".github/workflows/release.yml"), "utf8").replace(/\r\n/g, "\n");
     assert.match(workflow, /cancel-in-progress:\s*\$\{\{\s*!startsWith\(github\.ref,\s*'refs\/tags\/'\)\s*&&\s*github\.event_name\s*!=\s*'workflow_dispatch'\s*\}\}/);
     assert.match(workflow, /^\s{2}ci:\n[\s\S]*?runs-on:\s*ubuntu-22\.04/m);
     assert.match(workflow, /should_package:\s*\$\{\{\s*steps\.resolve\.outputs\.should_package\s*\}\}/);
