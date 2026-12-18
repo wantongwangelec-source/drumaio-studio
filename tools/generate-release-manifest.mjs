@@ -44,12 +44,13 @@ export function sha256File(filePath) {
 
 export function classifyAssetKey(filename) {
   const normalized = String(filename || "").trim().replaceAll(" ", ".");
-  const m = /^Drumaio\.Studio-[^-]+-(win|mac|linux)-(x64|arm64)(-portable)?\.(exe|dmg|zip|AppImage|deb)$/i.exec(
+  const m = /^Drumaio\.Studio-[^-]+-(win|mac|linux)-(x64|x86_64|amd64|arm64)(-portable)?\.(exe|dmg|zip|AppImage|deb)$/i.exec(
     normalized,
   );
   if (!m) return null;
   const os = m[1].toLowerCase();
-  const arch = m[2].toLowerCase();
+  const rawArch = m[2].toLowerCase();
+  const arch = rawArch === "x86_64" || rawArch === "amd64" ? "x64" : rawArch;
   const portable = Boolean(m[3]);
   const ext = m[4].toLowerCase();
   if (os === "win" && ext === "exe") {

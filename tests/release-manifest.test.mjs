@@ -20,7 +20,9 @@ test("classifyAssetKey maps every platform artifact filename to stable manifest 
   assert.equal(classifyAssetKey("Drumaio.Studio-0.3.2-mac-x64.dmg"), "mac-x64-dmg");
   assert.equal(classifyAssetKey("Drumaio.Studio-0.3.2-mac-x64.zip"), "mac-x64-zip");
   assert.equal(classifyAssetKey("Drumaio.Studio-0.3.2-linux-x64.AppImage"), "linux-x64-appimage");
+  assert.equal(classifyAssetKey("Drumaio.Studio-0.3.2-linux-x86_64.AppImage"), "linux-x64-appimage");
   assert.equal(classifyAssetKey("Drumaio.Studio-0.3.2-linux-x64.deb"), "linux-x64-deb");
+  assert.equal(classifyAssetKey("Drumaio.Studio-0.3.2-linux-amd64.deb"), "linux-x64-deb");
   assert.equal(classifyAssetKey("SHA256SUMS.txt"), null);
   assert.equal(classifyAssetKey("latest.json"), null);
 });
