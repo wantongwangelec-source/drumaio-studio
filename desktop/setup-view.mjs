@@ -18,13 +18,23 @@ export function appendLog(existing, chunk) {
   return next.length > LOG_LIMIT ? next.slice(next.length - LOG_LIMIT) : next;
 }
 
-export function viewFor(status, copy) {
+export function viewFor(status, copy, fallbackMode = 'launch') {
   const phase = status.phase || 'starting';
-  const base = copy[phase] || copy.failed;
+  const isError = ERROR_PHASES.has(phase);
+  const mode =
+    status.mode === 'setup' || phase === 'preparing' || phase === 'repairing' || isError
+      ? 'setup'
+      : status.mode === 'launch'
+        ? 'launch'
+        : fallbackMode;
+  const base =
+    mode === 'launch' && (phase === 'starting' || phase === 'opening')
+      ? (copy.launchStatus || copy.opening)
+      : (copy[phase] || copy.failed);
   const item = status.currentItem ? String(status.currentItem) : '';
   const pct = Math.max(0, Math.min(100, Number(status.overallPct ?? 0) || 0));
-  const isError = ERROR_PHASES.has(phase);
   return {
+    mode,
     phase,
     status: item ? `${base} · ${item}` : base,
     pct,
@@ -34,6 +44,7 @@ export function viewFor(status, copy) {
 }
 
 export const INITIAL_VIEW = Object.freeze({
+  mode: 'launch',
   phase: 'starting',
   status: '',
   pct: 0,
@@ -56,14 +67,15 @@ export function applyStatus(view, message, copy) {
 
   const isRetry = message.phase === 'retrying';
   const sameAttempt = message.phase === view.phase || !message.phase;
-  const incoming = viewFor(message, copy);
+  const incoming = viewFor(message, copy, view.mode || 'launch');
 
   if (isRetry) {
     // A new attempt starts from scratch: progress, error state and the log of the failed run.
-    next = { ...INITIAL_VIEW, phase: 'retrying', status: incoming.status, pct: incoming.pct };
+    next = { ...INITIAL_VIEW, mode: incoming.mode, phase: 'retrying', status: incoming.status, pct: incoming.pct };
     return next;
   }
 
+  next.mode = incoming.mode;
   next.phase = message.phase ? incoming.phase : view.phase;
   next.status = message.phase ? incoming.status || view.status : view.status;
   next.kind = message.phase ? incoming.kind : view.kind;

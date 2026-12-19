@@ -236,11 +236,13 @@ async function prepareRuntime(codeRoot, dataRoot, onProgress, execute = run, opt
   const uv = join(codeRoot, 'assets', 'tools', process.platform === 'win32' ? 'uv.exe' : 'uv');
 
   let currentPhase = 'preparing';
+  let currentMode = ready ? 'launch' : 'setup';
+  let repaired = false;
   const forwardLog = payload => {
     if (!payload) return;
     if (payload.log) {
       const snap = parseUvProgressLine(payload.log, tracker);
-      onProgress?.({ phase: currentPhase, ...snap, log: payload.log });
+      onProgress?.({ phase: currentPhase, mode: currentMode, ...snap, log: payload.log });
     }
   };
 
@@ -252,6 +254,7 @@ async function prepareRuntime(codeRoot, dataRoot, onProgress, execute = run, opt
       if (mirrorMode === 'cn' && env !== officialEnv) {
         onProgress?.({
           phase: currentPhase,
+          mode: currentMode,
           ...tracker.snapshot(),
           log: '[drumaio] CN mirror sync failed, retrying with official upstream endpoints...\n',
         });
@@ -265,13 +268,10 @@ async function prepareRuntime(codeRoot, dataRoot, onProgress, execute = run, opt
 
   if (!ready) {
     tracker.state.pct.python = 5;
-    onProgress?.({ phase: 'preparing', ...tracker.snapshot() });
+    onProgress?.({ phase: 'preparing', mode: 'setup', ...tracker.snapshot() });
     await runUvSync();
   } else {
-    tracker.state.pct.python = 100;
-    tracker.state.pct.download = 100;
-    tracker.state.pct.install = 50;
-    onProgress?.({ phase: 'preparing', ...tracker.snapshot() });
+    onProgress?.({ phase: 'opening', mode: 'launch', overallPct: 20 });
   }
 
   // A marker never substitutes for checking the environment actually works.
@@ -282,21 +282,30 @@ async function prepareRuntime(codeRoot, dataRoot, onProgress, execute = run, opt
     await execute(python, ['-c', `import ${verifyModules}`], { env });
   } catch (error) {
     if (!ready) throw error;
+    repaired = true;
+    currentMode = 'setup';
     currentPhase = 'repairing';
+    tracker.state.pct.python = 100;
+    tracker.state.pct.download = 100;
     tracker.state.pct.install = 15;
-    onProgress?.({ phase: 'repairing', ...tracker.snapshot() });
+    onProgress?.({ phase: 'repairing', mode: 'setup', ...tracker.snapshot() });
     await runUvSync(['--reinstall']);
     await execute(python, ['-c', `import ${verifyModules}`], { env });
   }
 
-  tracker.state.pct.python = 100;
-  tracker.state.pct.download = 100;
-  tracker.state.pct.install = 100;
-  onProgress?.({ phase: 'opening', ...tracker.snapshot(), runtimeRoot });
+  const reused = ready && !repaired;
+  if (reused) {
+    onProgress?.({ phase: 'opening', mode: 'launch', overallPct: 50, runtimeRoot });
+  } else {
+    tracker.state.pct.python = 100;
+    tracker.state.pct.download = 100;
+    tracker.state.pct.install = 100;
+    onProgress?.({ phase: 'opening', mode: 'setup', ...tracker.snapshot(), runtimeRoot });
+  }
 
   await writeFile(marker + '.pending', fingerprint);
   await rename(marker + '.pending', marker);
-  return { python, env, runtimeRoot };
+  return { python, env, runtimeRoot, reused };
 }
 
 module.exports = {

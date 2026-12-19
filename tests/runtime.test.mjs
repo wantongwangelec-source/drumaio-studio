@@ -7,7 +7,10 @@ import runtime from '../desktop/runtime.cjs';
 async function fixture(){const root=await mkdtemp(join(tmpdir(),'drumaio-runtime-'));await mkdir(join(root,'code/backend'),{recursive:true});await writeFile(join(root,'code/backend/uv.lock'),'lock-v1');return {root,code:join(root,'code'),data:join(root,'data')};}
 test('first boot syncs dependencies and verifies; restart reuses the environment',async()=>{
   const f=await fixture(),calls=[];const execute=async(cmd,args)=>calls.push([cmd,args]);
-  await runtime.prepareRuntime(f.code,f.data,()=>{},execute);
+  const firstEvents=[];
+  const first=await runtime.prepareRuntime(f.code,f.data,ev=>firstEvents.push(ev),execute);
+  assert.equal(first.reused,false);
+  assert.ok(firstEvents.some(e=>e.mode==='setup'&&e.phase==='preparing'));
   assert.equal(calls.length,2);assert.equal(calls[0][1][0],'sync');assert.equal(calls[1][1][0],'-c');
   assert.match(calls[1][1][1], /pretty_midi/);
   if (!(process.platform === 'darwin' && process.arch === 'x64')) {
@@ -17,7 +20,14 @@ test('first boot syncs dependencies and verifies; restart reuses the environment
     assert.match(calls[1][1][1], /adtof_pytorch/);
     assert.match(calls[1][1][1], /beat_this/);
   }
-  calls.length=0;await runtime.prepareRuntime(f.code,f.data,()=>{},execute);assert.equal(calls.length,1);
+  calls.length=0;
+  const restartEvents=[];
+  const reused=await runtime.prepareRuntime(f.code,f.data,ev=>restartEvents.push(ev),execute);
+  assert.equal(calls.length,1);
+  assert.equal(reused.reused,true);
+  assert.equal(restartEvents.some(e=>e.phase==='preparing'),false,'warm restart must not show dependency install phase');
+  assert.equal(restartEvents.some(e=>e.overallPct===79),false,'warm restart must not jump to 79%');
+  assert.ok(restartEvents.every(e=>e.mode==='launch'),'warm restart stays in launch mode');
   await writeFile(join(f.code,'backend/uv.lock'),'lock-v2');calls.length=0;await runtime.prepareRuntime(f.code,f.data,()=>{},execute);assert.equal(calls.length,2);
 });
 test('failed installation never writes ready marker and a retry repeats setup',async()=>{

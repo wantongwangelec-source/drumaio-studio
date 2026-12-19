@@ -336,7 +336,7 @@ it("saves update preferences before checking and reports a declined restart", as
   fireEvent.click(screen.getByLabelText(/Check at startup/));
   fireEvent.click(screen.getByLabelText(/Download automatically/));
   expect(screen.queryByLabelText(/token/i)).not.toBeInTheDocument();
-  fireEvent.click(button("Save & check now"));
+  fireEvent.click(button("Check for updates"));
   await waitFor(() => expect(checkUpdates).toHaveBeenCalledOnce());
   expect(events).toEqual(["save", "check"]);
   expect(writeUpdateSettings).toHaveBeenCalledWith({
@@ -349,9 +349,9 @@ it("saves update preferences before checking and reports a declined restart", as
   view.rerender(<UpdateModal lang="en" state={{ ...available, status: "downloading", progress: 42 }}
     onStateChange={onStateChange} onClose={onClose} />);
   expect(screen.getByRole("progressbar")).toHaveAttribute("value", "42");
-  expect(button("Save & check now")).toBeDisabled();
+  expect(button("Check for updates")).toBeDisabled();
   view.rerender(<UpdateModal lang="en" state={ready} onStateChange={onStateChange} onClose={onClose} />);
-  fireEvent.click(button("Save and restart"));
+  fireEvent.click(button("Restart to update"));
   expect(await screen.findByText(/Restart declined/)).toBeVisible();
   expect(onClose).not.toHaveBeenCalled();
 });
@@ -588,5 +588,36 @@ it("exposes per-drum volume & color mix in DrumSoundsPanel, played-note cursor o
   );
   expect(document.querySelector("#updateReadyBanner")).toBeInTheDocument();
   expect(document.querySelector("#updateRestart")).toBeInTheDocument();
+  expect(document.querySelector("#updateRestart")?.textContent).toBe("Restart to update");
+  expect(document.querySelector("#updateCheck")?.textContent).toBe("Check for updates");
+
+  // Chinese labels: manual "检测更新" and ready "重启更新" (without "保存")
+  settingsView.rerender(
+    <SettingsModal
+      open
+      initialTab="updates"
+      lang="zh"
+      themeName="Light"
+      drumKit="rock"
+      drumVariants={{}}
+      drumMix={{}}
+      cursorStep="note"
+      onCursorStepChange={onCursorStepChange}
+      aiSettings={{ endpoint: "", model: "", key: "" }}
+      updateState={{ status: "ready", currentVersion: "0.4.3", availableVersion: "0.4.4", canInstall: true, loaded: true }}
+      onChangeTheme={vi.fn()}
+      onChangeLang={vi.fn()}
+      onSelectDrumKit={vi.fn()}
+      onSelectVariant={vi.fn()}
+      onChangeDrumMix={onChangeDrumMix}
+      onPreviewDrum={vi.fn()}
+      onPreviewKitGroove={vi.fn()}
+      onSaveAISettings={vi.fn()}
+      onUpdateStateChange={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  expect(document.querySelector("#updateRestart")?.textContent).toBe("重启更新");
+  expect(document.querySelector("#updateCheck")?.textContent).toBe("检测更新");
   settingsView.unmount();
 });

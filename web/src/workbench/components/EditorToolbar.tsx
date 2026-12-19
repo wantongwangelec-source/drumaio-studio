@@ -103,6 +103,7 @@ export interface EditorToolbarProps {
   barsPerRow?: BarsPerRowMode;
   hasAudio: boolean;
   hasFullScore: boolean;
+  hasSource?: boolean;
   playing: boolean;
   playingBeat?: number | null;
   beatsPerBar?: number;
@@ -164,6 +165,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
   barsPerRow = "auto",
   hasAudio,
   hasFullScore,
+  hasSource = false,
   playing,
   playingBeat = null,
   beatsPerBar = 4,
@@ -212,11 +214,21 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
   const canSave = hasSong && dirty && !saving;
   const audioInputRef = useRef<HTMLInputElement>(null);
   const scoreInputRef = useRef<HTMLInputElement>(null);
-  const playRates = [0.5, 0.75, 0.85, 1, 1.15, 1.25];
+  const rateMin = 0.25;
+  const rateMax = 2.0;
+  const ratePresets = [1, 0.75, 0.5];
+  const rateActive = Math.abs(playRate - 1) > 0.0001;
+  const displayBpm = rateActive ? Math.round(bpm * playRate) : bpm;
+  const rateLabel = rateActive ? `x${Number(playRate.toFixed(2))}` : "BPM";
   const stepPlayRate = (dir: 1 | -1) => {
-    const idx = playRates.findIndex((r) => Math.abs(r - playRate) < 1e-6);
-    const current = idx < 0 ? playRates.indexOf(1) : idx;
-    const next = playRates[(current + dir + playRates.length) % playRates.length];
+    const next = Math.max(rateMin, Math.min(rateMax, Math.round((playRate + dir * 0.05) * 100) / 100));
+    if (Math.abs(next - playRate) > 1e-6) {
+      onPlayRateChange(next);
+    }
+  };
+  const cyclePlayRate = () => {
+    const idx = ratePresets.findIndex((r) => Math.abs(r - playRate) < 0.0001);
+    const next = idx < 0 ? ratePresets[1] : ratePresets[(idx + 1) % ratePresets.length];
     onPlayRateChange(next);
   };
 
@@ -254,8 +266,8 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
               type="button"
               className="wb-tempo-btn"
               data-toolbar-id="rate-decrease"
-              disabled={!hasSong}
-              title={tPair(lang, "倍速 -", "Decrease rate")}
+              disabled={!hasSong || playRate <= rateMin + 0.0001}
+              title={tPair(lang, "倍速 -0.05×", "Decrease rate (-0.05x)")}
               aria-label={tPair(lang, "倍速 -", "Decrease rate")}
               onClick={() => stepPlayRate(-1)}
             >
@@ -272,10 +284,18 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
             >
               <Minus size={12} strokeWidth={2.4} aria-hidden="true" />
             </button>
-            <label
-              className="wb-bpm-hero"
+            <div
+              className={`wb-bpm-hero${rateActive ? " rate-active" : ""}`}
               data-toolbar-id="bpm-readout"
-              title={tPair(lang, "BPM（支持滚轮微调，Shift ±5）", "BPM (mouse wheel ±1, Shift ±5)")}
+              title={
+                rateActive
+                  ? tPair(
+                      lang,
+                      `原速 ${bpm} BPM · 当前 ${rateLabel}（点击切换倍速 1× / 0.75× / 0.5×）`,
+                      `Base ${bpm} BPM · Playing at ${rateLabel} (click to cycle 1x / 0.75x / 0.5x)`,
+                    )
+                  : tPair(lang, "BPM（支持滚轮微调 Shift ±5；点击下方 BPM 切换倍速）", "BPM (wheel ±1, Shift ±5; click BPM below to cycle speed)")
+              }
             >
               <input
                 id="bpmIn"
@@ -283,21 +303,41 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
                 min={20}
                 max={360}
                 step={0.5}
+                readOnly={rateActive}
                 disabled={!hasSong}
-                value={bpm}
+                value={displayBpm}
                 aria-label="BPM"
-                onChange={(e) => onBpmChange(Math.max(20, Number(e.target.value) || 120))}
+                onClick={() => {
+                  if (rateActive && hasSong) cyclePlayRate();
+                }}
+                onChange={(e) => {
+                  if (rateActive) return;
+                  onBpmChange(Math.max(20, Number(e.target.value) || 120));
+                }}
                 onWheel={(e) => {
                   if (!hasSong) return;
                   e.preventDefault();
                   if (Math.abs(e.deltaY) < 1) return;
+                  if (rateActive) {
+                    stepPlayRate(e.deltaY < 0 ? 1 : -1);
+                    return;
+                  }
                   const step = e.shiftKey ? 5 : 1;
                   const dir = e.deltaY < 0 ? 1 : -1;
                   onBpmChange(Math.max(20, Math.min(360, Math.round(bpm) + dir * step)));
                 }}
               />
-              <span>BPM</span>
-            </label>
+              <button
+                type="button"
+                className="wb-bpm-rate-btn"
+                disabled={!hasSong}
+                aria-label={tPair(lang, `切换倍速（当前 ${rateLabel}）`, `Cycle playback speed (${rateLabel})`)}
+                title={tPair(lang, "点击切换倍速（1× / 0.75× / 0.5×）", "Click to cycle speed (1x / 0.75x / 0.5x)")}
+                onClick={cyclePlayRate}
+              >
+                {rateLabel}
+              </button>
+            </div>
             <button
               type="button"
               className="wb-tempo-btn"
@@ -313,8 +353,8 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
               type="button"
               className="wb-tempo-btn"
               data-toolbar-id="rate-increase"
-              disabled={!hasSong}
-              title={tPair(lang, "倍速 +", "Increase rate")}
+              disabled={!hasSong || playRate >= rateMax - 0.0001}
+              title={tPair(lang, "倍速 +0.05×", "Increase rate (+0.05x)")}
               aria-label={tPair(lang, "倍速 +", "Increase rate")}
               onClick={() => stepPlayRate(1)}
             >
@@ -371,12 +411,29 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
         </div>
 
         <div className="wb-toolbar-group wb-toolbar-cluster wb-toolbar-mix">
-          <label className="wb-field" title={tPair(lang, "伴奏偏移 ms（支持滚轮 ±10ms，Shift ±50ms）", "Offset ms (wheel ±10ms, Shift ±50ms)")}>
-            <span className="wb-field-label" title={tPair(lang, "负值跳过伴奏开头，正值让伴奏延后开始", "Negative skips ahead in the backing track; positive delays its start.")}>{tr(lang, "offsetMs")}</span>
+          <div className="wb-field wb-offset-field" title={tPair(lang, "伴奏偏移 ms（支持滚轮 ±10ms，Shift ±50ms）", "Offset ms (wheel ±10ms, Shift ±50ms)")}>
+            {onOpenOffset ? (
+              <Button
+                id="backingOffsetWaveform"
+                size="sm"
+                variant="ghost"
+                className="wb-offset-trigger"
+                disabled={!hasAudio}
+                title={tPair(lang, "伴奏波形对齐（负值跳过开头，正值延后开始）", "Align backing waveform (negative skips ahead, positive delays start)")}
+                aria-label={tPair(lang, "伴奏波形对齐", "Align backing waveform")}
+                onClick={onOpenOffset}
+              >
+                <AudioLines size={13} aria-hidden="true" />
+                <span className="wb-field-label">{tr(lang, "offsetMs")}</span>
+              </Button>
+            ) : (
+              <span className="wb-field-label" title={tPair(lang, "负值跳过伴奏开头，正值让伴奏延后开始", "Negative skips ahead in the backing track; positive delays its start.")}>{tr(lang, "offsetMs")}</span>
+            )}
             <input
               id="offIn"
               type="number"
               step={10}
+              aria-label={tr(lang, "offsetMs")}
               disabled={!hasSong}
               value={offsetMs}
               onChange={(e) => onOffsetChange(Number(e.target.value) || 0)}
@@ -389,13 +446,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
                 onOffsetChange(Math.round(offsetMs + dir * step));
               }}
             />
-          </label>
-          {onOpenOffset && <Button id="backingOffsetWaveform" size="sm" variant="ghost" disabled={!hasAudio}
-            title={tPair(lang, "伴奏波形对齐", "Align backing waveform")}
-            aria-label={tPair(lang, "伴奏波形对齐", "Align backing waveform")}
-            onClick={onOpenOffset}>
-            <AudioLines size={13} aria-hidden="true" />
-          </Button>}
+          </div>
 
           <ChannelVolume lang={lang} channel="drum" value={drumVol} onChange={onDrumVolChange} />
           <ChannelVolume lang={lang} channel="bgm" value={bgmVol} onChange={onBgmVolChange} disabled={!hasAudio} />
@@ -490,10 +541,14 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
             id="barVideoBtn"
             size="sm"
             variant="toggle"
-            active={showSource}
-            aria-pressed={showSource}
-            disabled={!hasSong}
-            title={tr(lang, "sourceToggle")}
+            active={showSource && hasSource}
+            aria-pressed={showSource && hasSource}
+            disabled={!hasSong || !hasSource}
+            title={
+              hasSong && !hasSource
+                ? tPair(lang, "当前曲目没有原图或原视频", "No original image or video for this score")
+                : tr(lang, "sourceToggle")
+            }
             onClick={onToggleSource}
           >
             <ImageIcon size={12} aria-hidden="true" />

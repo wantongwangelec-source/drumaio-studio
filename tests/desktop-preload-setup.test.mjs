@@ -96,13 +96,16 @@ test('setup DOM localizes, reports incoming progress and lets the user retry a f
   let receive;
   window.drumaio = {
     onSetupStatus: cb => { receive = cb; },
-    getSystemLanguage: async () => 'zh',
+    getSystemLanguage: async () => 'zh-Hans-CN',
     retrySetup: t.mock.fn(),
   };
   await import('../desktop/setup.js');
   const element = id => window.document.getElementById(id);
   assert.equal(window.document.documentElement.lang, 'zh-CN');
   assert.equal(element('setupRoot').hidden, false);
+  // Starts in clean launch mode with Chinese localized status (never English fallback for zh-Hans-CN)
+  assert.equal(element('setupRoot').dataset.mode, 'launch');
+  assert.match(element('launchStatus').textContent, /[\u3400-\u9fff]/);
   // Log area starts hidden without a visible Log label and toggles when clicking #heading
   assert.equal(element('logsLabel'), null);
   assert.equal(element('logWrap').hidden, true);
@@ -113,11 +116,17 @@ test('setup DOM localizes, reports incoming progress and lets the user retry a f
   element('heading').click();
   assert.equal(element('logWrap').hidden, true);
   assert.equal(element('heading').getAttribute('aria-expanded'), 'false');
-  receive({ phase: 'opening', overallPct: 91, currentItem: 'backend', log: 'opening log\n' });
-  assert.equal(element('totalBar').getAttribute('aria-valuenow'), '91');
+  receive({ phase: 'opening', mode: 'launch', overallPct: 55, currentItem: 'backend', log: 'opening log\n' });
+  assert.equal(element('setupRoot').dataset.mode, 'launch');
+  assert.equal(element('totalBar').getAttribute('aria-valuenow'), '55');
+  assert.equal(element('launchFill').style.width, '55%');
   assert.match(element('status').textContent, /backend/);
   assert.equal(element('retry').hidden, true);
+  receive({ phase: 'preparing', mode: 'setup', overallPct: 30 });
+  assert.equal(element('setupRoot').dataset.mode, 'setup');
+  assert.match(element('heading').textContent, /正在初始化运行环境/);
   receive({ phase: 'failed', error: 'offline' });
+  assert.equal(element('setupRoot').dataset.mode, 'setup');
   assert.equal(element('setupStrip').dataset.kind, 'error');
   assert.match(element('log').textContent, /opening log\n\noffline/);
   assert.equal(element('retry').hidden, false);

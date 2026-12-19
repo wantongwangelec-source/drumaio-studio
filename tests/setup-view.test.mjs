@@ -139,12 +139,25 @@ test('retry resets progress but keeps the heading and the strip in the running s
   const failed = applyStatus(INITIAL_VIEW, { phase: 'failed', overallPct: 44, error: 'boom' }, copy);
   assert.equal(failed.retryVisible, true);
   assert.equal(failed.kind, 'error');
+  assert.equal(failed.mode, 'setup');
   assert.match(failed.log, /boom/);
   const retried = applyStatus(failed, { phase: 'retrying', overallPct: 2, steps: steps(0, 0, 0, 0) }, copy);
   assert.equal(retried.retryVisible, false);
   assert.equal(retried.kind, 'busy');
   assert.equal(retried.pct, 2);
   assert.equal(retried.log, '', 'retry clears the log so the new attempt reads cleanly');
+});
+
+test('launch mode stays minimal on warm startup and promotes to setup mode on install or repair', () => {
+  const copy = setupCopy('zh-Hans-CN');
+  assert.equal(INITIAL_VIEW.mode, 'launch');
+  const launching = applyStatus(INITIAL_VIEW, { phase: 'opening', mode: 'launch', overallPct: 35 }, copy);
+  assert.equal(launching.mode, 'launch');
+  assert.equal(launching.pct, 35);
+  assert.equal(launching.status, copy.launchStatus);
+  const installing = applyStatus(launching, { phase: 'preparing', mode: 'setup', overallPct: 12 }, copy);
+  assert.equal(installing.mode, 'setup');
+  assert.equal(installing.status, copy.preparing);
 });
 
 test('the copy still exposes the step labels the page used to show, plus the new strip labels', () => {

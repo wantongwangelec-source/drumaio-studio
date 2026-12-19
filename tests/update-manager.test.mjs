@@ -34,7 +34,7 @@ test('startup respects disabled automatic checks; manual check opens only offici
  await calls.get('update-settings-write')({}, {autoCheck:false,autoDownload:false,token:''});
  await manager.ready();assert.equal(manager.updater.state.status,'idle');
  const state=await calls.get('update-check')({});assert.equal(state.status,'available');assert.equal(state.availableVersion,'0.3.0');
- await calls.get('update-release-open')({});assert.equal(opened,'https://github.com/wantongwangelec-source/drumaio-studio/releases/latest');
+ await calls.get('update-release-open')({});assert.equal(opened,'https://wantongwang-elec.com/drummer/download/studio/');
  await calls.get('update-download')({});await manager.failed();
  await assert.rejects(calls.get('update-settings-write')({},{}));
  }finally{globalThis.fetch=originalFetch;await rm(dir,{recursive:true,force:true});}

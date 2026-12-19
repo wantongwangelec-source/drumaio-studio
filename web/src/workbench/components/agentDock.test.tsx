@@ -380,8 +380,10 @@ describe("AgentDock", () => {
     // Starter prompt chips are visible before first message
     expect(screen.getAllByRole("button").some((b) => /rhythm|layout|theme|tuplets/i.test(b.textContent || ""))).toBe(true);
 
-    // Expand config
+    // Expand config -> takes over upper viewport cleanly without squishing transcript underneath
     fireEvent.click(screen.getByRole("button", { name: "Configure" }));
+    expect(document.querySelector(".wb-agent-config-drawer")).toBeInTheDocument();
+    expect(document.querySelector(".wb-agent-transcript")).not.toBeInTheDocument();
 
     // Switch to local-cli and save settings
     const providerSelect = screen.getByLabelText("Provider");
@@ -389,6 +391,10 @@ describe("AgentDock", () => {
 
     expect(screen.getAllByText("claude").length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("Available").length).toBeGreaterThanOrEqual(1);
+    // Optional custom CLI fields stay tucked behind Advanced toggle until needed
+    expect(screen.queryByLabelText(/Custom Command/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Advanced/i }));
+    expect(screen.getByLabelText(/Custom Command/i)).toBeInTheDocument();
 
     const presetSelect = screen.getByLabelText("CLI Preset");
     fireEvent.change(presetSelect, { target: { value: "gemini" } });
@@ -402,6 +408,7 @@ describe("AgentDock", () => {
         }),
       );
     });
+    expect(document.querySelector(".wb-agent-transcript")).toBeInTheDocument();
 
     // Re-open config, switch back to openai-compatible
     fireEvent.click(screen.getByRole("button", { name: "Configure" }));
@@ -413,6 +420,10 @@ describe("AgentDock", () => {
     const input = screen.getByLabelText("Agent Prompt");
     fireEvent.change(input, { target: { value: "Check bar 1 groove" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    // Sending automatically closes config drawer and returns to conversation thread
+    expect(document.querySelector(".wb-agent-config-drawer")).not.toBeInTheDocument();
+    expect(document.querySelector(".wb-agent-transcript")).toBeInTheDocument();
 
     // Starter prompt chips hide once conversation starts
     expect(screen.queryByText(/Try asking/i)).not.toBeInTheDocument();

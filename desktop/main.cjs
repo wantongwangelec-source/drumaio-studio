@@ -424,6 +424,7 @@ async function boot() {
   const progress = value => window?.webContents.send('setup-status', value);
   try {
     const runtime = await prepareRuntime(codeRoot, dataRoot, progress, undefined, { runtimeRoot });
+    const launchMode = runtime.reused ? 'launch' : 'setup';
     const port = devBackendPort || await freePort();
     origin = `http://127.0.0.1:${port}`;
     // Scope session header injection to this workbench webContents and backend/dev-proxy routes only.
@@ -443,7 +444,8 @@ async function boot() {
     backend.on('exit', () => { exited = true; if (!quitting && !booting) { void window.loadFile(join(__dirname, 'setup.html')).then(() => window.webContents.send('setup-status', { phase: 'stopped' })); } });
     progress({
       phase: 'opening',
-      overallPct: 90,
+      mode: launchMode,
+      overallPct: launchMode === 'launch' ? 60 : 90,
       steps: [
         { id: 'python', pct: 100 },
         { id: 'download', pct: 100 },
@@ -460,6 +462,7 @@ async function boot() {
         if (r.ok) {
           progress({
             phase: 'opening',
+            mode: launchMode,
             overallPct: 100,
             steps: [
               { id: 'python', pct: 100 },
@@ -498,7 +501,11 @@ async function boot() {
         const bPct = Math.min(92, 35 + pollTick * 3);
         progress({
           phase: 'opening',
-          overallPct: Math.min(99, Math.round(88 + bPct * 0.12)),
+          mode: launchMode,
+          overallPct:
+            launchMode === 'launch'
+              ? Math.min(96, 60 + pollTick * 3)
+              : Math.min(99, Math.round(88 + bPct * 0.12)),
           steps: [
             { id: 'python', pct: 100 },
             { id: 'download', pct: 100 },

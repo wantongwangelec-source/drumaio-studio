@@ -670,7 +670,7 @@ export const UpdateModal: React.FC<{
               })
             }
           >
-            {tPair(lang, "保存设置并立即检查", "Save & check now")}
+            {tPair(lang, "检测更新", "Check for updates")}
           </Button>
           {state.canInstall && state.availableVersion && !busy && state.status !== "ready" && (
             <Button
@@ -706,7 +706,7 @@ export const UpdateModal: React.FC<{
                 })
               }
             >
-              {tPair(lang, "保存并重启更新", "Save and restart")}
+              {tPair(lang, "重启更新", "Restart to update")}
             </Button>
           )}
         </>
@@ -1552,8 +1552,8 @@ export const SettingsModal: React.FC<{
                     <p className="wb-note">
                       {tPair(
                         lang,
-                        "点击右侧按钮将自动保存当前编辑并重启应用完成更新。",
-                        "Click to save your work and restart the app to finish updating.",
+                        "点击右侧按钮重启应用以完成更新。",
+                        "Click to restart the app and finish updating.",
                       )}
                     </p>
                   </div>
@@ -1576,7 +1576,7 @@ export const SettingsModal: React.FC<{
                       })
                     }
                   >
-                    {tPair(lang, "保存并重启更新", "Save and restart")}
+                    {tPair(lang, "重启更新", "Restart to update")}
                   </Button>
                 </div>
               )}
@@ -1612,6 +1612,19 @@ export const SettingsModal: React.FC<{
                     if (v === "auto" || v === "cn" || v === "global") {
                       setTouchedPrefs(true);
                       setMirror(v);
+                      if (bridge?.writeUpdateSettings) {
+                        void runUpdateAction(async () => {
+                          const saved = await bridge.writeUpdateSettings!({
+                            autoCheck,
+                            autoDownload,
+                            token: "",
+                            clearToken: false,
+                            mirror: v,
+                          });
+                          setTouchedPrefs(false);
+                          onUpdateStateChange({ ...saved, loaded: true });
+                        });
+                      }
                     }
                   }}
                 />
@@ -1632,6 +1645,19 @@ export const SettingsModal: React.FC<{
                   onCheckedChange={(v) => {
                     setTouchedPrefs(true);
                     setAutoCheck(v);
+                    if (bridge?.writeUpdateSettings) {
+                      void runUpdateAction(async () => {
+                        const saved = await bridge.writeUpdateSettings!({
+                          autoCheck: v,
+                          autoDownload,
+                          token: "",
+                          clearToken: false,
+                          mirror,
+                        });
+                        setTouchedPrefs(false);
+                        onUpdateStateChange({ ...saved, loaded: true });
+                      });
+                    }
                   }}
                 />
                 {tPair(lang, "启动时及后台每 6 小时自动检查更新", "Check at startup and every 6 hours")}
@@ -1643,24 +1669,31 @@ export const SettingsModal: React.FC<{
                   onCheckedChange={(v) => {
                     setTouchedPrefs(true);
                     setAutoDownload(v);
+                    if (bridge?.writeUpdateSettings) {
+                      void runUpdateAction(async () => {
+                        const saved = await bridge.writeUpdateSettings!({
+                          autoCheck,
+                          autoDownload: v,
+                          token: "",
+                          clearToken: false,
+                          mirror,
+                        });
+                        setTouchedPrefs(false);
+                        onUpdateStateChange({ ...saved, loaded: true });
+                      });
+                    }
                   }}
                 />
                 {tPair(lang, "发现更新后自动下载，准备好后提示重启", "Download automatically; ask before restarting")}
               </label>
               <div className="wb-toolbar-row" style={{ padding: 0 }}>
                 <Button
-                  disabled={!bridge?.openUpdateRelease}
-                  onClick={() => void runUpdateAction(() => bridge!.openUpdateRelease!())}
-                >
-                  {tPair(lang, "发布页面", "Release page")}
-                </Button>
-                <Button
                   id="updateCheck"
                   variant={updateState.status === "ready" ? "default" : "primary"}
                   disabled={busy || !bridge?.checkUpdates}
                   onClick={() =>
                     void runUpdateAction(async () => {
-                      if (bridge?.writeUpdateSettings) {
+                      if (touchedPrefs && bridge?.writeUpdateSettings) {
                         const saved = await bridge.writeUpdateSettings({
                           autoCheck,
                           autoDownload,
@@ -1676,7 +1709,15 @@ export const SettingsModal: React.FC<{
                     })
                   }
                 >
-                  {tPair(lang, "保存设置并立即检查", "Save & check now")}
+                  {updateState.status === "checking"
+                    ? tPair(lang, "正在检测…", "Checking…")
+                    : tPair(lang, "检测更新", "Check for updates")}
+                </Button>
+                <Button
+                  disabled={!bridge?.openUpdateRelease}
+                  onClick={() => void runUpdateAction(() => bridge!.openUpdateRelease!())}
+                >
+                  {tPair(lang, "发布页面", "Release page")}
                 </Button>
                 {updateState.canInstall && updateState.availableVersion && !busy && updateState.status !== "ready" && (
                   <Button

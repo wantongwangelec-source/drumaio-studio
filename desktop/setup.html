@@ -262,10 +262,70 @@
       flex-shrink: 0;
     }
     .setup-strip[data-kind="error"] .setup-pct { color: var(--color-danger); }
+
+    /* Minimal centered loader for regular launches once dependencies are already installed. */
+    .setup-launch-wrap {
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      width: min(260px, 100%);
+      margin: 0 auto;
+    }
+
+    .setup-launch-track {
+      width: 100%;
+      height: 5px;
+      border-radius: 999px;
+      background: var(--color-bg-secondary);
+      overflow: hidden;
+    }
+
+    .setup-launch-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--color-primary);
+      transition: width 0.22s ease;
+    }
+
+    .setup-launch-status {
+      margin: 0;
+      font-size: 12px;
+      color: var(--color-text-dim);
+      text-align: center;
+    }
+
+    #setupRoot[data-mode="launch"] .setup-topbar {
+      display: none;
+    }
+
+    #setupRoot[data-mode="launch"] .setup-panel {
+      align-items: center;
+      text-align: center;
+    }
+
+    #setupRoot[data-mode="launch"] .setup-heading {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    #setupRoot[data-mode="launch"] #description {
+      display: none;
+    }
+
+    #setupRoot[data-mode="launch"] .setup-launch-wrap {
+      display: flex;
+    }
+
+    #setupRoot[data-mode="launch"] .setup-strip {
+      display: none;
+    }
   </style>
 </head>
 <body>
-  <main id="setupRoot" hidden>
+  <main id="setupRoot" data-mode="launch" hidden>
     <header class="setup-topbar">
       <div class="setup-brand">
         <span>Drumaio Studio</span>
@@ -275,12 +335,19 @@
     <div class="setup-body">
       <div class="setup-panel">
         <section class="setup-heading">
-          <h1 id="heading" class="setup-heading-toggle" role="button" tabindex="0" aria-expanded="false" aria-controls="logWrap"></h1>
+          <h1 id="heading" class="setup-heading-toggle" role="button" tabindex="0" aria-expanded="false" aria-controls="logWrap">Drumaio Studio</h1>
           <p id="description"></p>
           <div class="setup-actions">
             <button id="retry" type="button" hidden></button>
           </div>
         </section>
+
+        <div class="setup-launch-wrap" id="launchWrap">
+          <div class="setup-launch-track" aria-hidden="true">
+            <div class="setup-launch-fill" id="launchFill"></div>
+          </div>
+          <p class="setup-launch-status" id="launchStatus"></p>
+        </div>
 
         <div class="setup-log-wrap" id="logWrap" hidden>
           <pre class="setup-log" id="log" data-placeholder=""></pre>

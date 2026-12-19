@@ -476,10 +476,11 @@ describe("Desktop right-click & keyboard workflow integration", () => {
     fireEvent.click(await findByText(/复制并插入|Duplicate Bar/));
     await waitFor(() => expect(container.querySelectorAll(".wb-bar-card").length).toBe(3));
 
-    // 4. Right-click library song item
+    // 4. Right-click library song item (already open -> omits "Open Score", keeps Rename)
     const songCard = container.querySelector(".wb-song-item")!;
     fireEvent.contextMenu(songCard, { clientX: 60, clientY: 180 });
     expect(getByRole("menu")).toBeInTheDocument();
+    expect(queryByRole("menuitem", { name: /打开鼓谱|Open Score/ })).not.toBeInTheDocument();
     expect(getByRole("menuitem", { name: /重命名|Rename/ })).toBeInTheDocument();
   });
 
@@ -1258,8 +1259,8 @@ describe("Narrow-viewport chrome alignment with Drummer header & transport", () 
     expect(onBgmVolChange).toHaveBeenLastCalledWith(0.8);
   });
 
-  it("replaces the #playRate select with a labelled tempo group of cycling rate buttons", () => {
-    const { container, onPlayRateChange } = renderToolbar();
+  it("replaces the #playRate select with a Drummer-aligned tempo group supporting ±0.05 stepping, click-to-cycle presets, and effective BPM display", () => {
+    const { container, onPlayRateChange, rerenderToolbar } = renderToolbar({ bpm: 120, playRate: 1 });
     const group = container.querySelector("#playRate") as HTMLElement;
     expect(group).toBeInTheDocument();
     expect(group).toHaveAttribute("role", "group");
@@ -1269,21 +1270,57 @@ describe("Narrow-viewport chrome alignment with Drummer header & transport", () 
 
     const dec = group.querySelector('[data-toolbar-id="rate-decrease"]') as HTMLButtonElement;
     const inc = group.querySelector('[data-toolbar-id="rate-increase"]') as HTMLButtonElement;
+    const cycleBtn = group.querySelector(".wb-bpm-rate-btn") as HTMLButtonElement;
     expect(dec).toHaveAttribute("aria-label", "Decrease rate");
     expect(inc).toHaveAttribute("aria-label", "Increase rate");
+    expect(cycleBtn).toHaveTextContent("BPM");
 
+    // <> steps smoothly by ±0.05 matching Drummer
     fireEvent.click(inc);
-    expect(onPlayRateChange).toHaveBeenLastCalledWith(1.15);
+    expect(onPlayRateChange).toHaveBeenLastCalledWith(1.05);
     fireEvent.click(dec);
-    expect(onPlayRateChange).toHaveBeenLastCalledWith(0.85);
+    expect(onPlayRateChange).toHaveBeenLastCalledWith(0.95);
+
+    // Clicking the BPM / x<rate> toggle cycles Drummer presets 1 -> 0.75 -> 0.5 -> 1
+    fireEvent.click(cycleBtn);
+    expect(onPlayRateChange).toHaveBeenLastCalledWith(0.75);
+
+    rerenderToolbar({ bpm: 120, playRate: 0.75 });
+    expect((container.querySelector("#bpmIn") as HTMLInputElement).value).toBe("90");
+    expect(container.querySelector(".wb-bpm-rate-btn")).toHaveTextContent("x0.75");
+    fireEvent.click(container.querySelector(".wb-bpm-rate-btn")!);
+    expect(onPlayRateChange).toHaveBeenLastCalledWith(0.5);
+
+    rerenderToolbar({ bpm: 120, playRate: 0.5 });
+    expect((container.querySelector("#bpmIn") as HTMLInputElement).value).toBe("60");
+    expect(container.querySelector(".wb-bpm-rate-btn")).toHaveTextContent("x0.5");
+    fireEvent.click(container.querySelector(".wb-bpm-rate-btn")!);
+    expect(onPlayRateChange).toHaveBeenLastCalledWith(1);
   });
 
-  it("wraps the rate when stepping past either end of the list", () => {
-    const { container, onPlayRateChange } = renderToolbar({ playRate: 0.5 });
+  it("clamps rate stepping at the engine bounds [0.25, 2.0] and places the offset icon before its clickable label", () => {
+    const onOpenOffset = vi.fn();
+    const { container, onPlayRateChange, rerenderToolbar } = renderToolbar({ playRate: 0.25, onOpenOffset });
     const group = container.querySelector("#playRate") as HTMLElement;
-    expect(group).toHaveAttribute("data-value", "0.5");
-    fireEvent.click(group.querySelector('[data-toolbar-id="rate-decrease"]')!);
-    expect(onPlayRateChange).toHaveBeenLastCalledWith(1.25);
+    const dec = group.querySelector('[data-toolbar-id="rate-decrease"]') as HTMLButtonElement;
+    const inc = group.querySelector('[data-toolbar-id="rate-increase"]') as HTMLButtonElement;
+    expect(dec).toBeDisabled();
+    fireEvent.click(dec);
+    expect(onPlayRateChange).not.toHaveBeenCalled();
+
+    rerenderToolbar({ playRate: 2, onOpenOffset });
+    expect(inc).toBeDisabled();
+
+    // Backing offset icon sits before the Offset label inside one shared clickable trigger button
+    const offsetBtn = container.querySelector("#backingOffsetWaveform") as HTMLButtonElement;
+    expect(offsetBtn).toBeInTheDocument();
+    const svg = offsetBtn.querySelector("svg")!;
+    const label = offsetBtn.querySelector(".wb-field-label")!;
+    expect(svg).toBeInTheDocument();
+    expect(label).toBeInTheDocument();
+    expect(Boolean(svg.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    fireEvent.click(label);
+    expect(onOpenOffset).toHaveBeenCalledOnce();
   });
 
   it("keeps #bpmIn as a number input inside the borderless large readout", () => {
@@ -3137,5 +3174,95 @@ describe("Marquee & selection blank-area dismiss", () => {
     await waitFor(() => expect(container.querySelector(".grid-cell.selected")).toBeInTheDocument());
     fireEvent.pointerDown(container.querySelector("#followPlayBtn")!, { button: 0 });
     expect(container.querySelector(".grid-cell.selected")).toBeInTheDocument();
+  });
+
+  it("disables the Original/Video (#barVideoBtn) view toggle when a score has no source images or video", async () => {
+    const onToggleSource = vi.fn();
+    const { container, rerender } = render(
+      <EditorToolbar
+        lang="zh"
+        hasSong
+        bpm={120}
+        offsetMs={0}
+        hasAudio={false}
+        hasFullScore={false}
+        hasSource={false}
+        playing={false}
+        playRate={1}
+        drumVol={0.85}
+        bgmVol={0.7}
+        canUndo={false}
+        canRedo={false}
+        showNotation
+        showSource={false}
+        onBpmChange={vi.fn()}
+        onApplyBpmAll={vi.fn()}
+        onDetectTempo={vi.fn()}
+        onOffsetChange={vi.fn()}
+        onTogglePlay={vi.fn()}
+        onStop={vi.fn()}
+        onPlayRateChange={vi.fn()}
+        onDrumVolChange={vi.fn()}
+        onBgmVolChange={vi.fn()}
+        onUndo={vi.fn()}
+        onRedo={vi.fn()}
+        onToggleNotation={vi.fn()}
+        onToggleSource={onToggleSource}
+        onOpenFullScore={vi.fn()}
+        onOpenPerformance={vi.fn()}
+        onAttachAudio={vi.fn()}
+        onReplaceScore={vi.fn()}
+        onSeparateStems={vi.fn()}
+        onExport={vi.fn()}
+        onSave={vi.fn()}
+      />,
+    );
+    const btn = container.querySelector("#barVideoBtn") as HTMLButtonElement;
+    expect(btn).toBeDisabled();
+    fireEvent.click(btn);
+    expect(onToggleSource).not.toHaveBeenCalled();
+
+    rerender(
+      <EditorToolbar
+        lang="zh"
+        hasSong
+        bpm={120}
+        offsetMs={0}
+        hasAudio={false}
+        hasFullScore={false}
+        hasSource
+        playing={false}
+        playRate={1}
+        drumVol={0.85}
+        bgmVol={0.7}
+        canUndo={false}
+        canRedo={false}
+        showNotation
+        showSource={false}
+        onBpmChange={vi.fn()}
+        onApplyBpmAll={vi.fn()}
+        onDetectTempo={vi.fn()}
+        onOffsetChange={vi.fn()}
+        onTogglePlay={vi.fn()}
+        onStop={vi.fn()}
+        onPlayRateChange={vi.fn()}
+        onDrumVolChange={vi.fn()}
+        onBgmVolChange={vi.fn()}
+        onUndo={vi.fn()}
+        onRedo={vi.fn()}
+        onToggleNotation={vi.fn()}
+        onToggleSource={onToggleSource}
+        onOpenFullScore={vi.fn()}
+        onOpenPerformance={vi.fn()}
+        onAttachAudio={vi.fn()}
+        onReplaceScore={vi.fn()}
+        onSeparateStems={vi.fn()}
+        onExport={vi.fn()}
+        onSave={vi.fn()}
+      />,
+    );
+    expect(btn).not.toBeDisabled();
+    fireEvent.click(btn);
+    expect(onToggleSource).toHaveBeenCalledOnce();
   });
 });

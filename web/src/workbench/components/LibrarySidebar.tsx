@@ -159,11 +159,11 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
                 <div className="wb-song-top">
                   {isRenaming ? (
                     <div
-                      className="wb-ingest-row"
-                      style={{ flex: 1 }}
+                      className="wb-song-rename-row"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <Input
+                        className="wb-song-rename-input"
                         type="text"
                         uiSize="sm"
                         autoFocus
@@ -174,10 +174,21 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
                           if (e.key === "Escape") setRenamingOf(null);
                         }}
                       />
-                      <Button size="xs" variant="primary" onClick={() => void commitRename(item.name)}>
+                      <Button
+                        size="xs"
+                        variant="primary"
+                        className="wb-song-rename-btn"
+                        aria-label={tPair(lang, "确认重命名", "Confirm rename")}
+                        onClick={() => void commitRename(item.name)}
+                      >
                         <Check size={12} aria-hidden="true" />
                       </Button>
-                      <Button size="xs" onClick={() => setRenamingOf(null)}>
+                      <Button
+                        size="xs"
+                        className="wb-song-rename-btn"
+                        aria-label={tPair(lang, "取消重命名", "Cancel rename")}
+                        onClick={() => setRenamingOf(null)}
+                      >
                         <X size={12} aria-hidden="true" />
                       </Button>
                     </div>

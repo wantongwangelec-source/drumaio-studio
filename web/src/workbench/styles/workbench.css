@@ -583,6 +583,8 @@ button.wb-brand-title:hover:not(:disabled) {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
+  overflow: hidden;
   transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
 }
 
@@ -631,6 +633,41 @@ button.wb-brand-title:hover:not(:disabled) {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  height: 24px;
+  min-height: 24px;
+  min-width: 0;
+}
+
+.wb-song-rename-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 0%;
+  min-width: 0;
+  width: 100%;
+  height: 24px;
+  overflow: hidden;
+}
+
+.wb-song-rename-input {
+  box-sizing: border-box;
+  flex: 1 1 0%;
+  min-width: 0;
+  width: 0;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 6px;
+  font-size: 12px;
+  line-height: 22px;
+}
+
+.wb-song-rename-btn {
+  width: 22px;
+  min-width: 22px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0;
+  flex-shrink: 0;
 }
 
 .wb-song-name {
@@ -902,6 +939,26 @@ button.wb-brand-title:hover:not(:disabled) {
   font-size: 11.5px;
   font-weight: 500;
   color: var(--color-text-secondary);
+}
+
+.wb-offset-field {
+  gap: 3px;
+}
+
+.wb-offset-trigger {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 6px;
+  gap: 4px;
+  color: var(--color-text-secondary);
+}
+
+.wb-offset-trigger:hover:not(:disabled) {
+  color: var(--color-text);
+}
+
+.wb-offset-trigger .wb-field-label {
+  color: inherit;
 }
 
 .wb-field input[type="number"] {
@@ -2508,10 +2565,16 @@ button.wb-brand-title:hover:not(:disabled) {
 }
 
 .wb-agent-config-drawer {
-  flex-shrink: 0;
-  max-height: 55%;
+  flex: 1 1 0%;
+  min-height: 0;
   overflow-y: auto;
-  padding: 8px 12px 4px;
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+}
+
+.wb-agent-config-drawer > .wb-agent-config {
+  flex: 1 0 auto;
 }
 
 .wb-agent-ui-strip-wrap {
@@ -3206,6 +3269,12 @@ button.wb-brand-title:hover:not(:disabled) {
   color: var(--color-text);
 }
 
+.wb-agent-model-pill.active {
+  border-color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 12%, var(--ui-surface-muted));
+  color: var(--color-text);
+}
+
 .wb-agent-model-pill-text {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3470,16 +3539,16 @@ button.wb-brand-title:hover:not(:disabled) {
 
 .wb-bpm-hero input {
   width: 100%;
-  height: 19px;
+  height: 18px;
   border: none;
   border-radius: var(--border-radius-sm);
   background: transparent;
   padding: 0;
   font-family: var(--font-family-ui);
   font-variant-numeric: tabular-nums;
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 700;
-  line-height: 19px;
+  line-height: 18px;
   text-align: center;
   color: var(--color-primary);
   appearance: textfield;
@@ -3499,16 +3568,44 @@ button.wb-brand-title:hover:not(:disabled) {
   margin: 0;
 }
 
-.wb-bpm-hero span {
+.wb-bpm-hero.rate-active input {
+  cursor: pointer;
+}
+
+.wb-bpm-hero span,
+.wb-bpm-rate-btn {
   display: inline-flex;
   align-items: center;
-  height: 9px;
+  justify-content: center;
+  height: 10px;
+  min-height: 10px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
   font-family: var(--font-family);
   font-size: 8.5px;
   font-weight: 700;
-  line-height: 9px;
+  line-height: 10px;
   color: var(--color-text-dim);
   letter-spacing: 0.06em;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.wb-bpm-rate-btn:hover:not(:disabled) {
+  background: var(--ui-surface-hover);
+  color: var(--color-primary);
+}
+
+.wb-bpm-hero.rate-active .wb-bpm-rate-btn {
+  color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 12%, transparent);
+}
+
+.wb-bpm-rate-btn:disabled {
+  cursor: default;
+  opacity: 0.6;
 }
 
 /* WheelSelect Picker */

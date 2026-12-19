@@ -6,6 +6,7 @@ const {mkdir,open,rename,unlink,stat}=require('node:fs/promises');
 const {join}=require('node:path');
 
 const FALLBACK_REPO='wantongwangelec-source/drumaio-studio';
+const FALLBACK_RELEASE_PAGE_URL='https://wantongwang-elec.com/drummer/download/studio/';
 const DEFAULT_ALLOWED_HOSTS=[
  'dl.wantongwang-elec.com',
  'wantongwang-elec.com',
@@ -36,7 +37,10 @@ function readUpdateConfig(){
      `https://github.com/${repo}/releases/latest/download/latest.json`,
     ];
   const manifestPublicKeyPem=typeof cfg.manifestPublicKeyPem==='string'?cfg.manifestPublicKeyPem.trim():'';
-  return {repo,allowedDownloadHosts,manifestUrls,manifestPublicKeyPem};
+  const releasePageUrl=typeof cfg.releasePageUrl==='string'&&/^https:\/\//i.test(cfg.releasePageUrl.trim())
+   ?cfg.releasePageUrl.trim()
+   :FALLBACK_RELEASE_PAGE_URL;
+  return {repo,allowedDownloadHosts,manifestUrls,manifestPublicKeyPem,releasePageUrl};
  }catch{
   return {
    repo:FALLBACK_REPO,
@@ -47,6 +51,7 @@ function readUpdateConfig(){
     `https://github.com/${FALLBACK_REPO}/releases/latest/download/latest.json`,
    ],
    manifestPublicKeyPem:'',
+   releasePageUrl:FALLBACK_RELEASE_PAGE_URL,
   };
  }
 }
@@ -54,7 +59,7 @@ function readUpdateConfig(){
 const UPDATE_CONFIG=readUpdateConfig();
 const DEFAULT_REPO=UPDATE_CONFIG.repo;
 const REPO=DEFAULT_REPO;
-const RELEASES=`https://github.com/${REPO}/releases/latest`;
+const RELEASES=UPDATE_CONFIG.releasePageUrl;
 function resolveRepo(){return readUpdateConfig().repo;}
 
 const semver=v=>{
@@ -158,7 +163,7 @@ function selectRelease(release,current,arch,installMode='win-portable',repo=REPO
  if(matches.length!==1)throw Error(`Update asset missing for ${installMode} (${arch}) / 缺少对应平台安装包 (${installMode})`);
  const a=matches[0];
  if(a.state!=='uploaded'||!Number.isSafeInteger(a.size)||a.size<2||a.size>MAX||!/^sha256:[a-f0-9]{64}$/.test(a.digest||'')||!Number.isSafeInteger(a.id)||a.url!==`${api}/releases/assets/${a.id}`)throw Error('Invalid update asset / 更新包信息无效');
- return {version,url:a.url,urls:[a.url],size:a.size,sha256:a.digest.slice(7),releaseURL:`https://github.com/${repo}/releases/tag/v${version}`,installMode,repo};
+ return {version,url:a.url,urls:[a.url],size:a.size,sha256:a.digest.slice(7),releaseURL:RELEASES,installMode,repo};
 }
 
 function selectManifestRelease(manifest,current,arch,installMode='win-portable',options={}){
@@ -208,9 +213,9 @@ function selectManifestRelease(manifest,current,arch,installMode='win-portable',
   return aPref-bPref;
  });
  const orderedUrls=[...new Set(valid.map(v=>v.url))];
- const releaseURL=isTrustedUrl(manifest.releaseUrl,allowedHosts)
-  ?manifest.releaseUrl
-  :`https://github.com/${repo}/releases/tag/v${version}`;
+ const releaseURL=isTrustedUrl(manifest.downloadPageUrl,allowedHosts)
+  ?manifest.downloadPageUrl
+  :RELEASES;
  return {
   version,
   url:orderedUrls[0],
@@ -339,7 +344,7 @@ class Updater extends EventEmitter{
    manualReason,
    repo,
    mirror,
-   releaseURL:`https://github.com/${repo}/releases/latest`,
+   releaseURL:RELEASES,
   };
   this.busy=false;
  }
@@ -372,7 +377,7 @@ class Updater extends EventEmitter{
   if(!this.state.canInstall){
    const newer=isNewerSemver(manifest.version||manifest.tag,this.version);
    const ver=semver(manifest.version||manifest.tag)?.join('.')||null;
-   return {kind:'manual',newer,version:ver,releaseURL:isTrustedUrl(manifest.releaseUrl,this.allowedHosts)?manifest.releaseUrl:this.state.releaseURL};
+   return {kind:'manual',newer,version:ver,releaseURL:isTrustedUrl(manifest.downloadPageUrl,this.allowedHosts)?manifest.downloadPageUrl:RELEASES};
   }
   const asset=selectManifestRelease(manifest,this.version,this.arch,this.installMode,{
    repo:this.repo,
@@ -391,7 +396,7 @@ class Updater extends EventEmitter{
   const different=version&&old?version.findIndex((n,i)=>n!==old[i]):-1;
   if(!this.state.canInstall){
    const newer=version&&old&&different>=0&&version[different]>old[different]&&!release.draft&&!release.prerelease;
-   return {kind:'manual',newer,version:version?version.join('.'):null,releaseURL:`https://github.com/${this.repo}/releases/latest`};
+   return {kind:'manual',newer,version:version?version.join('.'):null,releaseURL:RELEASES};
   }
   const asset=selectRelease(release,this.version,this.arch,this.installMode,this.repo);
   return {kind:'asset',asset};

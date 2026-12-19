@@ -3,9 +3,11 @@ export function systemLanguage(preferred = [], fallback = 'en') {
   return /^zh(?:-|$)/i.test(preferred[0] || fallback) ? 'zh' : 'en';
 }
 export function setupCopy(language) {
-  return language === 'zh' ? {
+  const isZh = /^zh(?:-|$)/i.test(String(language || ''));
+  return isZh ? {
     heading: '正在初始化运行环境',
     description: '依赖与模型缓存保存于本机固定目录，后续启动将直接复用。',
+    launchStatus: '正在启动工作台…',
     starting: '正在唤醒启动器…',
     preparing: '正在下载并同步运行依赖…',
     repairing: '正在校验并修复环境依赖…',
@@ -20,6 +22,7 @@ export function setupCopy(language) {
   } : {
     heading: 'Preparing Workbench Environment',
     description: 'Dependencies and model caches are stored in a shared local folder for instant reuse.',
+    launchStatus: 'Starting workbench…',
     starting: 'Booting launcher…',
     preparing: 'Downloading and syncing dependencies…',
     repairing: 'Verifying and repairing runtime…',

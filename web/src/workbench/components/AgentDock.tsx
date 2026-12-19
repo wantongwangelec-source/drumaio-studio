@@ -326,6 +326,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
   const [detectedClis, setDetectedClis] = useState<DetectedLocalCli[]>([]);
   const [settingsSavedNote, setSettingsSavedNote] = useState("");
   const [configExpanded, setConfigExpanded] = useState(true);
+  const [cliAdvancedOpen, setCliAdvancedOpen] = useState(false);
 
   const [promptText, setPromptText] = useState("");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
@@ -671,6 +672,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     if (!text || !bridge?.sendAgentMessage || settings.provider === "external-mcp") return;
 
     setDockError("");
+    setConfigExpanded(false);
     stickToBottomRef.current = true;
     const runId = makeRunId();
     const history: Array<{ role: "user" | "assistant"; content: string }> = [];
@@ -1000,6 +1002,9 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     return match ? match.available : settings.cliPreset === "custom";
   }, [detectedClis, settings]);
   const providerReady = isSettingsConfigured(settings) && activeCliDetected;
+  const showConfigPanel = !isSettingsConfigured(settings) || configExpanded;
+  const showCliAdvanced =
+    cliAdvancedOpen || cliPresetDraft === "custom" || Boolean(cliCommandDraft.trim() || cliArgsDraft.trim());
 
   return (
     <aside className="wb-agent-dock" aria-label={tPair(lang, "Agent 面板", "Agent Dock")}>
@@ -1052,7 +1057,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
         <div className="wb-agent-dock-body">
           <TabsContent value="chat">
             <div className="wb-agent-chat-shell">
-              {(!isSettingsConfigured(settings) || configExpanded) && (
+              {showConfigPanel ? (
                 <div className="wb-agent-config-drawer">
                   <div className="wb-agent-config">
                     <div className="wb-toolbar-row" style={{ justifyContent: "space-between" }}>
@@ -1211,22 +1216,39 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                             ))}
                           </select>
                         </label>
-                        <label className="wb-form-label">
-                          {tPair(lang, "自定义命令（可选）", "Custom Command (optional)")}
-                          <input
-                            type="text"
-                            value={cliCommandDraft}
-                            onChange={(e) => setCliCommandDraft(e.target.value)}
-                          />
-                        </label>
-                        <label className="wb-form-label">
-                          {tPair(lang, "自定义参数（可选）", "Custom Args (optional)")}
-                          <input
-                            type="text"
-                            value={cliArgsDraft}
-                            onChange={(e) => setCliArgsDraft(e.target.value)}
-                          />
-                        </label>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          style={{ alignSelf: "flex-start" }}
+                          onClick={() => setCliAdvancedOpen((v) => !v)}
+                        >
+                          {showCliAdvanced ? (
+                            <ChevronDown size={11} aria-hidden="true" />
+                          ) : (
+                            <ChevronRight size={11} aria-hidden="true" />
+                          )}
+                          {tPair(lang, "高级选项（自定义命令 / 参数）", "Advanced (custom command / args)")}
+                        </Button>
+                        {showCliAdvanced && (
+                          <>
+                            <label className="wb-form-label">
+                              {tPair(lang, "自定义命令（可选）", "Custom Command (optional)")}
+                              <input
+                                type="text"
+                                value={cliCommandDraft}
+                                onChange={(e) => setCliCommandDraft(e.target.value)}
+                              />
+                            </label>
+                            <label className="wb-form-label">
+                              {tPair(lang, "自定义参数（可选）", "Custom Args (optional)")}
+                              <input
+                                type="text"
+                                value={cliArgsDraft}
+                                onChange={(e) => setCliArgsDraft(e.target.value)}
+                              />
+                            </label>
+                          </>
+                        )}
                         <div className="wb-toolbar-row">
                           <Button variant="primary" size="sm" onClick={() => void handleSaveSettings()}>
                             {tPair(lang, "保存配置", "Save Settings")}
@@ -1252,9 +1274,9 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                     )}
                   </div>
                 </div>
-              )}
-
-              {uiState && (uiState.revision > 0 || uiState.safeMode) && (
+              ) : (
+                <>
+                  {uiState && (uiState.revision > 0 || uiState.safeMode) && (
                 <div className="wb-agent-ui-strip-wrap">
                   <div className="wb-agent-ui-strip">
                     <div className="wb-toolbar-row">
@@ -1539,6 +1561,8 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                   </div>
                 )}
               </div>
+                </>
+              )}
 
               <div className="wb-agent-composer-wrap">
                 <div className="wb-agent-composer">
@@ -1574,9 +1598,9 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                     <div className="wb-agent-composer-left">
                       <button
                         type="button"
-                        className="wb-agent-model-pill"
+                        className={`wb-agent-model-pill${showConfigPanel ? " active" : ""}`}
                         aria-label={tPair(lang, "配置", "Configure")}
-                        aria-expanded={configExpanded}
+                        aria-expanded={showConfigPanel}
                         title={settings.endpoint || providerPillLabel}
                         onClick={() => setConfigExpanded((v) => !v)}
                       >

@@ -1487,6 +1487,17 @@ export const App: React.FC = () => {
   const barSourceKind = song?.source === "omr" || song?.source === "omr_studio"
     ? "image"
     : song?.hasVideo ? "video" : undefined;
+  const hasBarSource = Boolean(
+    song &&
+      (barSourceKind === "video" ||
+        (barSourceKind === "image" && song.bars.some((b) => Boolean(b.img && b.imgBar > 0)))),
+  );
+  useEffect(() => {
+    if (showSource && !hasBarSource) {
+      setShowSource(false);
+      setShowNotation(true);
+    }
+  }, [hasBarSource, showSource]);
   const songBarTiming = useMemo(() => {
     if (!song) return null;
     const cells = barCellCounts(song);
@@ -2853,11 +2864,14 @@ export const App: React.FC = () => {
                 },
               ]
             : [];
+      const isCurrentSong = songRef.current?.name === item.name;
       setContextMenu({
         x: e.clientX,
         y: e.clientY,
         items: [
-          { id: "s-open", label: tPair(lang, "打开鼓谱", "Open Score"), onSelect: () => void loadSongByName(item.name) },
+          ...(!isCurrentSong
+            ? [{ id: "s-open", label: tPair(lang, "打开鼓谱", "Open Score"), onSelect: () => void loadSongByName(item.name) }]
+            : []),
           { id: "s-ren", label: tr(lang, "rename"), shortcut: "F2", disabled: running, onSelect: () => setRenameTarget(item.name) },
           ...rerunItems,
           {
@@ -3459,6 +3473,7 @@ export const App: React.FC = () => {
             barsPerRow={barsPerRow}
             hasAudio={Boolean(song?.hasAudio)}
             hasFullScore={Boolean(song?.hasFullScore)}
+            hasSource={hasBarSource}
             playing={playback.playing}
             playingBeat={
               playback.playing
@@ -3519,7 +3534,7 @@ export const App: React.FC = () => {
             }}
             onToggleNaturalSpacing={handleToggleNaturalSpacing}
             onToggleSource={() => {
-              if (showSource) return;
+              if (showSource || !hasBarSource) return;
               setShowSource(true);
               setShowNotation(false);
             }}
