@@ -348,7 +348,45 @@ function formatPromptWithSystem(prompt, systemPrompt) {
   if (!systemPrompt || !systemPrompt.trim()) {
     return prompt;
   }
-  return `<instructions>\n${systemPrompt.trim()}\n</instructions>\n\n${prompt}`;
+  return `[Drumaio Studio Instructions]\n${systemPrompt.trim()}\n[/Drumaio Studio Instructions]\n\n${prompt}`;
+}
+
+const WIN_CMD_META_RE = /([()\][%!^"`<>&|;, *?])/g;
+
+function escapeWinCmdCommand(cmd) {
+  return String(cmd || '').replace(/\//g, '\\').replace(WIN_CMD_META_RE, '^$1');
+}
+
+function escapeWinCmdArg(rawArg, doubleEscapeMetaChars = true) {
+  // cmd.exe terminates commands on raw CR/LF; collapse newlines to spaces for .cmd/.bat shims.
+  let arg = String(rawArg ?? '').replace(/\r?\n/g, ' ');
+  arg = arg.replace(/(\\*)"/g, '$1$1\\"');
+  arg = arg.replace(/(\\*)$/, '$1$1');
+  arg = `"${arg}"`;
+  arg = arg.replace(WIN_CMD_META_RE, '^$1');
+  if (doubleEscapeMetaChars) {
+    arg = arg.replace(WIN_CMD_META_RE, '^$1');
+  }
+  return arg;
+}
+
+function buildCliSpawnSpec(command, args, { platform = process.platform, env = process.env } = {}) {
+  const isWinBatch = platform === 'win32' && /\.(cmd|bat)$/i.test(command);
+  if (!isWinBatch) {
+    return {
+      command,
+      args,
+      options: {},
+    };
+  }
+  const escapedCmd = escapeWinCmdCommand(command);
+  const escapedArgs = args.map((arg) => escapeWinCmdArg(arg, true));
+  const shellCommand = [escapedCmd, ...escapedArgs].join(' ');
+  return {
+    command: env.ComSpec || env.COMSPEC || 'cmd.exe',
+    args: ['/d', '/s', '/c', `"${shellCommand}"`],
+    options: { windowsVerbatimArguments: true },
+  };
 }
 
 function resolvePresetArgs(preset, cliArgs, prompt, mcpConfigPath, options = {}) {
@@ -1090,19 +1128,23 @@ function createAgentRuntime({
         let stderrText = '';
         let settled = false;
 
-        const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(command);
-        const child = spawn(command, args, {
+        const spawnEnv = {
+          ...buildEnrichedCliEnv(process.env),
+          DRUMAIO_MCP_URL: mcpStatus.url,
+          DRUMAIO_MCP_TOKEN: mcpStatus.token,
+          DRUMAIO_MCP_CONFIG: mcpConfigPath,
+          ...extraEnv,
+        };
+        const spawnSpec = buildCliSpawnSpec(command, args, {
+          platform: process.platform,
+          env: spawnEnv,
+        });
+        const child = spawn(spawnSpec.command, spawnSpec.args, {
           ...(cliWorkDir ? { cwd: cliWorkDir } : {}),
-          env: {
-            ...buildEnrichedCliEnv(process.env),
-            DRUMAIO_MCP_URL: mcpStatus.url,
-            DRUMAIO_MCP_TOKEN: mcpStatus.token,
-            DRUMAIO_MCP_CONFIG: mcpConfigPath,
-            ...extraEnv,
-          },
+          env: spawnEnv,
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,
-          shell: useShell,
+          ...spawnSpec.options,
         });
         runState.child = child;
 
@@ -1246,6 +1288,7 @@ module.exports = {
   pickPreferredCliPath,
   buildCliSearchDirs,
   buildEnrichedCliEnv,
+  buildCliSpawnSpec,
   detectLocalClis,
   normalizeCliToolName,
   filterBenignCliStderr,

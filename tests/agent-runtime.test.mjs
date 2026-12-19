@@ -637,6 +637,52 @@ test('detectLocalClis discovers CLIs in user/package-manager directories even wh
   }
 });
 
+async function writeFakeCli(dir, name, jsBody) {
+  if (process.platform === 'win32') {
+    const scriptPath = join(dir, `${name}.cjs`);
+    const cmdPath = join(dir, `${name}.cmd`);
+    await writeFile(scriptPath, jsBody, 'utf8');
+    await writeFile(cmdPath, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`, 'utf8');
+    return cmdPath;
+  }
+  const binPath = join(dir, name);
+  await writeFile(binPath, `#!/usr/bin/env node\n${jsBody}`, 'utf8');
+  await chmod(binPath, 0o755);
+  return binPath;
+}
+
+test('buildCliSpawnSpec safely escapes Windows .cmd/.bat shims with cmd.exe /d /s /c and leaves direct binaries untouched', () => {
+  const { buildCliSpawnSpec } = require('../desktop/agent-runtime.cjs');
+  assert.equal(typeof buildCliSpawnSpec, 'function');
+
+  const direct = buildCliSpawnSpec('/usr/local/bin/claude', ['-p', 'hello', '--tools', ''], {
+    platform: 'darwin',
+  });
+  assert.equal(direct.command, '/usr/local/bin/claude');
+  assert.deepEqual(direct.args, ['-p', 'hello', '--tools', '']);
+  assert.deepEqual(direct.options, {});
+
+  const winExe = buildCliSpawnSpec('C:\\Users\\demo\\claude.exe', ['-p', 'hello'], {
+    platform: 'win32',
+  });
+  assert.equal(winExe.command, 'C:\\Users\\demo\\claude.exe');
+  assert.deepEqual(winExe.args, ['-p', 'hello']);
+  assert.deepEqual(winExe.options, {});
+
+  const winCmd = buildCliSpawnSpec(
+    'C:\\Users\\My Name\\npm\\claude.cmd',
+    ['-p', 'line1\nline2', '--tools', '', '--allowedTools', 'mcp__drumaio__*'],
+    { platform: 'win32', env: { ComSpec: 'C:\\Windows\\System32\\cmd.exe' } },
+  );
+  assert.equal(winCmd.command, 'C:\\Windows\\System32\\cmd.exe');
+  assert.equal(winCmd.options.windowsVerbatimArguments, true);
+  assert.deepEqual(winCmd.args.slice(0, 3), ['/d', '/s', '/c']);
+  const cmdLine = winCmd.args[3];
+  assert.equal(cmdLine.includes('\n'), false);
+  assert.ok(cmdLine.includes('^^^"^^^"'));
+  assert.ok(cmdLine.includes('mcp__drumaio__^^^*'));
+});
+
 test('local-cli claude preset overrides auto mode, restricts tools to drumaio MCP, parses stream-json, and isolates stderr', async () => {
   const { createAgentSettings } = require('../desktop/agent-settings.cjs');
   const { createAgentRuntime } = require('../desktop/agent-runtime.cjs');
@@ -647,12 +693,11 @@ test('local-cli claude preset overrides auto mode, restricts tools to drumaio MC
   await mkdir(join(codeRoot, 'desktop'), { recursive: true });
   await writeFile(join(codeRoot, 'desktop', 'mcp-stdio.cjs'), '// stub');
 
-  const fakeClaudePath = join(root, 'fake-claude');
   const capturedPath = join(root, 'captured-argv.json');
-  await writeFile(
-    fakeClaudePath,
-    `#!/usr/bin/env node
-const { writeFileSync } = require('node:fs');
+  const fakeClaudePath = await writeFakeCli(
+    root,
+    'fake-claude',
+    `const { writeFileSync } = require('node:fs');
 writeFileSync(${JSON.stringify(capturedPath)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }));
 process.stderr.write('[claude-code:unrecognized_model] {"model":"glm-5.4","query_source":"sdk"}\\n');
 const lines = [
@@ -668,9 +713,7 @@ for (const line of lines) {
   process.stdout.write(JSON.stringify(line) + '\\n');
 }
 `,
-    'utf8',
   );
-  await chmod(fakeClaudePath, 0o755);
 
   try {
     const agentSettings = createAgentSettings({ dataRoot, safeStorage: createMockSafeStorage() });
@@ -754,12 +797,11 @@ test('local-cli codex, gemini, and opencode presets inject Drumaio MCP config an
   await writeFile(join(codeRoot, 'desktop', 'mcp-stdio.cjs'), '// stub');
 
   // 1. Fake Codex CLI
-  const fakeCodex = join(root, 'fake-codex');
   const codexCapture = join(root, 'codex-capture.json');
-  await writeFile(
-    fakeCodex,
-    `#!/usr/bin/env node
-const { writeFileSync } = require('node:fs');
+  const fakeCodex = await writeFakeCli(
+    root,
+    'fake-codex',
+    `const { writeFileSync } = require('node:fs');
 writeFileSync(${JSON.stringify(codexCapture)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }));
 process.stderr.write('Reading additional input from stdin. Close stdin to start the turn.\\n');
 const lines = [
@@ -772,17 +814,14 @@ const lines = [
 ];
 for (const l of lines) process.stdout.write(JSON.stringify(l) + '\\n');
 `,
-    'utf8',
   );
-  await chmod(fakeCodex, 0o755);
 
   // 2. Fake Gemini CLI
-  const fakeGemini = join(root, 'fake-gemini');
   const geminiCapture = join(root, 'gemini-capture.json');
-  await writeFile(
-    fakeGemini,
-    `#!/usr/bin/env node
-const { readFileSync, writeFileSync } = require('node:fs');
+  const fakeGemini = await writeFakeCli(
+    root,
+    'fake-gemini',
+    `const { readFileSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const settings = JSON.parse(readFileSync(join(process.cwd(), '.gemini', 'settings.json'), 'utf8'));
 writeFileSync(${JSON.stringify(geminiCapture)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), settings }));
@@ -796,17 +835,14 @@ const lines = [
 ];
 for (const l of lines) process.stdout.write(JSON.stringify(l) + '\\n');
 `,
-    'utf8',
   );
-  await chmod(fakeGemini, 0o755);
 
   // 3. Fake OpenCode CLI
-  const fakeOpencode = join(root, 'fake-opencode');
   const opencodeCapture = join(root, 'opencode-capture.json');
-  await writeFile(
-    fakeOpencode,
-    `#!/usr/bin/env node
-const { writeFileSync } = require('node:fs');
+  const fakeOpencode = await writeFakeCli(
+    root,
+    'fake-opencode',
+    `const { writeFileSync } = require('node:fs');
 const oc = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}');
 writeFileSync(${JSON.stringify(opencodeCapture)}, JSON.stringify({ argv: process.argv.slice(2), config: oc }));
 const lines = [
@@ -815,9 +851,7 @@ const lines = [
 ];
 for (const l of lines) process.stdout.write(JSON.stringify(l) + '\\n');
 `,
-    'utf8',
   );
-  await chmod(fakeOpencode, 0o755);
 
   try {
     const agentSettings = createAgentSettings({ dataRoot, safeStorage: createMockSafeStorage() });
@@ -889,17 +923,14 @@ test('local-cli strips benign stderr noise on failure and keeps stderr out of as
   await mkdir(join(codeRoot, 'desktop'), { recursive: true });
   await writeFile(join(codeRoot, 'desktop', 'mcp-stdio.cjs'), '// stub');
 
-  const failCodex = join(root, 'fail-codex');
-  await writeFile(
-    failCodex,
-    `#!/usr/bin/env node
-process.stderr.write('[claude-code:unrecognized_model] {"model":"glm-5.4"}\\nReading additional input from stdin. Close stdin to start the turn.\\n');
+  const failCodex = await writeFakeCli(
+    root,
+    'fail-codex',
+    `process.stderr.write('[claude-code:unrecognized_model] {"model":"glm-5.4"}\\nReading additional input from stdin. Close stdin to start the turn.\\n');
 process.stdout.write(JSON.stringify({ type: 'turn.failed', error: { message: 'Usage limit reached' } }) + '\\n');
 process.exit(1);
 `,
-    'utf8',
   );
-  await chmod(failCodex, 0o755);
 
   try {
     const agentSettings = createAgentSettings({ dataRoot, safeStorage: createMockSafeStorage() });
