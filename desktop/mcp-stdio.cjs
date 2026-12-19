@@ -2,9 +2,61 @@
 'use strict';
 
 const { readFile } = require('node:fs/promises');
+const http = require('node:http');
 const os = require('node:os');
 const { join } = require('node:path');
 const readline = require('node:readline');
+
+function postLoopbackJson(urlStr, token, body) {
+  if (typeof globalThis.fetch === 'function') {
+    return globalThis
+      .fetch(urlStr, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body,
+      })
+      .then(async (res) => ({
+        ok: res.ok,
+        status: res.status,
+        text: await res.text(),
+      }));
+  }
+
+  return new Promise((resolvePromise, reject) => {
+    const parsed = new URL(urlStr);
+    const req = http.request(
+      {
+        hostname: parsed.hostname,
+        port: parsed.port,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(body, 'utf8'),
+          Authorization: `Bearer ${token}`,
+        },
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => {
+          const status = res.statusCode || 0;
+          resolvePromise({
+            ok: status >= 200 && status < 300,
+            status,
+            text: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+      },
+    );
+    req.on('error', reject);
+    req.write(body);
+    req.end();
+  });
+}
 
 function defaultUserDataDirs() {
   const names = ['Drumaio Studio', 'drumaio-desktop'];
@@ -85,20 +137,13 @@ async function forwardLine(rawLine) {
   }
 
   try {
-    const res = await fetch(bridge.url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${bridge.token}`,
-      },
-      body: line,
-    });
+    const res = await postLoopbackJson(bridge.url, bridge.token, line);
 
     if (res.status === 202 || res.status === 204) {
       return;
     }
 
-    const text = (await res.text()).trim();
+    const text = String(res.text || '').trim();
     if (!text) {
       if (!res.ok && hasId) {
         writeOut({

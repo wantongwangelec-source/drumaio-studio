@@ -138,12 +138,25 @@ export interface AgentApprovalRequest {
 
 export type AgentApprovalDecision = "allow-once" | "allow-session" | "deny";
 
+export type AgentCliPreset =
+  | "claude"
+  | "codex"
+  | "agy"
+  | "gemini"
+  | "opencode"
+  | "qwen"
+  | "kimi"
+  | "codebuddy"
+  | "iflow"
+  | "qodercli"
+  | "custom";
+
 export interface AgentPublicSettings {
   provider: "openai-compatible" | "local-cli" | "external-mcp";
   endpoint: string;
   model: string;
   hasKey: boolean;
-  cliPreset: "claude" | "codex" | "gemini" | "opencode" | "custom";
+  cliPreset: AgentCliPreset;
   cliCommand: string;
   cliArgs: string;
   mcpEnabled: boolean;
@@ -156,7 +169,7 @@ export interface AgentSettingsPatch {
   model?: string;
   key?: string;
   clearKey?: boolean;
-  cliPreset?: "claude" | "codex" | "gemini" | "opencode" | "custom";
+  cliPreset?: AgentCliPreset;
   cliCommand?: string;
   cliArgs?: string;
   mcpEnabled?: boolean;

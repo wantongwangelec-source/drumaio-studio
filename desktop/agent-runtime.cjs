@@ -6,8 +6,40 @@ const { accessSync, constants: fsConstants, existsSync, readdirSync, statSync } 
 const { mkdir, rm, unlink, writeFile } = require('node:fs/promises');
 const { homedir } = require('node:os');
 const { delimiter, join } = require('node:path');
+const { resolveMcpStdioSpec } = require('./mcp-launcher.cjs');
 
-const DETECTED_CLI_IDS = Object.freeze(['claude', 'codex', 'gemini', 'opencode']);
+const DETECTED_CLI_IDS = Object.freeze([
+  'claude',
+  'codex',
+  'agy',
+  'gemini',
+  'opencode',
+  'qwen',
+  'kimi',
+  'codebuddy',
+  'iflow',
+  'qodercli',
+]);
+const STRUCTURED_STREAM_PRESETS = new Set([
+  'claude',
+  'codex',
+  'agy',
+  'gemini',
+  'opencode',
+  'qwen',
+  'kimi',
+  'codebuddy',
+  'qodercli',
+]);
+const WORKDIR_PRESETS = new Set([
+  'codex',
+  'agy',
+  'gemini',
+  'opencode',
+  'qwen',
+  'iflow',
+  'qodercli',
+]);
 const MAX_TOOL_ROUNDS = 8;
 const VALID_HISTORY_ROLES = new Set(['system', 'user', 'assistant', 'tool']);
 
@@ -101,9 +133,19 @@ function buildCliSearchDirs({
       appData && join(appData, 'npm'),
       localAppData && join(localAppData, 'pnpm'),
       localAppData && join(localAppData, 'Programs', 'claude'),
+      localAppData && join(localAppData, 'Programs', 'Antigravity'),
       localAppData && join(localAppData, 'Programs', 'opencode'),
+      localAppData && join(localAppData, 'Programs', 'qodercli'),
+      localAppData && join(localAppData, 'Programs', 'codebuddy'),
       homeDir && join(homeDir, '.local', 'bin'),
+      homeDir && join(homeDir, '.antigravity', 'bin'),
       homeDir && join(homeDir, '.opencode', 'bin'),
+      homeDir && join(homeDir, '.kimi', 'bin'),
+      homeDir && join(homeDir, '.qoder', 'bin'),
+      homeDir && join(homeDir, '.qodercli', 'bin'),
+      homeDir && join(homeDir, '.qwen', 'bin'),
+      homeDir && join(homeDir, '.iflow', 'bin'),
+      homeDir && join(homeDir, '.codebuddy', 'bin'),
       homeDir && join(homeDir, '.bun', 'bin'),
       homeDir && join(homeDir, '.volta', 'bin'),
       homeDir && join(homeDir, '.cargo', 'bin'),
@@ -113,7 +155,14 @@ function buildCliSearchDirs({
   } else {
     candidates.push(
       homeDir && join(homeDir, '.local', 'bin'),
+      homeDir && join(homeDir, '.antigravity', 'bin'),
       homeDir && join(homeDir, '.opencode', 'bin'),
+      homeDir && join(homeDir, '.kimi', 'bin'),
+      homeDir && join(homeDir, '.qoder', 'bin'),
+      homeDir && join(homeDir, '.qodercli', 'bin'),
+      homeDir && join(homeDir, '.qwen', 'bin'),
+      homeDir && join(homeDir, '.iflow', 'bin'),
+      homeDir && join(homeDir, '.codebuddy', 'bin'),
       homeDir && join(homeDir, '.bun', 'bin'),
       homeDir && join(homeDir, '.npm-global', 'bin'),
       homeDir && join(homeDir, '.npm', 'bin'),
@@ -450,6 +499,15 @@ function resolvePresetArgs(preset, cliArgs, prompt, mcpConfigPath, options = {})
       args.push(formatPromptWithSystem(prompt, systemPrompt));
       return args;
     }
+    case 'agy':
+      return [
+        '-p',
+        prompt,
+        '--output-format',
+        'stream-json',
+        '--dangerously-skip-permissions',
+        '--disable-slash-commands',
+      ];
     case 'gemini':
       return [
         '-p',
@@ -462,6 +520,59 @@ function resolvePresetArgs(preset, cliArgs, prompt, mcpConfigPath, options = {})
       ];
     case 'opencode':
       return ['run', '--format', 'json', formatPromptWithSystem(prompt, systemPrompt)];
+    case 'qwen':
+      return [
+        '-p',
+        formatPromptWithSystem(prompt, systemPrompt),
+        '--output-format',
+        'stream-json',
+        '--allowed-mcp-server-names',
+        'drumaio',
+        '--yolo',
+      ];
+    case 'kimi':
+      return [
+        '--print',
+        '--output-format',
+        'stream-json',
+        '--mcp-config-file',
+        mcpConfigPath,
+        '-p',
+        formatPromptWithSystem(prompt, systemPrompt),
+      ];
+    case 'codebuddy': {
+      const args = [
+        '-p',
+        prompt,
+        '--permission-mode',
+        'dontAsk',
+        '--allowedTools',
+        'mcp__drumaio__*',
+        '--mcp-config',
+        mcpConfigPath,
+        '--output-format',
+        'stream-json',
+        '--verbose',
+      ];
+      if (systemPrompt.trim()) {
+        args.push('--append-system-prompt', systemPrompt.trim());
+      }
+      return args;
+    }
+    case 'iflow':
+      return [
+        '-p',
+        formatPromptWithSystem(prompt, systemPrompt),
+        '--yolo',
+      ];
+    case 'qodercli':
+      return [
+        '-p',
+        formatPromptWithSystem(prompt, systemPrompt),
+        '--output-format',
+        'stream-json',
+        '--yolo',
+      ];
     case 'custom':
     default:
       return [prompt];
@@ -531,10 +642,125 @@ function createCliStreamParser({ runId, emit }) {
   }
 
   function handleJsonEvent(obj) {
-    if (!obj || typeof obj !== 'object' || typeof obj.type !== 'string') {
+    if (!obj || typeof obj !== 'object') {
+      return false;
+    }
+
+    // 0. Antigravity CLI (`agy --output-format stream-json`, keyed by `event`)
+    if (typeof obj.event === 'string') {
+      sawStructuredEvent = true;
+      if (obj.event === 'init') {
+        emitStatus('running');
+        return true;
+      }
+      if (obj.event === 'step_update' && obj.step_update && typeof obj.step_update === 'object') {
+        const step = obj.step_update;
+        const stepType = step.step_type;
+        const state = String(step.state || '').toUpperCase();
+        if (stepType === 'agent_response') {
+          if (typeof step.text_delta === 'string' && step.text_delta) {
+            sawStreamTextDelta = true;
+            appendDelta(step.text_delta);
+          } else if (state === 'ACTIVE') {
+            emitStatus('thinking');
+          }
+          return true;
+        }
+        if (stepType === 'tool') {
+          const info = step.tool_info && typeof step.tool_info === 'object' ? step.tool_info : {};
+          const rawToolName = step.tool_name || info.name || '';
+          const params = info.parameters && typeof info.parameters === 'object' ? info.parameters : {};
+          const isMcpCall = rawToolName === 'call_mcp_tool' && typeof params.ToolName === 'string';
+          const effectiveTool = isMcpCall ? params.ToolName : rawToolName;
+          const effectiveArgs = isMcpCall ? (params.Arguments || {}) : params;
+          const callId = step.step_index !== undefined ? `agy-step-${step.step_index}` : undefined;
+          emitToolCallOnce(callId, effectiveTool, effectiveArgs);
+          if (state === 'DONE' || state === 'ERROR' || state === 'FAILED' || step.error || info.error) {
+            const ok = state === 'DONE' && !step.error && !info.error;
+            const rawPayload = ok
+              ? (info.output ?? '')
+              : (step.error || info.error || info.output || 'Tool failed');
+            emitToolResultOnce(
+              callId,
+              effectiveTool,
+              ok,
+              ok ? tryParseJsonString(rawPayload) : String(rawPayload),
+            );
+          }
+          return true;
+        }
+        return true;
+      }
+      if (obj.event === 'result' && obj.result && typeof obj.result === 'object') {
+        const res = obj.result;
+        const status = String(res.status || '').toUpperCase();
+        if (status && status !== 'SUCCESS') {
+          streamError =
+            (typeof res.error === 'string' && res.error) ||
+            res.error?.message ||
+            res.message ||
+            streamError ||
+            `Antigravity CLI failed (${status})`;
+        } else if (typeof res.response === 'string' && res.response) {
+          finalResultText = res.response.trim();
+        }
+        return true;
+      }
+      if (obj.event === 'error') {
+        streamError =
+          obj.error?.message ||
+          (typeof obj.error === 'string' ? obj.error : '') ||
+          (typeof obj.message === 'string' ? obj.message : '') ||
+          streamError ||
+          'Antigravity CLI error';
+        return true;
+      }
+      return true;
+    }
+
+    // 0b. Kimi CLI --output-format stream-json (JSONL messages keyed by `role`)
+    if (typeof obj.role === 'string' && typeof obj.type !== 'string') {
+      sawStructuredEvent = true;
+      if (obj.role === 'assistant') {
+        if (Array.isArray(obj.tool_calls)) {
+          for (const call of obj.tool_calls) {
+            if (!call || typeof call !== 'object') continue;
+            const fn = call.function && typeof call.function === 'object' ? call.function : {};
+            const rawName = fn.name || call.name || '';
+            const rawArgs = fn.arguments !== undefined ? tryParseJsonString(fn.arguments) : call.arguments;
+            emitToolCallOnce(call.id, rawName, rawArgs);
+          }
+        }
+        const text = extractContentText(obj.content);
+        if (text) {
+          appendDelta(streamedText ? `\n${text}` : text);
+        }
+        return true;
+      }
+      if (obj.role === 'tool') {
+        const text = extractContentText(obj.content);
+        const ok = !obj.is_error;
+        emitToolResultOnce(
+          obj.tool_call_id || obj.id,
+          obj.name || '',
+          ok,
+          ok ? tryParseJsonString(text) : text || 'Tool failed',
+        );
+        return true;
+      }
+      // Ignore trailing session/meta hints (e.g. role: "meta")
+      return true;
+    }
+
+    if (typeof obj.type !== 'string') {
       return false;
     }
     sawStructuredEvent = true;
+
+    // Kimi trailing meta frames that include both role="meta" and type="session.*"
+    if (obj.role === 'meta') {
+      return true;
+    }
 
     // 1. Claude Code stream-json
     if (obj.type === 'system') {
@@ -1033,17 +1259,20 @@ function createAgentRuntime({
     const nodeExec = execPath || process.execPath;
     const hasCustomArgs = typeof settings.cliArgs === 'string' && Boolean(settings.cliArgs.trim());
     const preset = settings.cliPreset || 'claude';
-    const useStructuredStream =
-      !hasCustomArgs && ['claude', 'codex', 'gemini', 'opencode'].includes(preset);
-    const needsWorkDir =
-      !hasCustomArgs && ['codex', 'gemini', 'opencode'].includes(preset);
+    const useStructuredStream = !hasCustomArgs && STRUCTURED_STREAM_PRESETS.has(preset);
+    const needsWorkDir = !hasCustomArgs && WORKDIR_PRESETS.has(preset);
     const cliWorkDir = needsWorkDir ? join(dataRoot, `tmp-cli-${safeId}`) : null;
 
+    const mcpStdio = resolveMcpStdioSpec({
+      execPath: nodeExec,
+      stdioScript,
+      dataRoot,
+    });
     const mcpServerEntry = {
-      command: nodeExec,
-      args: [stdioScript],
+      command: mcpStdio.command,
+      args: mcpStdio.args,
       env: {
-        ELECTRON_RUN_AS_NODE: '1',
+        ...(mcpStdio.needsElectronEnv ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
         DRUMAIO_MCP_URL: mcpStatus.url,
         DRUMAIO_MCP_TOKEN: mcpStatus.token,
       },
@@ -1058,13 +1287,21 @@ function createAgentRuntime({
     await mkdir(dataRoot, { recursive: true });
     await writeFile(mcpConfigPath, JSON.stringify(mcpConfig, null, 2), { mode: 0o600 });
 
+    const systemPrompt = await buildSystemPrompt(settings.activeSkills, skillsManager);
+
     if (cliWorkDir) {
       await mkdir(cliWorkDir, { recursive: true });
-      if (preset === 'gemini') {
-        const geminiDir = join(cliWorkDir, '.gemini');
-        await mkdir(geminiDir, { recursive: true });
+      const trustedSettingsDirByPreset = {
+        gemini: '.gemini',
+        qwen: '.qwen',
+        iflow: '.iflow',
+      };
+      const dotDirName = trustedSettingsDirByPreset[preset];
+      if (dotDirName) {
+        const dotDir = join(cliWorkDir, dotDirName);
+        await mkdir(dotDir, { recursive: true });
         await writeFile(
-          join(geminiDir, 'settings.json'),
+          join(dotDir, 'settings.json'),
           JSON.stringify(
             {
               mcpServers: {
@@ -1079,6 +1316,36 @@ function createAgentRuntime({
           ),
           { mode: 0o600 },
         );
+      } else if (preset === 'agy') {
+        const pluginDir = join(cliWorkDir, '.agents', 'plugins', 'drumaio');
+        const rulesDir = join(pluginDir, 'rules');
+        await mkdir(rulesDir, { recursive: true });
+        await writeFile(join(pluginDir, 'plugin.json'), JSON.stringify({ name: 'drumaio' }, null, 2), { mode: 0o600 });
+        await writeFile(
+          join(pluginDir, 'mcp_config.json'),
+          JSON.stringify({ mcpServers: { drumaio: mcpServerEntry } }, null, 2),
+          { mode: 0o600 },
+        );
+        if (systemPrompt.trim()) {
+          await writeFile(join(rulesDir, 'AGENTS.md'), `${systemPrompt.trim()}\n`, { mode: 0o600 });
+        }
+      } else if (preset === 'qodercli') {
+        const qoderDir = join(cliWorkDir, '.qoder');
+        await mkdir(qoderDir, { recursive: true });
+        const qoderMcpPayload = JSON.stringify(
+          {
+            mcpServers: {
+              drumaio: {
+                type: 'stdio',
+                ...mcpServerEntry,
+              },
+            },
+          },
+          null,
+          2,
+        );
+        await writeFile(join(qoderDir, 'settings.json'), qoderMcpPayload, { mode: 0o600 });
+        await writeFile(join(cliWorkDir, '.mcp.json'), qoderMcpPayload, { mode: 0o600 });
       }
     }
 
@@ -1096,7 +1363,6 @@ function createAgentRuntime({
         command = detected?.available && detected.command ? detected.command : preset;
       }
 
-      const systemPrompt = await buildSystemPrompt(settings.activeSkills, skillsManager);
       const prompt = formatCliPrompt(text, history);
       const args = resolvePresetArgs(preset, settings.cliArgs, prompt, mcpConfigPath, {
         systemPrompt,
@@ -1111,7 +1377,7 @@ function createAgentRuntime({
             servers: {
               drumaio: {
                 type: 'local',
-                command: [nodeExec, stdioScript],
+                command: [mcpStdio.command, ...mcpStdio.args],
                 environment: mcpServerEntry.env,
                 disabled: false,
               },
@@ -1183,7 +1449,7 @@ function createAgentRuntime({
           const summary = parser ? parser.getSummary() : null;
           if (code === 0 && !summary?.streamError) {
             resolve({
-              text: summary ? summary.text : stdoutText,
+              text: summary ? summary.text : stdoutText.trim(),
               stderrText,
             });
             return;

@@ -451,6 +451,21 @@ test('McpServer binds 127.0.0.1, enforces Host & Bearer token, writes/cleans bri
     assert.match(status.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
     assert.match(status.token, /^[a-f0-9]{64}$/);
     assert.ok(status.clientConfig?.mcpServers?.drumaio?.command);
+    assert.equal(status.clientConfig?.mcpServers?.drumaio?.env?.ELECTRON_RUN_AS_NODE, undefined);
+
+    // Even with a simulated packaged Electron execPath, clientConfig must not expose ELECTRON_RUN_AS_NODE in env
+    const electronServer = createMcpServer({
+      dataRoot,
+      toolRegistry: h.registry,
+      workspaceUI: h.workspaceUI,
+      skillsManager: h.skillsManager,
+      execPath: '/Applications/Drumaio Studio.app/Contents/MacOS/Drumaio Studio',
+      isPackaged: true,
+      codeRoot: root,
+    });
+    const electronClientCfg = electronServer.getClientConfigSnippet();
+    assert.ok(electronClientCfg?.mcpServers?.drumaio?.command);
+    assert.equal(electronClientCfg?.mcpServers?.drumaio?.env?.ELECTRON_RUN_AS_NODE, undefined);
 
     const parsedUrl = new URL(status.url);
     const port = Number(parsedUrl.port);

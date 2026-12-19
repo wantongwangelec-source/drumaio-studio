@@ -4,7 +4,19 @@ const { mkdir, readFile, rename, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 
 const PROVIDERS = Object.freeze(['openai-compatible', 'local-cli', 'external-mcp']);
-const CLI_PRESETS = Object.freeze(['claude', 'codex', 'gemini', 'opencode', 'custom']);
+const CLI_PRESETS = Object.freeze([
+  'claude',
+  'codex',
+  'agy',
+  'gemini',
+  'opencode',
+  'qwen',
+  'kimi',
+  'codebuddy',
+  'iflow',
+  'qodercli',
+  'custom',
+]);
 const DEFAULT_ACTIVE_SKILLS = Object.freeze(['drum-score-review', 'workbench-customize']);
 
 const DEFAULT_SETTINGS = Object.freeze({

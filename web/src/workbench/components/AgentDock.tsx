@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  ArrowRight,
   ArrowUp,
   Bot,
   Check,
@@ -133,8 +134,14 @@ function formatProviderPillLabel(settings: AgentPublicSettings, lang: Lang): str
     const presetLabels: Record<AgentPublicSettings["cliPreset"], string> = {
       claude: "Claude CLI",
       codex: "Codex CLI",
+      agy: "Antigravity CLI",
       gemini: "Gemini CLI",
       opencode: "OpenCode CLI",
+      qwen: "Qwen Code",
+      kimi: "Kimi CLI",
+      codebuddy: "CodeBuddy",
+      iflow: "iFlow CLI",
+      qodercli: "Qoder CLI",
       custom: tPair(lang, "自定义 CLI", "Custom CLI"),
     };
     return presetLabels[settings.cliPreset] || `CLI · ${settings.cliPreset}`;
@@ -174,8 +181,14 @@ const HARD_DENY_FALLBACK = ["secrets", "updater", "policy", "shell", "fs-outside
 const CLI_PRESETS: Array<AgentPublicSettings["cliPreset"]> = [
   "claude",
   "codex",
+  "agy",
   "gemini",
   "opencode",
+  "qwen",
+  "kimi",
+  "codebuddy",
+  "iflow",
+  "qodercli",
   "custom",
 ];
 
@@ -428,6 +441,19 @@ export const AgentDock: React.FC<AgentDockProps> = ({
       cancelled = true;
     };
   }, [bridge, syncSettings, syncUIState, uiStateProp]);
+
+  // Auto-align cliPresetDraft to an installed CLI (or custom) whenever detection updates
+  useEffect(() => {
+    if (detectedClis.length === 0) return;
+    if (cliPresetDraft === "custom") return;
+    const installed = detectedClis.some((cli) => cli.id === cliPresetDraft && cli.available);
+    if (!installed) {
+      const firstAvailable = detectedClis.find((cli) => cli.available);
+      setCliPresetDraft(
+        (firstAvailable?.id as AgentPublicSettings["cliPreset"] | undefined) ?? "custom",
+      );
+    }
+  }, [detectedClis, cliPresetDraft]);
 
   // Auto-scroll conversation thread to bottom when new tokens/steps arrive
   useEffect(() => {
@@ -994,6 +1020,14 @@ export const AgentDock: React.FC<AgentDockProps> = ({
   }
 
   const providerPillLabel = useMemo(() => formatProviderPillLabel(settings, lang), [settings, lang]);
+  const availableClis = useMemo(
+    () => detectedClis.filter((cli) => cli.available),
+    [detectedClis],
+  );
+  const availableCliPresetOptions = useMemo(() => {
+    const installedIds = new Set(availableClis.map((cli) => cli.id));
+    return CLI_PRESETS.filter((preset) => preset === "custom" || installedIds.has(preset));
+  }, [availableClis]);
   const activeCliDetected = useMemo(() => {
     if (settings.provider !== "local-cli") return true;
     if (settings.cliCommand.trim()) return true;
@@ -1162,37 +1196,38 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                             {tPair(lang, "刷新", "Refresh")}
                           </Button>
                         </div>
-                        <div className="wb-cli-list">
-                          {(detectedClis.length > 0
-                            ? detectedClis
-                            : (["claude", "codex", "gemini", "opencode"] as const).map((id) => ({
-                                id,
-                                available: false,
-                                command: "",
-                              }))
-                          ).map((cli) => {
-                            const selected = cliPresetDraft === cli.id;
-                            return (
-                              <button
-                                key={cli.id}
-                                type="button"
-                                className={`wb-cli-chip${selected ? " selected" : ""}${cli.available ? " available" : ""}`}
-                                title={cli.command || undefined}
-                                onClick={() =>
-                                  setCliPresetDraft(cli.id as AgentPublicSettings["cliPreset"])
-                                }
-                              >
-                                <span className={`wb-agent-dot ${cli.available ? "ready" : "muted"}`} />
-                                <span>{cli.id}</span>
-                                <span className="wb-cli-chip-status">
-                                  {cli.available
-                                    ? tPair(lang, "可用", "Available")
-                                    : tPair(lang, "未检测到", "Not Found")}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
+                        {availableClis.length > 0 ? (
+                          <div className="wb-cli-list">
+                            {availableClis.map((cli) => {
+                              const selected = cliPresetDraft === cli.id;
+                              return (
+                                <button
+                                  key={cli.id}
+                                  type="button"
+                                  className={`wb-cli-chip available${selected ? " selected" : ""}`}
+                                  title={cli.command || undefined}
+                                  onClick={() =>
+                                    setCliPresetDraft(cli.id as AgentPublicSettings["cliPreset"])
+                                  }
+                                >
+                                  <span className="wb-agent-dot ready" />
+                                  <span>{cli.id}</span>
+                                  <span className="wb-cli-chip-status">
+                                    {tPair(lang, "可用", "Available")}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <p className="wb-note" style={{ margin: 0 }}>
+                            {tPair(
+                              lang,
+                              "暂未检测到已安装的本地 CLI，可点击“刷新”重试，或在下方选择自定义 CLI。",
+                              "No installed local CLIs detected. Click Refresh or choose Custom CLI below.",
+                            )}
+                          </p>
+                        )}
                         <p className="wb-note" style={{ margin: 0 }}>
                           {tPair(
                             lang,
@@ -1204,12 +1239,16 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                           {tPair(lang, "CLI 预设", "CLI Preset")}
                           <select
                             aria-label={tPair(lang, "CLI 预设", "CLI Preset")}
-                            value={cliPresetDraft}
+                            value={
+                              availableCliPresetOptions.includes(cliPresetDraft)
+                                ? cliPresetDraft
+                                : (availableCliPresetOptions[0] ?? "custom")
+                            }
                             onChange={(e) =>
                               setCliPresetDraft(e.target.value as AgentPublicSettings["cliPreset"])
                             }
                           >
-                            {CLI_PRESETS.map((preset) => (
+                            {availableCliPresetOptions.map((preset) => (
                               <option key={preset} value={preset}>
                                 {preset}
                               </option>
@@ -1263,13 +1302,27 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                         <p className="wb-note">
                           {tPair(
                             lang,
-                            "当前模式仅开放本地接入，请在“连接与权限”标签页复制客户端配置给外部 AI 工具使用。",
-                            "External MCP Only mode does not run in-app chat. Copy the client snippet in Connect & Safety for your external AI tool.",
+                            "当前模式仅开放本地接入，请在“连接与权限”标签页复制客户端配置或一键 Prompt 给外部 AI 工具使用。",
+                            "External MCP Only mode does not run in-app chat. Copy the client snippet or prompt in Connect & Safety for your external AI tool.",
                           )}
                         </p>
-                        <Button variant="primary" size="sm" onClick={() => void handleSaveSettings({ provider: "external-mcp" })}>
-                          {tPair(lang, "保存配置", "Save Settings")}
-                        </Button>
+                        <div className="wb-toolbar-row">
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            onClick={() => {
+                              void handleSaveSettings({ provider: "external-mcp" });
+                              setConfigExpanded(false);
+                              setActiveTab("mcp");
+                            }}
+                          >
+                            {tPair(lang, "前往连接与权限", "Open Connect & Safety")}
+                            <ArrowRight size={12} aria-hidden="true" />
+                          </Button>
+                          <Button size="sm" onClick={() => void handleSaveSettings({ provider: "external-mcp" })}>
+                            {tPair(lang, "保存配置", "Save Settings")}
+                          </Button>
+                        </div>
                       </>
                     )}
                   </div>
@@ -1331,59 +1384,77 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                 onScroll={handleTranscriptScroll}
               >
                 {turns.length === 0 ? (
-                  <div className="wb-agent-empty">
-                    <div className="wb-agent-empty-icon" aria-hidden="true">
-                      <Sparkles size={18} />
+                  settings.provider === "external-mcp" ? (
+                    <div className="wb-agent-empty">
+                      <div className="wb-agent-empty-icon" aria-hidden="true">
+                        <Wrench size={18} />
+                      </div>
+                      <div className="wb-agent-empty-title">
+                        {tPair(lang, "已切换为仅外部 MCP 模式", "External MCP Only Mode")}
+                      </div>
+                      <p className="wb-agent-empty-sub">
+                        {tPair(
+                          lang,
+                          "本模式下由外部 AI 客户端（如 Claude Code、Codex、Cursor）通过 MCP 直接读写当前鼓谱，可在下方快速跳转连接配置。",
+                          "Use external AI clients (Claude Code, Codex, Cursor, etc.) via MCP to inspect and edit your score. Jump to Connect & Safety below.",
+                        )}
+                      </p>
                     </div>
-                    <div className="wb-agent-empty-title">
-                      {tPair(lang, "有什么我可以帮你的？", "How can I help with your score?")}
+                  ) : (
+                    <div className="wb-agent-empty">
+                      <div className="wb-agent-empty-icon" aria-hidden="true">
+                        <Sparkles size={18} />
+                      </div>
+                      <div className="wb-agent-empty-title">
+                        {tPair(lang, "有什么我可以帮你的？", "How can I help with your score?")}
+                      </div>
+                      <p className="wb-agent-empty-sub">
+                        {tPair(
+                          lang,
+                          "试试这样问我 — 可读取当前鼓谱、检查连音或直接定制工作台",
+                          "Try asking — inspect grooves, edit bars, or customize the workbench",
+                        )}
+                      </p>
+                      <div className="wb-agent-starter-list">
+                        {[
+                          {
+                            label: tPair(lang, "检查当前鼓谱节奏与连音", "Check rhythm & tuplets"),
+                            prompt: tPair(
+                              lang,
+                              "请检查当前鼓谱各小节的节奏、连音与休止符是否合理，并给出改进建议。",
+                              "Please review the rhythm, tuplets, and rests in the current score and suggest improvements.",
+                            ),
+                          },
+                          {
+                            label: tPair(lang, "给第 1 小节加上鬼音与律动变化", "Add ghost notes & groove variation"),
+                            prompt: tPair(
+                              lang,
+                              "先读取当前鼓谱，帮我分析第 1 小节并建议如何加入军鼓鬼音让律动更有层次。",
+                              "Inspect the active score and suggest where to add snare ghost notes in bar 1 for a tighter pocket.",
+                            ),
+                          },
+                          {
+                            label: tPair(lang, "切换紧凑界面与高对比配色", "Compact layout & contrast theme"),
+                            prompt: tPair(
+                              lang,
+                              "请把工作台切换为紧凑布局，并调整为高对比度舞台配色。",
+                              "Switch workspace to compact layout and apply a high-contrast stage palette.",
+                            ),
+                          },
+                        ].map((preset) => (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            className="wb-agent-starter-card"
+                            onClick={() => handlePickStarterPrompt(preset.prompt)}
+                          >
+                            <span>{preset.label}</span>
+                            <ArrowUp size={12} className="wb-agent-starter-arrow" aria-hidden="true" />
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                    <p className="wb-agent-empty-sub">
-                      {tPair(
-                        lang,
-                        "试试这样问我 — 可读取当前鼓谱、检查连音或直接定制工作台",
-                        "Try asking — inspect grooves, edit bars, or customize the workbench",
-                      )}
-                    </p>
-                    <div className="wb-agent-starter-list">
-                      {[
-                        {
-                          label: tPair(lang, "检查当前鼓谱节奏与连音", "Check rhythm & tuplets"),
-                          prompt: tPair(
-                            lang,
-                            "请检查当前鼓谱各小节的节奏、连音与休止符是否合理，并给出改进建议。",
-                            "Please review the rhythm, tuplets, and rests in the current score and suggest improvements.",
-                          ),
-                        },
-                        {
-                          label: tPair(lang, "给第 1 小节加上鬼音与律动变化", "Add ghost notes & groove variation"),
-                          prompt: tPair(
-                            lang,
-                            "先读取当前鼓谱，帮我分析第 1 小节并建议如何加入军鼓鬼音让律动更有层次。",
-                            "Inspect the active score and suggest where to add snare ghost notes in bar 1 for a tighter pocket.",
-                          ),
-                        },
-                        {
-                          label: tPair(lang, "切换紧凑界面与高对比配色", "Compact layout & contrast theme"),
-                          prompt: tPair(
-                            lang,
-                            "请把工作台切换为紧凑布局，并调整为高对比度舞台配色。",
-                            "Switch workspace to compact layout and apply a high-contrast stage palette.",
-                          ),
-                        },
-                      ].map((preset) => (
-                        <button
-                          key={preset.label}
-                          type="button"
-                          className="wb-agent-starter-card"
-                          onClick={() => handlePickStarterPrompt(preset.prompt)}
-                        >
-                          <span>{preset.label}</span>
-                          <ArrowUp size={12} className="wb-agent-starter-arrow" aria-hidden="true" />
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                  )
                 ) : (
                   <div className="wb-agent-turns">
                     {turns.map((turn) => {
@@ -1565,35 +1636,38 @@ export const AgentDock: React.FC<AgentDockProps> = ({
               )}
 
               <div className="wb-agent-composer-wrap">
-                <div className="wb-agent-composer">
-                  <textarea
-                    ref={composerInputRef}
-                    aria-label={tPair(lang, "Agent 提示词", "Agent Prompt")}
-                    rows={1}
-                    disabled={settings.provider === "external-mcp"}
-                    placeholder={
-                      settings.provider === "external-mcp"
-                        ? tPair(
-                            lang,
-                            "当前为仅外部 MCP 模式，点击左下角切换模式以在应用内对话",
-                            "External MCP Only — switch provider below to chat here",
-                          )
-                        : tPair(
-                            lang,
-                            "输入指令，Enter 发送 · Shift+Enter 换行…",
-                            "Ask anything about your score… (Enter to send, Shift+Enter for newline)",
-                          )
-                    }
-                    value={promptText}
-                    onChange={(e) => setPromptText(e.target.value)}
-                    onKeyDown={handleComposerKeyDown}
-                    onCompositionStart={() => {
-                      composingRef.current = true;
-                    }}
-                    onCompositionEnd={() => {
-                      composingRef.current = false;
-                    }}
-                  />
+                <div className={`wb-agent-composer${settings.provider === "external-mcp" ? " is-mcp-only" : ""}`}>
+                  {settings.provider === "external-mcp" ? (
+                    <div className="wb-agent-mcp-notice">
+                      <span className="wb-agent-mcp-notice-text">
+                        {tPair(
+                          lang,
+                          "当前为仅外部 MCP 模式，点击右侧按钮前往「连接与权限」复制配置或一键 Prompt。",
+                          "External MCP Only mode is active. Open Connect & Safety to copy your MCP config or agent prompt.",
+                        )}
+                      </span>
+                    </div>
+                  ) : (
+                    <textarea
+                      ref={composerInputRef}
+                      aria-label={tPair(lang, "Agent 提示词", "Agent Prompt")}
+                      rows={1}
+                      placeholder={tPair(
+                        lang,
+                        "输入指令，Enter 发送 · Shift+Enter 换行…",
+                        "Ask anything about your score… (Enter to send, Shift+Enter for newline)",
+                      )}
+                      value={promptText}
+                      onChange={(e) => setPromptText(e.target.value)}
+                      onKeyDown={handleComposerKeyDown}
+                      onCompositionStart={() => {
+                        composingRef.current = true;
+                      }}
+                      onCompositionEnd={() => {
+                        composingRef.current = false;
+                      }}
+                    />
+                  )}
                   <div className="wb-agent-composer-bar">
                     <div className="wb-agent-composer-left">
                       <button
@@ -1601,7 +1675,11 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                         className={`wb-agent-model-pill${showConfigPanel ? " active" : ""}`}
                         aria-label={tPair(lang, "配置", "Configure")}
                         aria-expanded={showConfigPanel}
-                        title={settings.endpoint || providerPillLabel}
+                        title={
+                          settings.provider === "openai-compatible"
+                            ? settings.endpoint || providerPillLabel
+                            : providerPillLabel
+                        }
                         onClick={() => setConfigExpanded((v) => !v)}
                       >
                         <span className={`wb-agent-dot ${providerReady ? "ready" : "warn"}`} />
@@ -1624,7 +1702,20 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                       )}
                     </div>
                     <div className="wb-agent-composer-right">
-                      {activeRunId ? (
+                      {settings.provider === "external-mcp" ? (
+                        <Button
+                          variant="primary"
+                          size="xs"
+                          className="wb-agent-mcp-jump-btn"
+                          onClick={() => {
+                            setConfigExpanded(false);
+                            setActiveTab("mcp");
+                          }}
+                        >
+                          {tPair(lang, "前往连接与权限", "Open Connect & Safety")}
+                          <ArrowRight size={12} aria-hidden="true" />
+                        </Button>
+                      ) : activeRunId ? (
                         <Button
                           variant="danger"
                           size="icon"
@@ -1642,7 +1733,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                           className="wb-agent-send-btn"
                           aria-label={tPair(lang, "发送", "Send")}
                           title={tPair(lang, "发送 (Enter)", "Send (Enter)")}
-                          disabled={settings.provider === "external-mcp" || !promptText.trim()}
+                          disabled={!promptText.trim()}
                           onClick={() => void handleSendMessage()}
                         >
                           <ArrowUp size={14} strokeWidth={2.4} aria-hidden="true" />
@@ -1689,40 +1780,19 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                         ? tPair(lang, "运行中", "Running")
                         : tPair(lang, "已停止", "Stopped")}
                     </Badge>
-                    <Button size="sm" onClick={() => void handleToggleMcp()}>
-                      {mcpStatus?.running
-                        ? tPair(lang, "停止服务", "Stop MCP")
-                        : tPair(lang, "启动服务", "Start MCP")}
-                    </Button>
-                    <Button size="xs" style={{ marginLeft: "auto" }} onClick={() => void handleCopyMcpConfig()}>
-                      {copiedConfig ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
-                      {copiedConfig
-                        ? tPair(lang, "已复制", "Copied")
-                        : tPair(lang, "复制配置", "Copy Config")}
-                    </Button>
+                    {mcpStatus?.url && (
+                      <span className="wb-note wb-agent-mcp-url" title={mcpStatus.url}>
+                        {mcpStatus.url}
+                      </span>
+                    )}
                   </div>
-                  <div className="wb-toolbar-row">
-                    <Button
-                      id="copyMcpPrompt"
-                      size="xs"
-                      variant={mcpStatus?.running ? "primary" : "default"}
-                      disabled={!mcpStatus?.clientConfig}
-                      onClick={() => void handleCopyMcpPrompt()}
-                    >
-                      {copiedPrompt ? <Check size={11} aria-hidden="true" /> : <Sparkles size={11} aria-hidden="true" />}
-                      {copiedPrompt
-                        ? tPair(lang, "已复制 Prompt", "Prompt Copied")
-                        : tPair(lang, "一键复制 Prompt", "Copy Agent Prompt")}
-                    </Button>
-                    <span className="wb-note" style={{ margin: 0 }}>
-                      {tPair(
-                        lang,
-                        "粘贴到 Claude / Codex / Cursor 等本地 Agent 即可直接上手操作",
-                        "Paste into Claude, Codex, Cursor, or another local AI agent to start immediately",
-                      )}
-                    </span>
-                  </div>
-                  {mcpStatus?.url && <div className="wb-note">{mcpStatus.url}</div>}
+                  <p className="wb-note" style={{ margin: 0 }}>
+                    {tPair(
+                      lang,
+                      "粘贴一键 Prompt 或配置到 Claude / Codex / Cursor 等本地 Agent 即可直接上手操作。",
+                      "Paste the Agent Prompt or JSON config into Claude, Codex, Cursor, or another local AI agent to start immediately.",
+                    )}
+                  </p>
                   <div className="wb-toolbar-row">
                     <Button size="xs" variant="ghost" onClick={() => setShowMcpPrompt((v) => !v)}>
                       {showMcpPrompt ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
@@ -1735,6 +1805,31 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                   </div>
                   {showMcpPrompt && <pre className="wb-pre">{mcpExternalPrompt}</pre>}
                   {showMcpJson && <pre className="wb-pre">{mcpClientConfigJson}</pre>}
+                  <div className="wb-toolbar-row wb-agent-mcp-actions">
+                    <Button
+                      id="copyMcpPrompt"
+                      size="xs"
+                      variant={mcpStatus?.running ? "primary" : "default"}
+                      disabled={!mcpStatus?.clientConfig}
+                      onClick={() => void handleCopyMcpPrompt()}
+                    >
+                      {copiedPrompt ? <Check size={11} aria-hidden="true" /> : <Sparkles size={11} aria-hidden="true" />}
+                      {copiedPrompt
+                        ? tPair(lang, "已复制 Prompt", "Prompt Copied")
+                        : tPair(lang, "一键复制 Prompt", "Copy Agent Prompt")}
+                    </Button>
+                    <Button size="xs" onClick={() => void handleCopyMcpConfig()}>
+                      {copiedConfig ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
+                      {copiedConfig
+                        ? tPair(lang, "已复制", "Copied")
+                        : tPair(lang, "复制配置", "Copy Config")}
+                    </Button>
+                    <Button size="xs" style={{ marginLeft: "auto" }} onClick={() => void handleToggleMcp()}>
+                      {mcpStatus?.running
+                        ? tPair(lang, "停止服务", "Stop MCP")
+                        : tPair(lang, "启动服务", "Start MCP")}
+                    </Button>
+                  </div>
                 </div>
 
                 <div className="wb-agent-safety-card">

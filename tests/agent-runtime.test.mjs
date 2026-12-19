@@ -145,7 +145,7 @@ test('detectLocalClis returns structured status for all supported CLIs without t
     assert.equal(Array.isArray(detected), true);
     assert.deepEqual(
       detected.map((d) => d.id),
-      ['claude', 'codex', 'gemini', 'opencode'],
+      ['claude', 'codex', 'agy', 'gemini', 'opencode', 'qwen', 'kimi', 'codebuddy', 'iflow', 'qodercli'],
     );
     for (const item of detected) {
       assert.equal(typeof item.available, 'boolean');
@@ -414,7 +414,7 @@ process.stdout.write(JSON.stringify(payload));
     assert.equal(parsed.token, 'tok-local-cli');
     assert.equal(parsed.mcpServers.drumaio.command, process.execPath);
     assert.equal(parsed.mcpServers.drumaio.args[0], join(codeRoot, 'desktop', 'mcp-stdio.cjs'));
-    assert.equal(parsed.mcpServers.drumaio.env.ELECTRON_RUN_AS_NODE, '1');
+    assert.equal(parsed.mcpServers.drumaio.env.ELECTRON_RUN_AS_NODE, undefined);
     assert.equal(parsed.mcpServers.drumaio.env.DRUMAIO_MCP_URL, 'http://127.0.0.1:43210/mcp');
     assert.equal(parsed.mcpServers.drumaio.env.DRUMAIO_MCP_TOKEN, 'tok-local-cli');
     assert.deepEqual(parsed.argv, ['--mcp', parsed.cfgPath, '--prompt', 'Inspect bar 2']);
@@ -597,14 +597,34 @@ test('detectLocalClis discovers CLIs in user/package-manager directories even wh
     const localBin = join(fakeHome, '.local', 'bin');
     const bunBin = join(fakeHome, '.bun', 'bin');
     const nvmBin = join(fakeHome, '.nvm', 'versions', 'node', 'v24.12.0', 'bin');
+    const kimiBin = join(fakeHome, '.kimi', 'bin');
+    const qoderBin = join(fakeHome, '.qoder', 'bin');
     await mkdir(localBin, { recursive: true });
     await mkdir(bunBin, { recursive: true });
     await mkdir(nvmBin, { recursive: true });
+    await mkdir(kimiBin, { recursive: true });
+    await mkdir(qoderBin, { recursive: true });
 
     const claudePath = join(localBin, 'claude');
+    const agyPath = join(localBin, 'agy');
     const opencodePath = join(bunBin, 'opencode');
     const geminiPath = join(nvmBin, 'gemini');
-    for (const p of [claudePath, opencodePath, geminiPath]) {
+    const qwenPath = join(nvmBin, 'qwen');
+    const kimiPath = join(kimiBin, 'kimi');
+    const codebuddyPath = join(nvmBin, 'codebuddy');
+    const iflowPath = join(nvmBin, 'iflow');
+    const qoderPath = join(qoderBin, 'qodercli');
+    for (const p of [
+      claudePath,
+      agyPath,
+      opencodePath,
+      geminiPath,
+      qwenPath,
+      kimiPath,
+      codebuddyPath,
+      iflowPath,
+      qoderPath,
+    ]) {
       await writeFile(p, '#!/bin/sh\necho ok\n', 'utf8');
       await chmod(p, 0o755);
     }
@@ -618,6 +638,8 @@ test('detectLocalClis discovers CLIs in user/package-manager directories even wh
     assert.ok(dirs.includes(localBin));
     assert.ok(dirs.includes(bunBin));
     assert.ok(dirs.includes(nvmBin));
+    assert.ok(dirs.includes(kimiBin));
+    assert.ok(dirs.includes(qoderBin));
 
     const detected = detectLocalClis({
       platform: 'darwin',
@@ -628,10 +650,22 @@ test('detectLocalClis discovers CLIs in user/package-manager directories even wh
     const byId = Object.fromEntries(detected.map((d) => [d.id, d]));
     assert.equal(byId.claude.available, true);
     assert.equal(byId.claude.command, claudePath);
+    assert.equal(byId.agy.available, true);
+    assert.equal(byId.agy.command, agyPath);
     assert.equal(byId.opencode.available, true);
     assert.equal(byId.opencode.command, opencodePath);
     assert.equal(byId.gemini.available, true);
     assert.equal(byId.gemini.command, geminiPath);
+    assert.equal(byId.qwen.available, true);
+    assert.equal(byId.qwen.command, qwenPath);
+    assert.equal(byId.kimi.available, true);
+    assert.equal(byId.kimi.command, kimiPath);
+    assert.equal(byId.codebuddy.available, true);
+    assert.equal(byId.codebuddy.command, codebuddyPath);
+    assert.equal(byId.iflow.available, true);
+    assert.equal(byId.iflow.command, iflowPath);
+    assert.equal(byId.qodercli.available, true);
+    assert.equal(byId.qodercli.command, qoderPath);
   } finally {
     await rm(fakeHome, { recursive: true, force: true });
   }
@@ -891,6 +925,7 @@ for (const l of lines) process.stdout.write(JSON.stringify(l) + '\\n');
     assert.ok(geminiCap.argv.includes('-o'));
     assert.equal(geminiCap.argv[geminiCap.argv.indexOf('-o') + 1], 'stream-json');
     assert.equal(geminiCap.settings.mcpServers.drumaio.trust, true);
+    assert.equal(geminiCap.settings.mcpServers.drumaio.env.ELECTRON_RUN_AS_NODE, undefined);
     assert.equal(geminiCap.settings.mcpServers.drumaio.env.DRUMAIO_MCP_TOKEN, 'tok-preset');
     // Temp cwd for gemini must be cleaned up
     await assert.rejects(access(geminiCap.cwd), { code: 'ENOENT' });
@@ -1020,6 +1055,357 @@ process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_err
     assert.match(sysPrompt, /patch_ui_spec/);
     assert.doesNotMatch(sysPrompt, /preview_ui_patch|apply_ui_patch/);
     assert.match(sysPrompt, /no filesystem|shell tools are not needed/i);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('resolveMcpStdioSpec avoids ELECTRON_RUN_AS_NODE in MCP env for Node, system Node, and Electron launcher fallbacks', async () => {
+  const { resolveMcpStdioSpec } = require('../desktop/mcp-launcher.cjs');
+  const dataRoot = await mkdtemp(join(tmpdir(), 'drumaio-mcp-launcher-'));
+
+  try {
+    const stdioScript = join(dataRoot, 'mcp-stdio.cjs');
+    await writeFile(stdioScript, '// stub', 'utf8');
+
+    // 1. Plain node executable -> direct invocation without ELECTRON_RUN_AS_NODE
+    const plainNode = resolveMcpStdioSpec({
+      execPath: process.execPath,
+      stdioScript,
+      dataRoot,
+    });
+    assert.equal(plainNode.command, process.execPath);
+    assert.deepEqual(plainNode.args, [stdioScript]);
+    assert.equal(plainNode.needsElectronEnv, false);
+
+    // 2. Electron executable + detected system node -> uses system node directly
+    const withSystemNode = resolveMcpStdioSpec({
+      execPath: '/Applications/Drumaio Studio.app/Contents/MacOS/Drumaio Studio',
+      stdioScript,
+      dataRoot,
+      platform: 'darwin',
+      findNodeBinary: () => '/opt/homebrew/bin/node',
+    });
+    assert.equal(withSystemNode.command, '/opt/homebrew/bin/node');
+    assert.deepEqual(withSystemNode.args, [stdioScript]);
+    assert.equal(withSystemNode.needsElectronEnv, false);
+
+    // 3. Electron executable + no system node on Unix -> generates executable .sh wrapper
+    const unixFallback = resolveMcpStdioSpec({
+      execPath: "/Applications/Drumaio Studio.app/Contents/MacOS/Drumaio Studio",
+      stdioScript,
+      dataRoot,
+      platform: 'darwin',
+      findNodeBinary: () => '',
+    });
+    assert.equal(unixFallback.needsElectronEnv, false);
+    assert.equal(unixFallback.command, join(dataRoot, 'mcp-stdio-launcher.sh'));
+    assert.deepEqual(unixFallback.args, []);
+    const shBody = await readFile(unixFallback.command, 'utf8');
+    assert.match(shBody, /export ELECTRON_RUN_AS_NODE=1/);
+    assert.match(shBody, /Drumaio Studio/);
+    assert.match(shBody, /mcp-stdio\.cjs/);
+
+    // 4. Electron executable + no system node on Windows -> generates .cmd wrapper launched via cmd.exe
+    const winFallback = resolveMcpStdioSpec({
+      execPath: 'C:\\Program Files\\Drumaio Studio\\Drumaio Studio.exe',
+      stdioScript: 'C:\\Program Files\\Drumaio Studio\\resources\\app\\build\\mcp-stdio.cjs',
+      dataRoot,
+      platform: 'win32',
+      env: { ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
+      findNodeBinary: () => '',
+    });
+    assert.equal(winFallback.needsElectronEnv, false);
+    assert.equal(winFallback.command, 'C:\\Windows\\System32\\cmd.exe');
+    assert.deepEqual(winFallback.args, ['/d', '/c', join(dataRoot, 'mcp-stdio-launcher.cmd')]);
+    const cmdBody = await readFile(join(dataRoot, 'mcp-stdio-launcher.cmd'), 'utf8');
+    assert.match(cmdBody, /set "ELECTRON_RUN_AS_NODE=1"/);
+    assert.match(cmdBody, /Drumaio Studio\.exe/);
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('local-cli Chinese CLI presets (qwen, kimi, codebuddy, iflow, qodercli) inject MCP config and parse structured output', async () => {
+  const { createAgentSettings } = require('../desktop/agent-settings.cjs');
+  const { createAgentRuntime } = require('../desktop/agent-runtime.cjs');
+  const root = await mkdtemp(join(tmpdir(), 'drumaio-agent-cn-clis-'));
+  const dataRoot = join(root, 'data');
+  const codeRoot = join(root, 'code');
+  await mkdir(dataRoot, { recursive: true });
+  await mkdir(join(codeRoot, 'desktop'), { recursive: true });
+  await writeFile(join(codeRoot, 'desktop', 'mcp-stdio.cjs'), '// stub');
+
+  // 1. Qwen Code (.qwen/settings.json + Gemini-style stream-json)
+  const qwenCapture = join(root, 'qwen-capture.json');
+  const fakeQwen = await writeFakeCli(
+    root,
+    'fake-qwen',
+    `const { readFileSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const settings = JSON.parse(readFileSync(join(process.cwd(), '.qwen', 'settings.json'), 'utf8'));
+writeFileSync(${JSON.stringify(qwenCapture)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), settings }));
+for (const l of [
+  { type: 'init', session_id: 'q1' },
+  { type: 'tool_use', tool_id: 'qt1', tool_name: 'drumaio__get_workbench_state', parameters: {} },
+  { type: 'tool_result', tool_id: 'qt1', status: 'success', output: '{"bpm":112}' },
+  { type: 'message', role: 'assistant', content: 'Qwen checked 112 BPM.' },
+  { type: 'result', status: 'success' },
+]) process.stdout.write(JSON.stringify(l) + '\\n');
+`,
+  );
+
+  // 2. Kimi CLI (--mcp-config-file + Kimi JSONL role/tool_calls/tool/meta)
+  const kimiCapture = join(root, 'kimi-capture.json');
+  const fakeKimi = await writeFakeCli(
+    root,
+    'fake-kimi',
+    `const { readFileSync, writeFileSync } = require('node:fs');
+const argv = process.argv.slice(2);
+const cfgIdx = argv.indexOf('--mcp-config-file');
+const mcpCfg = cfgIdx >= 0 ? JSON.parse(readFileSync(argv[cfgIdx + 1], 'utf8')) : null;
+writeFileSync(${JSON.stringify(kimiCapture)}, JSON.stringify({ argv, mcpCfg }));
+for (const l of [
+  { role: 'assistant', tool_calls: [{ id: 'km1', type: 'function', function: { name: 'mcp__drumaio__list_songs', arguments: '{}' } }] },
+  { role: 'tool', tool_call_id: 'km1', content: '{"videos":["Rock1"]}' },
+  { role: 'assistant', content: 'Kimi found Rock1.' },
+  { role: 'meta', type: 'session.resume_hint', session_id: 's1' },
+]) process.stdout.write(JSON.stringify(l) + '\\n');
+`,
+  );
+
+  // 3. CodeBuddy (--mcp-config + Claude-compatible stream-json)
+  const codebuddyCapture = join(root, 'codebuddy-capture.json');
+  const fakeCodebuddy = await writeFakeCli(
+    root,
+    'fake-codebuddy',
+    `const { readFileSync, writeFileSync } = require('node:fs');
+const argv = process.argv.slice(2);
+const cfgIdx = argv.indexOf('--mcp-config');
+const mcpCfg = cfgIdx >= 0 ? JSON.parse(readFileSync(argv[cfgIdx + 1], 'utf8')) : null;
+writeFileSync(${JSON.stringify(codebuddyCapture)}, JSON.stringify({ argv, mcpCfg }));
+for (const l of [
+  { type: 'system', subtype: 'init' },
+  { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'cb1', name: 'mcp__drumaio__get_workbench_state', input: {} }] } },
+  { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'cb1', content: '{"bars":16}' }] } },
+  { type: 'result', subtype: 'success', is_error: false, result: 'CodeBuddy checked 16 bars.' },
+]) process.stdout.write(JSON.stringify(l) + '\\n');
+`,
+  );
+
+  // 4. iFlow CLI (.iflow/settings.json + plain stdout)
+  const iflowCapture = join(root, 'iflow-capture.json');
+  const fakeIflow = await writeFakeCli(
+    root,
+    'fake-iflow',
+    `const { readFileSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const settings = JSON.parse(readFileSync(join(process.cwd(), '.iflow', 'settings.json'), 'utf8'));
+writeFileSync(${JSON.stringify(iflowCapture)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), settings }));
+process.stdout.write('iFlow reviewed the groove.\\n');
+`,
+  );
+
+  // 5. Qoder CLI (.qoder/settings.json + .mcp.json + stream-json)
+  const qoderCapture = join(root, 'qoder-capture.json');
+  const fakeQoder = await writeFakeCli(
+    root,
+    'fake-qodercli',
+    `const { readFileSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const settings = JSON.parse(readFileSync(join(process.cwd(), '.qoder', 'settings.json'), 'utf8'));
+const dotMcp = JSON.parse(readFileSync(join(process.cwd(), '.mcp.json'), 'utf8'));
+writeFileSync(${JSON.stringify(qoderCapture)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), settings, dotMcp }));
+for (const l of [
+  { type: 'tool_use', tool_id: 'qd1', tool_name: 'drumaio__get_workbench_state', parameters: {} },
+  { type: 'tool_result', tool_id: 'qd1', status: 'success', output: '{"bars":4}' },
+  { type: 'result', subtype: 'success', is_error: false, result: 'Qoder checked 4 bars.' },
+]) process.stdout.write(JSON.stringify(l) + '\\n');
+`,
+  );
+
+  try {
+    const agentSettings = createAgentSettings({ dataRoot, safeStorage: createMockSafeStorage() });
+    const events = [];
+    const runtime = createAgentRuntime({
+      agentSettings,
+      toolRegistry: { listTools: () => [], callTool: async () => ({}) },
+      skillsManager: { readSkill: async () => null },
+      mcpServer: {
+        getStatus: () => ({ running: true, url: 'http://127.0.0.1:43230/mcp', token: 'tok-cn' }),
+        start: async () => {},
+      },
+      codeRoot,
+      dataRoot,
+      execPath: process.execPath,
+      emitEvent: (ev) => events.push(ev),
+    });
+
+    // Qwen
+    await agentSettings.write({ provider: 'local-cli', cliPreset: 'qwen', cliCommand: fakeQwen, cliArgs: '' });
+    const qwenRes = await runtime.sendMessage({ runId: 'qwen-1', text: 'Check tempo' });
+    assert.equal(qwenRes.text, 'Qwen checked 112 BPM.');
+    const qwenCap = JSON.parse(await readFile(qwenCapture, 'utf8'));
+    assert.equal(qwenCap.argv[qwenCap.argv.indexOf('--output-format') + 1], 'stream-json');
+    assert.equal(qwenCap.argv[qwenCap.argv.indexOf('--allowed-mcp-server-names') + 1], 'drumaio');
+    assert.ok(qwenCap.argv.includes('--yolo'));
+    assert.equal(qwenCap.settings.mcpServers.drumaio.trust, true);
+    assert.equal(qwenCap.settings.mcpServers.drumaio.env.ELECTRON_RUN_AS_NODE, undefined);
+    await assert.rejects(access(qwenCap.cwd), { code: 'ENOENT' });
+    assert.ok(events.some((e) => e.runId === 'qwen-1' && e.type === 'tool-call' && e.tool === 'get_workbench_state'));
+
+    // Kimi
+    await agentSettings.write({ provider: 'local-cli', cliPreset: 'kimi', cliCommand: fakeKimi, cliArgs: '' });
+    const kimiRes = await runtime.sendMessage({ runId: 'kimi-1', text: 'List songs' });
+    assert.equal(kimiRes.text, 'Kimi found Rock1.');
+    const kimiCap = JSON.parse(await readFile(kimiCapture, 'utf8'));
+    assert.ok(kimiCap.argv.includes('--print'));
+    assert.equal(kimiCap.argv[kimiCap.argv.indexOf('--output-format') + 1], 'stream-json');
+    assert.ok(kimiCap.argv.includes('--mcp-config-file'));
+    assert.equal(kimiCap.mcpCfg.mcpServers.drumaio.env.ELECTRON_RUN_AS_NODE, undefined);
+    assert.equal(kimiCap.mcpCfg.mcpServers.drumaio.env.DRUMAIO_MCP_TOKEN, 'tok-cn');
+    assert.ok(events.some((e) => e.runId === 'kimi-1' && e.type === 'tool-call' && e.tool === 'list_songs'));
+    assert.ok(events.some((e) => e.runId === 'kimi-1' && e.type === 'tool-result' && e.tool === 'list_songs' && e.ok === true));
+    assert.equal(
+      events.some((e) => e.runId === 'kimi-1' && e.type === 'assistant-delta' && e.text.includes('session.resume_hint')),
+      false,
+    );
+
+    // CodeBuddy
+    await agentSettings.write({ provider: 'local-cli', cliPreset: 'codebuddy', cliCommand: fakeCodebuddy, cliArgs: '' });
+    const cbRes = await runtime.sendMessage({ runId: 'cb-1', text: 'Check bars' });
+    assert.equal(cbRes.text, 'CodeBuddy checked 16 bars.');
+    const cbCap = JSON.parse(await readFile(codebuddyCapture, 'utf8'));
+    assert.equal(cbCap.argv[cbCap.argv.indexOf('--permission-mode') + 1], 'dontAsk');
+    assert.equal(cbCap.argv[cbCap.argv.indexOf('--allowedTools') + 1], 'mcp__drumaio__*');
+    assert.ok(cbCap.argv.includes('--mcp-config'));
+    assert.equal(cbCap.argv[cbCap.argv.indexOf('--output-format') + 1], 'stream-json');
+    assert.equal(cbCap.mcpCfg.mcpServers.drumaio.env.ELECTRON_RUN_AS_NODE, undefined);
+    assert.ok(events.some((e) => e.runId === 'cb-1' && e.type === 'tool-call' && e.tool === 'get_workbench_state'));
+
+    // iFlow
+    await agentSettings.write({ provider: 'local-cli', cliPreset: 'iflow', cliCommand: fakeIflow, cliArgs: '' });
+    const iflowRes = await runtime.sendMessage({ runId: 'iflow-1', text: 'Review groove' });
+    assert.equal(iflowRes.text, 'iFlow reviewed the groove.');
+    const iflowCap = JSON.parse(await readFile(iflowCapture, 'utf8'));
+    assert.ok(iflowCap.argv.includes('-p'));
+    assert.ok(iflowCap.argv.includes('--yolo'));
+    assert.equal(iflowCap.settings.mcpServers.drumaio.trust, true);
+    assert.equal(iflowCap.settings.mcpServers.drumaio.env.ELECTRON_RUN_AS_NODE, undefined);
+    await assert.rejects(access(iflowCap.cwd), { code: 'ENOENT' });
+
+    // Qoder CLI
+    await agentSettings.write({ provider: 'local-cli', cliPreset: 'qodercli', cliCommand: fakeQoder, cliArgs: '' });
+    const qoderRes = await runtime.sendMessage({ runId: 'qoder-1', text: 'Check score' });
+    assert.equal(qoderRes.text, 'Qoder checked 4 bars.');
+    const qoderCap = JSON.parse(await readFile(qoderCapture, 'utf8'));
+    assert.equal(qoderCap.argv[qoderCap.argv.indexOf('--output-format') + 1], 'stream-json');
+    assert.ok(qoderCap.argv.includes('--yolo'));
+    assert.equal(qoderCap.settings.mcpServers.drumaio.env.ELECTRON_RUN_AS_NODE, undefined);
+    assert.equal(qoderCap.dotMcp.mcpServers.drumaio.env.DRUMAIO_MCP_TOKEN, 'tok-cn');
+    await assert.rejects(access(qoderCap.cwd), { code: 'ENOENT' });
+    assert.ok(events.some((e) => e.runId === 'qoder-1' && e.type === 'tool-call' && e.tool === 'get_workbench_state'));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('local-cli agy preset injects workspace MCP plugin + AGENTS.md rules and parses Antigravity stream-json events', async () => {
+  const { createAgentSettings } = require('../desktop/agent-settings.cjs');
+  const { createAgentRuntime } = require('../desktop/agent-runtime.cjs');
+  const root = await mkdtemp(join(tmpdir(), 'drumaio-agent-agy-'));
+  const dataRoot = join(root, 'data');
+  const codeRoot = join(root, 'code');
+  await mkdir(dataRoot, { recursive: true });
+  await mkdir(join(codeRoot, 'desktop'), { recursive: true });
+  await writeFile(join(codeRoot, 'desktop', 'mcp-stdio.cjs'), '// stub');
+
+  const agyCapture = join(root, 'agy-capture.json');
+  const fakeAgy = await writeFakeCli(
+    root,
+    'fake-agy',
+    `const { readFileSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const pluginDir = join(process.cwd(), '.agents', 'plugins', 'drumaio');
+const pluginJson = JSON.parse(readFileSync(join(pluginDir, 'plugin.json'), 'utf8'));
+const mcpConfig = JSON.parse(readFileSync(join(pluginDir, 'mcp_config.json'), 'utf8'));
+const rulesMd = readFileSync(join(pluginDir, 'rules', 'AGENTS.md'), 'utf8');
+writeFileSync(${JSON.stringify(agyCapture)}, JSON.stringify({
+  argv: process.argv.slice(2),
+  cwd: process.cwd(),
+  pluginJson,
+  mcpConfig,
+  rulesMd,
+}));
+for (const l of [
+  { event: 'init', conversation_id: 'conv-1', init: { cwd: process.cwd() } },
+  { event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'agent_response' } },
+  { event: 'step_update', step_update: { step_index: 2, state: 'ACTIVE', step_type: 'tool', tool_name: 'call_mcp_tool', tool_info: { name: 'call_mcp_tool', parameters: { ServerName: 'drumaio_drumaio', ToolName: 'get_workbench_state', Arguments: { includeBars: true } } } } },
+  { event: 'step_update', step_update: { step_index: 2, state: 'DONE', step_type: 'tool', tool_name: 'call_mcp_tool', tool_info: { name: 'call_mcp_tool', parameters: { ServerName: 'drumaio_drumaio', ToolName: 'get_workbench_state', Arguments: { includeBars: true } }, output: '{"song":"RockAgy","bpm":124}' } } },
+  { event: 'step_update', step_update: { step_index: 3, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'RockAgy is ' } },
+  { event: 'step_update', step_update: { step_index: 3, state: 'DONE', step_type: 'agent_response', text_delta: '124 BPM.' } },
+  { event: 'result', result: { conversation_id: 'conv-1', status: 'SUCCESS', response: 'RockAgy is 124 BPM.\\n' } },
+]) process.stdout.write(JSON.stringify(l) + '\\n');
+`,
+  );
+
+  try {
+    const agentSettings = createAgentSettings({ dataRoot, safeStorage: createMockSafeStorage() });
+    await agentSettings.write({
+      provider: 'local-cli',
+      cliPreset: 'agy',
+      cliCommand: fakeAgy,
+      cliArgs: '',
+      activeSkills: ['drum-score-review'],
+    });
+
+    const events = [];
+    const runtime = createAgentRuntime({
+      agentSettings,
+      toolRegistry: { listTools: () => [], callTool: async () => ({}) },
+      skillsManager: {
+        readSkill: async (id) => ({ id, name: id, content: 'SKILL_AGY_MARKER' }),
+      },
+      mcpServer: {
+        getStatus: () => ({ running: true, url: 'http://127.0.0.1:43240/mcp', token: 'tok-agy' }),
+        start: async () => {},
+      },
+      codeRoot,
+      dataRoot,
+      execPath: process.execPath,
+      emitEvent: (ev) => events.push(ev),
+    });
+
+    const res = await runtime.sendMessage({ runId: 'agy-1', text: 'Check tempo in 4/4' });
+    assert.equal(res.text, 'RockAgy is 124 BPM.');
+
+    const cap = JSON.parse(await readFile(agyCapture, 'utf8'));
+    assert.equal(cap.argv[0], '-p');
+    assert.equal(cap.argv[1], 'Check tempo in 4/4');
+    assert.equal(cap.argv[cap.argv.indexOf('--output-format') + 1], 'stream-json');
+    assert.ok(cap.argv.includes('--dangerously-skip-permissions'));
+    assert.ok(cap.argv.includes('--disable-slash-commands'));
+    assert.equal(cap.pluginJson.name, 'drumaio');
+    assert.equal(cap.mcpConfig.mcpServers.drumaio.env.ELECTRON_RUN_AS_NODE, undefined);
+    assert.equal(cap.mcpConfig.mcpServers.drumaio.env.DRUMAIO_MCP_TOKEN, 'tok-agy');
+    assert.match(cap.rulesMd, /SKILL_AGY_MARKER/);
+    assert.match(cap.rulesMd, /edit_cells/);
+
+    // Temp cwd for agy must be cleaned up
+    await assert.rejects(access(cap.cwd), { code: 'ENOENT' });
+
+    // Streamed deltas and unwrapped MCP tool call/result events
+    const deltas = events.filter((e) => e.runId === 'agy-1' && e.type === 'assistant-delta');
+    assert.equal(deltas.map((d) => d.text).join(''), 'RockAgy is 124 BPM.');
+    const tc = events.find((e) => e.runId === 'agy-1' && e.type === 'tool-call');
+    assert.ok(tc);
+    assert.equal(tc.tool, 'get_workbench_state');
+    assert.deepEqual(tc.args, { includeBars: true });
+    const tr = events.find((e) => e.runId === 'agy-1' && e.type === 'tool-result');
+    assert.ok(tr);
+    assert.equal(tr.tool, 'get_workbench_state');
+    assert.equal(tr.ok, true);
+    assert.deepEqual(tr.result, { song: 'RockAgy', bpm: 124 });
   } finally {
     await rm(root, { recursive: true, force: true });
   }

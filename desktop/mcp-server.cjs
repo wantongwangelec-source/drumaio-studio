@@ -4,6 +4,7 @@ const http = require('node:http');
 const { randomBytes, timingSafeEqual } = require('node:crypto');
 const { chmod, mkdir, rename, rm, writeFile } = require('node:fs/promises');
 const { join, resolve } = require('node:path');
+const { resolveMcpStdioSpec } = require('./mcp-launcher.cjs');
 
 const PROTOCOL_VERSION = '2025-03-26';
 const SERVER_INFO = { name: 'drumaio-studio', version: '0.3.0' };
@@ -124,16 +125,21 @@ function createMcpServer({
     const stdioScript = isPackaged
       ? join(resolvedRoot, 'build', 'mcp-stdio.cjs')
       : join(resolvedRoot, 'desktop', 'mcp-stdio.cjs');
+    const stdioSpec = resolveMcpStdioSpec({
+      execPath: execPath || process.execPath,
+      stdioScript,
+      dataRoot,
+    });
     const env = {
-      ELECTRON_RUN_AS_NODE: '1',
+      ...(stdioSpec.needsElectronEnv ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
       ...(dataRoot ? { DRUMAIO_DATA_DIR: dataRoot } : {}),
     };
     return {
       mcpServers: {
         drumaio: {
-          command: execPath || process.execPath,
-          args: [stdioScript],
-          env,
+          command: stdioSpec.command,
+          args: stdioSpec.args,
+          ...(Object.keys(env).length > 0 ? { env } : {}),
         },
       },
     };

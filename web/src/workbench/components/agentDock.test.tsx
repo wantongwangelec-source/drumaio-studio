@@ -56,7 +56,10 @@ function createDefaultUIState(): WorkspaceUIState {
   };
 }
 
-function createMockBridge() {
+function createMockBridge(overrides?: {
+  settings?: Partial<AgentPublicSettings>;
+  detectedClis?: DetectedLocalCli[];
+}) {
   let currentUI = createDefaultUIState();
   let currentSettings: AgentPublicSettings = {
     provider: "openai-compatible",
@@ -68,6 +71,7 @@ function createMockBridge() {
     cliArgs: "",
     mcpEnabled: true,
     activeSkills: ["drum-score-review"],
+    ...overrides?.settings,
   };
   let currentPolicy: AgentPolicyState = {
     rules: {
@@ -131,7 +135,7 @@ function createMockBridge() {
       summary: "Inspected DemoBeat",
     },
   ];
-  const clis: DetectedLocalCli[] = [
+  const clis: DetectedLocalCli[] = overrides?.detectedClis ?? [
     { id: "claude", available: true, command: "/usr/local/bin/claude" },
     { id: "codex", available: false, command: "" },
     { id: "gemini", available: true, command: "/usr/local/bin/gemini" },
@@ -389,14 +393,19 @@ describe("AgentDock", () => {
     const providerSelect = screen.getByLabelText("Provider");
     fireEvent.change(providerSelect, { target: { value: "local-cli" } });
 
+    // Only installed CLIs (claude, gemini) appear; uninstalled CLIs (codex, opencode) are hidden
     expect(screen.getAllByText("claude").length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("Available").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText("codex")).not.toBeInTheDocument();
+    expect(screen.queryByText("opencode")).not.toBeInTheDocument();
+    expect(screen.queryByText("Not Found")).not.toBeInTheDocument();
     // Optional custom CLI fields stay tucked behind Advanced toggle until needed
     expect(screen.queryByLabelText(/Custom Command/i)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Advanced/i }));
     expect(screen.getByLabelText(/Custom Command/i)).toBeInTheDocument();
 
-    const presetSelect = screen.getByLabelText("CLI Preset");
+    const presetSelect = screen.getByLabelText("CLI Preset") as HTMLSelectElement;
+    expect(Array.from(presetSelect.options).map((o) => o.value)).toEqual(["claude", "gemini", "custom"]);
     fireEvent.change(presetSelect, { target: { value: "gemini" } });
 
     fireEvent.click(screen.getByRole("button", { name: "Save Settings" }));
@@ -696,8 +705,18 @@ describe("AgentDock", () => {
     // Prompt preview stays collapsed by default
     expect(container.querySelector("pre.wb-pre")).toBeNull();
 
-    // Click one-click Copy Prompt button
+    // One-click Copy Prompt, Copy Config, and Stop MCP action buttons sit at the bottom of the MCP card (below status/preview)
+    const statusBadge = screen.getByText("运行中");
+    const previewPromptBtn = screen.getByRole("button", { name: /预览 Prompt/i });
     const copyPromptBtn = screen.getByRole("button", { name: /一键复制 Prompt/i });
+    const copyConfigBtn = screen.getByRole("button", { name: /复制配置/i });
+    const stopMcpBtn = screen.getByRole("button", { name: /停止服务/i });
+    expect(statusBadge.compareDocumentPosition(copyPromptBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(previewPromptBtn.compareDocumentPosition(copyPromptBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(previewPromptBtn.compareDocumentPosition(copyConfigBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(previewPromptBtn.compareDocumentPosition(stopMcpBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // Click one-click Copy Prompt button
     fireEvent.click(copyPromptBtn);
 
     await waitFor(() => {
@@ -814,5 +833,77 @@ describe("AgentDock", () => {
         body: "Verify pocket feel.",
       });
     });
+  });
+
+  it("Chat tab in External MCP mode shows bottom guidance and a button that jumps directly to Connect & Safety tab", async () => {
+    const { bridge } = createMockBridge({
+      settings: {
+        provider: "external-mcp",
+      },
+    });
+    render(<AgentDock lang="zh" bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(bridge.readAgentSettings).toHaveBeenCalled();
+    });
+
+    // External MCP mode stays on Chat tab initially and shows bottom guidance + direct jump button
+    expect(screen.getByRole("tab", { name: "对话 Agent" })).toHaveAttribute("aria-selected", "true");
+    const composerWrap = document.querySelector(".wb-agent-composer-wrap") as HTMLElement;
+    expect(composerWrap).toBeInTheDocument();
+    expect(within(composerWrap).getByText(/复制配置或一键 Prompt/)).toBeInTheDocument();
+
+    const jumpBtn = within(composerWrap).getByRole("button", { name: /前往连接与权限|MCP 连接/i });
+    fireEvent.click(jumpBtn);
+
+    expect(screen.getByRole("tab", { name: "连接与权限" })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByRole("button", { name: /一键复制 Prompt/i })).toBeInTheDocument();
+  });
+
+  it("Local CLI config displays detected Chinese CLIs, hides uninstalled CLIs, and handles zero detected CLIs gracefully", async () => {
+    const { bridge } = createMockBridge({
+      settings: {
+        provider: "local-cli",
+        cliPreset: "qwen",
+      },
+      detectedClis: [
+        { id: "claude", available: false, command: "" },
+        { id: "codex", available: false, command: "" },
+        { id: "agy", available: true, command: "/Users/demo/.local/bin/agy" },
+        { id: "gemini", available: false, command: "" },
+        { id: "opencode", available: false, command: "" },
+        { id: "qwen", available: true, command: "/opt/homebrew/bin/qwen" },
+        { id: "kimi", available: true, command: "/Users/demo/.local/bin/kimi" },
+        { id: "codebuddy", available: false, command: "" },
+        { id: "iflow", available: false, command: "" },
+        { id: "qodercli", available: false, command: "" },
+      ],
+    });
+    render(<AgentDock lang="zh" bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(bridge.detectLocalClis).toHaveBeenCalled();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "配置" }));
+    expect(screen.getAllByText("agy").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("qwen").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("kimi").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText("claude")).not.toBeInTheDocument();
+    expect(screen.queryByText("codebuddy")).not.toBeInTheDocument();
+    expect(screen.queryByText("未检测到")).not.toBeInTheDocument();
+
+    const presetSelect = screen.getByLabelText("CLI 预设") as HTMLSelectElement;
+    expect(Array.from(presetSelect.options).map((o) => o.value)).toEqual(["agy", "qwen", "kimi", "custom"]);
+
+    // When zero CLIs are installed, show clean hint and keep custom option
+    vi.mocked(bridge.detectLocalClis!).mockResolvedValueOnce([
+      { id: "claude", available: false, command: "" },
+      { id: "qwen", available: false, command: "" },
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    expect(await screen.findByText(/暂未检测到已安装的本地 CLI/)).toBeInTheDocument();
+    expect(document.querySelectorAll(".wb-cli-chip").length).toBe(0);
+    expect(Array.from(presetSelect.options).map((o) => o.value)).toEqual(["custom"]);
   });
 });

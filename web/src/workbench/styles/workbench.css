@@ -3232,6 +3232,43 @@ button.wb-brand-title:hover:not(:disabled) {
   box-shadow: 0 0 0 2px var(--accent-glow);
 }
 
+.wb-agent-composer.is-mcp-only {
+  background: color-mix(in srgb, var(--color-primary) 5%, var(--ui-surface-elevated));
+  border-color: color-mix(in srgb, var(--color-primary) 30%, var(--ui-border-subtle));
+}
+
+.wb-agent-mcp-notice {
+  padding: 2px 2px 4px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--color-text-secondary);
+}
+
+.wb-agent-mcp-notice-text {
+  display: block;
+}
+
+.wb-agent-mcp-jump-btn {
+  white-space: nowrap;
+}
+
+.wb-agent-mcp-url {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+}
+
+.wb-agent-mcp-actions {
+  padding-top: 8px !important;
+  margin-top: 2px;
+  border-top: 1px solid var(--ui-border-subtle);
+  flex-wrap: wrap;
+}
+
 .wb-agent-composer textarea {
   border: none;
   background: transparent;
