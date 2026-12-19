@@ -172,12 +172,14 @@ export interface DetectedLocalCli {
 export interface AgentChatEvent {
   runId: string;
   type: "status" | "tool-call" | "tool-result" | "assistant-delta" | "assistant-message" | "error" | "done";
+  callId?: string;
   status?: string;
   tool?: string;
   args?: unknown;
   ok?: boolean;
   result?: unknown;
   error?: string;
+  details?: string;
   text?: string;
 }
 

@@ -636,3 +636,301 @@ test('detectLocalClis discovers CLIs in user/package-manager directories even wh
     await rm(fakeHome, { recursive: true, force: true });
   }
 });
+
+test('local-cli claude preset overrides auto mode, restricts tools to drumaio MCP, parses stream-json, and isolates stderr', async () => {
+  const { createAgentSettings } = require('../desktop/agent-settings.cjs');
+  const { createAgentRuntime } = require('../desktop/agent-runtime.cjs');
+  const root = await mkdtemp(join(tmpdir(), 'drumaio-agent-claude-'));
+  const dataRoot = join(root, 'data');
+  const codeRoot = join(root, 'code');
+  await mkdir(dataRoot, { recursive: true });
+  await mkdir(join(codeRoot, 'desktop'), { recursive: true });
+  await writeFile(join(codeRoot, 'desktop', 'mcp-stdio.cjs'), '// stub');
+
+  const fakeClaudePath = join(root, 'fake-claude');
+  const capturedPath = join(root, 'captured-argv.json');
+  await writeFile(
+    fakeClaudePath,
+    `#!/usr/bin/env node
+const { writeFileSync } = require('node:fs');
+writeFileSync(${JSON.stringify(capturedPath)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }));
+process.stderr.write('[claude-code:unrecognized_model] {"model":"glm-5.4","query_source":"sdk"}\\n');
+const lines = [
+  { type: 'system', subtype: 'init', tools: ['mcp__drumaio__get_workbench_state'] },
+  { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } } },
+  { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tu_1', name: 'mcp__drumaio__get_workbench_state', input: { includeBars: true } }] } },
+  { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tu_1', content: [{ type: 'text', text: '{"song":"Rock1","bpm":120}' }] }] } },
+  { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Bar 1 ' } } },
+  { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'is 120 BPM.' } } },
+  { type: 'result', subtype: 'success', is_error: false, result: 'Bar 1 is 120 BPM.' },
+];
+for (const line of lines) {
+  process.stdout.write(JSON.stringify(line) + '\\n');
+}
+`,
+    'utf8',
+  );
+  await chmod(fakeClaudePath, 0o755);
+
+  try {
+    const agentSettings = createAgentSettings({ dataRoot, safeStorage: createMockSafeStorage() });
+    await agentSettings.write({
+      provider: 'local-cli',
+      cliPreset: 'claude',
+      cliCommand: fakeClaudePath,
+      cliArgs: '',
+      activeSkills: ['drum-score-review'],
+    });
+
+    const events = [];
+    const runtime = createAgentRuntime({
+      agentSettings,
+      toolRegistry: { listTools: () => [], callTool: async () => ({}) },
+      skillsManager: {
+        readSkill: async (id) => ({ id, name: id, content: 'SKILL_CLAUDE_MARKER' }),
+      },
+      mcpServer: {
+        getStatus: () => ({ running: true, url: 'http://127.0.0.1:43220/mcp', token: 'tok-claude' }),
+        start: async () => {},
+      },
+      codeRoot,
+      dataRoot,
+      execPath: process.execPath,
+      emitEvent: (ev) => events.push(ev),
+    });
+
+    const res = await runtime.sendMessage({ runId: 'claude-run-1', text: 'Check bar 1' });
+    assert.equal(res.text, 'Bar 1 is 120 BPM.');
+
+    const captured = JSON.parse(await readFile(capturedPath, 'utf8'));
+    const argv = captured.argv;
+    assert.ok(argv.includes('--permission-mode'));
+    assert.equal(argv[argv.indexOf('--permission-mode') + 1], 'dontAsk');
+    assert.ok(argv.includes('--tools'));
+    assert.equal(argv[argv.indexOf('--tools') + 1], '');
+    assert.ok(argv.includes('--allowedTools'));
+    assert.equal(argv[argv.indexOf('--allowedTools') + 1], 'mcp__drumaio__*');
+    assert.ok(argv.includes('--strict-mcp-config'));
+    assert.ok(argv.includes('--mcp-config'));
+    assert.ok(argv.includes('--no-session-persistence'));
+    assert.equal(argv[argv.indexOf('--output-format') + 1], 'stream-json');
+    assert.ok(argv.includes('--verbose'));
+    assert.ok(argv.includes('--include-partial-messages'));
+    assert.ok(argv.includes('--append-system-prompt'));
+    assert.ok(argv[argv.indexOf('--append-system-prompt') + 1].includes('SKILL_CLAUDE_MARKER'));
+
+    // Stderr must NEVER appear in assistant deltas or final message
+    const deltas = events.filter((e) => e.type === 'assistant-delta');
+    assert.equal(deltas.map((d) => d.text).join(''), 'Bar 1 is 120 BPM.');
+    assert.equal(deltas.some((d) => d.text.includes('unrecognized_model')), false);
+
+    // Structured tool events have normalized tool names
+    const toolCall = events.find((e) => e.type === 'tool-call');
+    assert.ok(toolCall);
+    assert.equal(toolCall.tool, 'get_workbench_state');
+    assert.deepEqual(toolCall.args, { includeBars: true });
+
+    const toolResult = events.find((e) => e.type === 'tool-result');
+    assert.ok(toolResult);
+    assert.equal(toolResult.tool, 'get_workbench_state');
+    assert.equal(toolResult.ok, true);
+    assert.deepEqual(toolResult.result, { song: 'Rock1', bpm: 120 });
+
+    assert.ok(events.some((e) => e.type === 'status' && e.status === 'thinking'));
+    assert.ok(events.some((e) => e.type === 'status' && e.status === 'calling-tool'));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('local-cli codex, gemini, and opencode presets inject Drumaio MCP config and parse JSON streams', async () => {
+  const { createAgentSettings } = require('../desktop/agent-settings.cjs');
+  const { createAgentRuntime } = require('../desktop/agent-runtime.cjs');
+  const root = await mkdtemp(join(tmpdir(), 'drumaio-agent-presets-'));
+  const dataRoot = join(root, 'data');
+  const codeRoot = join(root, 'code');
+  await mkdir(dataRoot, { recursive: true });
+  await mkdir(join(codeRoot, 'desktop'), { recursive: true });
+  await writeFile(join(codeRoot, 'desktop', 'mcp-stdio.cjs'), '// stub');
+
+  // 1. Fake Codex CLI
+  const fakeCodex = join(root, 'fake-codex');
+  const codexCapture = join(root, 'codex-capture.json');
+  await writeFile(
+    fakeCodex,
+    `#!/usr/bin/env node
+const { writeFileSync } = require('node:fs');
+writeFileSync(${JSON.stringify(codexCapture)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }));
+process.stderr.write('Reading additional input from stdin. Close stdin to start the turn.\\n');
+const lines = [
+  { type: 'thread.started', thread_id: 't1' },
+  { type: 'turn.started' },
+  { type: 'item.started', item: { id: 'it1', type: 'mcp_tool_call', server: 'drumaio', tool: 'list_songs', arguments: {} } },
+  { type: 'item.completed', item: { id: 'it1', type: 'mcp_tool_call', server: 'drumaio', tool: 'list_songs', status: 'completed', result: ['BeatA'] } },
+  { type: 'item.completed', item: { id: 'it2', type: 'agent_message', text: 'Found 1 song: BeatA.' } },
+  { type: 'turn.completed' },
+];
+for (const l of lines) process.stdout.write(JSON.stringify(l) + '\\n');
+`,
+    'utf8',
+  );
+  await chmod(fakeCodex, 0o755);
+
+  // 2. Fake Gemini CLI
+  const fakeGemini = join(root, 'fake-gemini');
+  const geminiCapture = join(root, 'gemini-capture.json');
+  await writeFile(
+    fakeGemini,
+    `#!/usr/bin/env node
+const { readFileSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const settings = JSON.parse(readFileSync(join(process.cwd(), '.gemini', 'settings.json'), 'utf8'));
+writeFileSync(${JSON.stringify(geminiCapture)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), settings }));
+process.stderr.write('Warning: Basic terminal detected (TERM=dumb).\\n');
+const lines = [
+  { type: 'init', session_id: 'g1' },
+  { type: 'tool_use', tool_id: 'gt1', tool_name: 'drumaio__get_workbench_state', parameters: {} },
+  { type: 'tool_result', tool_id: 'gt1', status: 'success', output: '{"bpm":95}' },
+  { type: 'message', role: 'assistant', content: 'Tempo is 95 BPM.', delta: true },
+  { type: 'result', status: 'success' },
+];
+for (const l of lines) process.stdout.write(JSON.stringify(l) + '\\n');
+`,
+    'utf8',
+  );
+  await chmod(fakeGemini, 0o755);
+
+  // 3. Fake OpenCode CLI
+  const fakeOpencode = join(root, 'fake-opencode');
+  const opencodeCapture = join(root, 'opencode-capture.json');
+  await writeFile(
+    fakeOpencode,
+    `#!/usr/bin/env node
+const { writeFileSync } = require('node:fs');
+const oc = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}');
+writeFileSync(${JSON.stringify(opencodeCapture)}, JSON.stringify({ argv: process.argv.slice(2), config: oc }));
+const lines = [
+  { type: 'tool_use', part: { callID: 'oc1', tool: 'drumaio_get_workbench_state', state: { status: 'completed', input: {}, output: '{"bars":8}' } } },
+  { type: 'text', part: { text: 'Score has 8 bars.' } },
+];
+for (const l of lines) process.stdout.write(JSON.stringify(l) + '\\n');
+`,
+    'utf8',
+  );
+  await chmod(fakeOpencode, 0o755);
+
+  try {
+    const agentSettings = createAgentSettings({ dataRoot, safeStorage: createMockSafeStorage() });
+    const events = [];
+    const runtime = createAgentRuntime({
+      agentSettings,
+      toolRegistry: { listTools: () => [], callTool: async () => ({}) },
+      skillsManager: { readSkill: async () => null },
+      mcpServer: {
+        getStatus: () => ({ running: true, url: 'http://127.0.0.1:43221/mcp', token: 'tok-preset' }),
+        start: async () => {},
+      },
+      codeRoot,
+      dataRoot,
+      execPath: process.execPath,
+      emitEvent: (ev) => events.push(ev),
+    });
+
+    // Codex
+    await agentSettings.write({ provider: 'local-cli', cliPreset: 'codex', cliCommand: fakeCodex, cliArgs: '' });
+    const codexRes = await runtime.sendMessage({ runId: 'codex-1', text: 'List songs' });
+    assert.equal(codexRes.text, 'Found 1 song: BeatA.');
+    const codexCap = JSON.parse(await readFile(codexCapture, 'utf8'));
+    assert.equal(codexCap.argv[0], 'exec');
+    assert.ok(codexCap.argv.includes('--json'));
+    assert.ok(codexCap.argv.includes('--skip-git-repo-check'));
+    assert.ok(codexCap.argv.some((a) => a.startsWith('mcp_servers.drumaio.command=')));
+    assert.ok(codexCap.argv.some((a) => a.startsWith('mcp_servers.drumaio.env=')));
+    assert.ok(events.some((e) => e.runId === 'codex-1' && e.type === 'tool-call' && e.tool === 'list_songs'));
+    assert.ok(events.some((e) => e.runId === 'codex-1' && e.type === 'tool-result' && e.tool === 'list_songs' && e.ok === true));
+
+    // Gemini
+    await agentSettings.write({ provider: 'local-cli', cliPreset: 'gemini', cliCommand: fakeGemini, cliArgs: '' });
+    const geminiRes = await runtime.sendMessage({ runId: 'gemini-1', text: 'Check tempo' });
+    assert.equal(geminiRes.text, 'Tempo is 95 BPM.');
+    const geminiCap = JSON.parse(await readFile(geminiCapture, 'utf8'));
+    assert.ok(geminiCap.argv.includes('-o'));
+    assert.equal(geminiCap.argv[geminiCap.argv.indexOf('-o') + 1], 'stream-json');
+    assert.equal(geminiCap.settings.mcpServers.drumaio.trust, true);
+    assert.equal(geminiCap.settings.mcpServers.drumaio.env.DRUMAIO_MCP_TOKEN, 'tok-preset');
+    // Temp cwd for gemini must be cleaned up
+    await assert.rejects(access(geminiCap.cwd), { code: 'ENOENT' });
+    assert.ok(events.some((e) => e.runId === 'gemini-1' && e.type === 'tool-call' && e.tool === 'get_workbench_state'));
+
+    // OpenCode
+    await agentSettings.write({ provider: 'local-cli', cliPreset: 'opencode', cliCommand: fakeOpencode, cliArgs: '' });
+    const ocRes = await runtime.sendMessage({ runId: 'opencode-1', text: 'Count bars' });
+    assert.equal(ocRes.text, 'Score has 8 bars.');
+    const ocCap = JSON.parse(await readFile(opencodeCapture, 'utf8'));
+    assert.equal(ocCap.argv[0], 'run');
+    assert.ok(ocCap.argv.includes('--format'));
+    assert.equal(ocCap.argv[ocCap.argv.indexOf('--format') + 1], 'json');
+    assert.equal(ocCap.config.mcp.servers.drumaio.type, 'local');
+    assert.equal(ocCap.config.mcp.servers.drumaio.environment.DRUMAIO_MCP_TOKEN, 'tok-preset');
+    assert.equal(ocCap.config.mcp.servers.drumaio.disabled, false);
+    assert.ok(events.some((e) => e.runId === 'opencode-1' && e.type === 'tool-result' && e.ok === true));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('local-cli strips benign stderr noise on failure and keeps stderr out of assistant deltas', async () => {
+  const { createAgentSettings } = require('../desktop/agent-settings.cjs');
+  const { createAgentRuntime } = require('../desktop/agent-runtime.cjs');
+  const root = await mkdtemp(join(tmpdir(), 'drumaio-agent-clierr-'));
+  const dataRoot = join(root, 'data');
+  const codeRoot = join(root, 'code');
+  await mkdir(dataRoot, { recursive: true });
+  await mkdir(join(codeRoot, 'desktop'), { recursive: true });
+  await writeFile(join(codeRoot, 'desktop', 'mcp-stdio.cjs'), '// stub');
+
+  const failCodex = join(root, 'fail-codex');
+  await writeFile(
+    failCodex,
+    `#!/usr/bin/env node
+process.stderr.write('[claude-code:unrecognized_model] {"model":"glm-5.4"}\\nReading additional input from stdin. Close stdin to start the turn.\\n');
+process.stdout.write(JSON.stringify({ type: 'turn.failed', error: { message: 'Usage limit reached' } }) + '\\n');
+process.exit(1);
+`,
+    'utf8',
+  );
+  await chmod(failCodex, 0o755);
+
+  try {
+    const agentSettings = createAgentSettings({ dataRoot, safeStorage: createMockSafeStorage() });
+    await agentSettings.write({
+      provider: 'local-cli',
+      cliPreset: 'codex',
+      cliCommand: failCodex,
+      cliArgs: '',
+    });
+
+    const events = [];
+    const runtime = createAgentRuntime({
+      agentSettings,
+      toolRegistry: { listTools: () => [], callTool: async () => ({}) },
+      skillsManager: { readSkill: async () => null },
+      mcpServer: {
+        getStatus: () => ({ running: true, url: 'http://127.0.0.1:43222/mcp', token: 'tok' }),
+        start: async () => {},
+      },
+      codeRoot,
+      dataRoot,
+      emitEvent: (ev) => events.push(ev),
+    });
+
+    await assert.rejects(runtime.sendMessage({ runId: 'err-clean-1', text: 'hi' }), /Usage limit reached/);
+    assert.equal(events.filter((e) => e.type === 'assistant-delta').length, 0);
+    const errEv = events.find((e) => e.type === 'error');
+    assert.ok(errEv);
+    assert.equal(errEv.error, 'Usage limit reached');
+    assert.ok(typeof errEv.details === 'string' && errEv.details.includes('unrecognized_model'));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

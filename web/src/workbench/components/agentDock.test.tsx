@@ -454,10 +454,133 @@ describe("AgentDock", () => {
     });
 
     expect(screen.getByText("Check bar 1 groove")).toBeInTheDocument();
-    expect(screen.getByText("tool-call")).toBeInTheDocument();
-    expect(screen.getByText("tool-result")).toBeInTheDocument();
-    expect(screen.getAllByText(/get_workbench_state/).length).toBe(2);
+    // Tool calls are grouped into a collapsible activity summary instead of raw flat blocks
+    const stepsToggle = screen.getByRole("button", { name: /1 tool|get_workbench_state/i });
+    expect(stepsToggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(stepsToggle);
+    expect(stepsToggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText(/includeBars/)).toBeInTheDocument();
+    expect(screen.getByText(/DemoBeat/)).toBeInTheDocument();
     expect(screen.getByText("Bar 1 has a standard rock beat at 120 BPM.")).toBeInTheDocument();
+  });
+
+  it("Chat tab aligns with desktop AI clients: Enter sends, Shift+Enter & IME stay composing, Stop cancels, Markdown renders, New Chat resets, and errors support Retry + Details", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const { bridge, emitEvent } = createMockBridge();
+    const pendingSend: { resolve?: (value: { runId: string; text?: string }) => void } = {};
+    vi.mocked(bridge.sendAgentMessage!).mockImplementation(
+      ({ runId }) =>
+        new Promise((resolve) => {
+          pendingSend.resolve = resolve;
+          void runId;
+        }),
+    );
+
+    const { container } = render(<AgentDock lang="en" bridge={bridge} />);
+    await waitFor(() => {
+      expect(bridge.readAgentSettings).toHaveBeenCalled();
+    });
+
+    const input = screen.getByLabelText("Agent Prompt") as HTMLTextAreaElement;
+
+    // Shift+Enter does NOT send
+    fireEvent.change(input, { target: { value: "Line 1" } });
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    expect(bridge.sendAgentMessage).not.toHaveBeenCalled();
+
+    // IME composing Enter does NOT send
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229, isComposing: true });
+    expect(bridge.sendAgentMessage).not.toHaveBeenCalled();
+
+    // Plain Enter sends immediately
+    fireEvent.change(input, { target: { value: "Review bar 1" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(bridge.sendAgentMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ text: "Review bar 1" }),
+      );
+    });
+
+    const runId1 = vi.mocked(bridge.sendAgentMessage!).mock.calls[0][0].runId!;
+
+    // Stop button appears while running and cancels active run
+    const stopBtn = screen.getByRole("button", { name: /Stop/i });
+    fireEvent.click(stopBtn);
+    await waitFor(() => {
+      expect(bridge.cancelAgentRun).toHaveBeenCalledWith(runId1);
+    });
+
+    // Stream structured Markdown assistant reply
+    act(() => {
+      emitEvent({
+        runId: runId1,
+        type: "assistant-message",
+        text: "## Bar 1 Summary\n\n- **Tempo**: `120 BPM`\n- Clean groove\n\n```json\n{\"bpm\": 120}\n```",
+      });
+      emitEvent({ runId: runId1, type: "done" });
+    });
+    pendingSend.resolve?.({ runId: runId1 });
+
+    await waitFor(() => {
+      expect(container.querySelector(".wb-agent-md h2, .wb-agent-md h3")).toBeInTheDocument();
+    });
+    expect(container.querySelector(".wb-agent-md strong")?.textContent).toBe("Tempo");
+    expect(container.querySelector(".wb-agent-md code")?.textContent).toBe("120 BPM");
+    expect(container.querySelector(".wb-agent-md pre code")?.textContent).toContain('"bpm": 120');
+
+    // Copy assistant message button copies raw markdown text
+    fireEvent.click(screen.getByRole("button", { name: /Copy message/i }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(
+        expect.stringContaining("## Bar 1 Summary"),
+      );
+    });
+
+    // Send a second message that fails with clean error + collapsible stderr details
+    vi.mocked(bridge.sendAgentMessage!).mockImplementationOnce(async ({ runId }) => {
+      emitEvent({
+        runId: runId!,
+        type: "error",
+        error: "Usage limit reached",
+        details: "[claude-code:unrecognized_model] raw diagnostic trace",
+      });
+      emitEvent({ runId: runId!, type: "done" });
+      return { runId: runId! };
+    });
+
+    fireEvent.change(input, { target: { value: "Try editing bar 2" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(await screen.findByText("Usage limit reached")).toBeInTheDocument();
+    // Raw diagnostic details stay collapsed until clicked
+    expect(screen.queryByText(/unrecognized_model/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Details/i }));
+    expect(screen.getByText(/unrecognized_model/)).toBeInTheDocument();
+
+    // Retry resends the failed turn's prompt
+    vi.mocked(bridge.sendAgentMessage!).mockImplementationOnce(async ({ runId }) => {
+      emitEvent({ runId: runId!, type: "assistant-message", text: "Bar 2 updated." });
+      emitEvent({ runId: runId!, type: "done" });
+      return { runId: runId! };
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Retry/i }));
+    await waitFor(() => {
+      expect(bridge.sendAgentMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ text: "Try editing bar 2" }),
+      );
+    });
+    expect(await screen.findByText("Bar 2 updated.")).toBeInTheDocument();
+
+    // New Chat clears transcript back to empty welcome state
+    fireEvent.click(screen.getByRole("button", { name: /New Chat/i }));
+    expect(screen.queryByText("Bar 2 updated.")).not.toBeInTheDocument();
+    expect(screen.getByText(/Try asking/i)).toBeInTheDocument();
   });
 
   it("Chat tab integrates AI UI customization prompts and inline revision rollback/reset when rev > 0", async () => {

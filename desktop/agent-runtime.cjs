@@ -3,7 +3,7 @@
 const { spawn, spawnSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { accessSync, constants: fsConstants, existsSync, readdirSync, statSync } = require('node:fs');
-const { mkdir, unlink, writeFile } = require('node:fs/promises');
+const { mkdir, rm, unlink, writeFile } = require('node:fs/promises');
 const { homedir } = require('node:os');
 const { delimiter, join } = require('node:path');
 
@@ -289,25 +289,412 @@ function splitCliArgs(input) {
   return tokens;
 }
 
-function resolvePresetArgs(preset, cliArgs, prompt, mcpConfigPath) {
+function normalizeCliToolName(rawName) {
+  const name = String(rawName || '').trim();
+  if (!name) return 'tool';
+  return name
+    .replace(/^mcp__drumaio__/i, '')
+    .replace(/^drumaio__/i, '')
+    .replace(/^drumaio:/i, '')
+    .replace(/^drumaio_/i, '');
+}
+
+const BENIGN_STDERR_PATTERNS = [
+  /^\[claude-code:unrecognized_model\]/i,
+  /^Reading additional input from stdin\. Close stdin to start the turn\.$/i,
+  /^Warning:\s*(Basic terminal detected|256-color support not detected)/i,
+  /^Ripgrep is not available\./i,
+  /^Loaded cached credentials\./i,
+];
+
+function filterBenignCliStderr(rawStderr) {
+  return String(rawStderr || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !BENIGN_STDERR_PATTERNS.some((re) => re.test(line)))
+    .join('\n');
+}
+
+function tryParseJsonString(value) {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return value;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return value;
+  }
+}
+
+function extractContentText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (item && typeof item === 'object' && typeof item.text === 'string') return item.text;
+        return '';
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+  if (content && typeof content === 'object' && typeof content.text === 'string') {
+    return content.text;
+  }
+  return '';
+}
+
+function formatPromptWithSystem(prompt, systemPrompt) {
+  if (!systemPrompt || !systemPrompt.trim()) {
+    return prompt;
+  }
+  return `<instructions>\n${systemPrompt.trim()}\n</instructions>\n\n${prompt}`;
+}
+
+function resolvePresetArgs(preset, cliArgs, prompt, mcpConfigPath, options = {}) {
   if (typeof cliArgs === 'string' && cliArgs.trim()) {
     return splitCliArgs(cliArgs).map((token) =>
       token.replaceAll('{{prompt}}', prompt).replaceAll('{{mcpConfig}}', mcpConfigPath),
     );
   }
+  const systemPrompt = options.systemPrompt || '';
   switch (preset) {
-    case 'claude':
-      return ['-p', prompt, '--mcp-config', mcpConfigPath, '--output-format', 'text'];
-    case 'codex':
-      return ['exec', prompt];
+    case 'claude': {
+      const args = [
+        '-p',
+        prompt,
+        '--permission-mode',
+        'dontAsk',
+        '--tools',
+        '',
+        '--allowedTools',
+        'mcp__drumaio__*',
+        '--strict-mcp-config',
+        '--mcp-config',
+        mcpConfigPath,
+        '--no-session-persistence',
+        '--output-format',
+        'stream-json',
+        '--verbose',
+        '--include-partial-messages',
+      ];
+      if (systemPrompt.trim()) {
+        args.push('--append-system-prompt', systemPrompt.trim());
+      }
+      return args;
+    }
+    case 'codex': {
+      const tomlStr = (v) => JSON.stringify(String(v));
+      const mcpEntry = options.mcpServerEntry;
+      const args = [
+        'exec',
+        '--skip-git-repo-check',
+        '--ephemeral',
+        '--json',
+        '-s',
+        'read-only',
+      ];
+      if (mcpEntry) {
+        const envPairs = Object.entries(mcpEntry.env || {})
+          .map(([k, v]) => `${tomlStr(k)} = ${tomlStr(v)}`)
+          .join(', ');
+        args.push(
+          '-c',
+          `mcp_servers.drumaio.command=${tomlStr(mcpEntry.command)}`,
+          '-c',
+          `mcp_servers.drumaio.args=[${(mcpEntry.args || []).map(tomlStr).join(', ')}]`,
+          '-c',
+          `mcp_servers.drumaio.env={ ${envPairs} }`,
+          '-c',
+          'mcp_servers.drumaio.enabled=true',
+        );
+      }
+      args.push(formatPromptWithSystem(prompt, systemPrompt));
+      return args;
+    }
     case 'gemini':
-      return ['-p', prompt];
+      return [
+        '-p',
+        formatPromptWithSystem(prompt, systemPrompt),
+        '-o',
+        'stream-json',
+        '--allowed-mcp-server-names',
+        'drumaio',
+        '--skip-trust',
+      ];
     case 'opencode':
-      return ['run', prompt];
+      return ['run', '--format', 'json', formatPromptWithSystem(prompt, systemPrompt)];
     case 'custom':
     default:
       return [prompt];
   }
+}
+
+function createCliStreamParser({ runId, emit }) {
+  let buffer = '';
+  let streamedText = '';
+  let finalResultText = '';
+  let plainFallbackText = '';
+  let streamError = '';
+  let sawStreamTextDelta = false;
+  let sawStructuredEvent = false;
+  let lastStatus = '';
+  const toolNamesById = new Map();
+  const emittedToolCalls = new Set();
+  const emittedToolResults = new Set();
+
+  function emitStatus(nextStatus) {
+    if (!nextStatus || lastStatus === nextStatus) return;
+    lastStatus = nextStatus;
+    emit({ runId, type: 'status', status: nextStatus });
+  }
+
+  function emitToolCallOnce(callId, rawToolName, args) {
+    const tool = normalizeCliToolName(rawToolName);
+    const key = callId ? String(callId) : `${tool}:${emittedToolCalls.size}`;
+    if (callId) {
+      toolNamesById.set(String(callId), tool);
+    }
+    if (emittedToolCalls.has(key)) return tool;
+    emittedToolCalls.add(key);
+    emitStatus('calling-tool');
+    emit({
+      runId,
+      type: 'tool-call',
+      ...(callId ? { callId: String(callId) } : {}),
+      tool,
+      args: args && typeof args === 'object' ? args : {},
+    });
+    return tool;
+  }
+
+  function emitToolResultOnce(callId, rawToolName, ok, payload) {
+    const lookupTool = callId ? toolNamesById.get(String(callId)) : '';
+    const tool = lookupTool || normalizeCliToolName(rawToolName);
+    const key = callId ? String(callId) : `${tool}:${emittedToolResults.size}`;
+    if (emittedToolResults.has(key)) return;
+    emittedToolResults.add(key);
+    emit({
+      runId,
+      type: 'tool-result',
+      ...(callId ? { callId: String(callId) } : {}),
+      tool,
+      ok: Boolean(ok),
+      ...(ok ? { result: payload } : { error: typeof payload === 'string' ? payload : JSON.stringify(payload ?? 'Tool failed') }),
+    });
+    emitStatus('running');
+  }
+
+  function appendDelta(text) {
+    if (!text) return;
+    emitStatus('streaming');
+    streamedText += text;
+    emit({ runId, type: 'assistant-delta', text });
+  }
+
+  function handleJsonEvent(obj) {
+    if (!obj || typeof obj !== 'object' || typeof obj.type !== 'string') {
+      return false;
+    }
+    sawStructuredEvent = true;
+
+    // 1. Claude Code stream-json
+    if (obj.type === 'system') {
+      if (obj.subtype === 'init') {
+        emitStatus('running');
+      }
+      return true;
+    }
+
+    if (obj.type === 'stream_event' && obj.event && typeof obj.event === 'object') {
+      const ev = obj.event;
+      if (ev.type === 'content_block_start' && ev.content_block?.type === 'thinking') {
+        emitStatus('thinking');
+      } else if (ev.type === 'content_block_delta' && ev.delta) {
+        if (ev.delta.type === 'thinking_delta') {
+          emitStatus('thinking');
+        } else if (ev.delta.type === 'text_delta' && typeof ev.delta.text === 'string') {
+          sawStreamTextDelta = true;
+          appendDelta(ev.delta.text);
+        }
+      }
+      return true;
+    }
+
+    if (obj.type === 'assistant' && Array.isArray(obj.message?.content)) {
+      for (const block of obj.message.content) {
+        if (!block || typeof block !== 'object') continue;
+        if (block.type === 'tool_use') {
+          emitToolCallOnce(block.id, block.name, block.input);
+        } else if (block.type === 'text' && typeof block.text === 'string' && !sawStreamTextDelta) {
+          appendDelta(block.text);
+        }
+      }
+      return true;
+    }
+
+    if (obj.type === 'user' && Array.isArray(obj.message?.content)) {
+      for (const block of obj.message.content) {
+        if (!block || typeof block !== 'object') continue;
+        if (block.type === 'tool_result') {
+          const text = extractContentText(block.content);
+          const parsed = block.is_error ? text : tryParseJsonString(text);
+          emitToolResultOnce(block.tool_use_id, '', !block.is_error, parsed);
+        }
+      }
+      return true;
+    }
+
+    // 2. Codex exec --json
+    if (obj.type === 'thread.started' || obj.type === 'turn.started') {
+      emitStatus('running');
+      return true;
+    }
+    if (obj.type === 'turn.completed') {
+      return true;
+    }
+    if (obj.type === 'turn.failed') {
+      streamError = obj.error?.message || obj.message || streamError || 'CLI turn failed';
+      return true;
+    }
+    if ((obj.type === 'item.started' || obj.type === 'item.updated' || obj.type === 'item.completed') && obj.item) {
+      const item = obj.item;
+      if (item.type === 'reasoning') {
+        emitStatus('thinking');
+      } else if (item.type === 'mcp_tool_call') {
+        const rawTool = item.tool || item.tool_name || item.name || '';
+        const args = item.arguments || item.input || {};
+        emitToolCallOnce(item.id, rawTool, args);
+        if (obj.type === 'item.completed') {
+          const ok = item.status !== 'failed' && !item.error;
+          const payload = ok
+            ? tryParseJsonString(item.result ?? item.output)
+            : (item.error?.message || item.error || 'Tool call failed');
+          emitToolResultOnce(item.id, rawTool, ok, payload);
+        }
+      } else if (item.type === 'agent_message' && obj.type === 'item.completed') {
+        const text = typeof item.text === 'string' ? item.text : typeof item.message === 'string' ? item.message : '';
+        if (text) {
+          appendDelta(streamedText ? `\n${text}` : text);
+        }
+      }
+      return true;
+    }
+
+    // 3. Gemini CLI -o stream-json
+    if (obj.type === 'init') {
+      emitStatus('running');
+      return true;
+    }
+    if (obj.type === 'message' && obj.role === 'assistant' && typeof obj.content === 'string') {
+      appendDelta(obj.content);
+      return true;
+    }
+    if (obj.type === 'tool_use') {
+      // Both Gemini (tool_id/tool_name/parameters) and OpenCode (part.callID/part.tool/part.state)
+      if (obj.part && typeof obj.part === 'object') {
+        const part = obj.part;
+        const callId = part.callID || part.id;
+        const rawTool = part.tool || part.name || '';
+        const state = part.state && typeof part.state === 'object' ? part.state : {};
+        emitToolCallOnce(callId, rawTool, state.input);
+        if (state.status === 'completed' || state.status === 'error') {
+          const ok = state.status !== 'error';
+          const payload = ok
+            ? tryParseJsonString(state.output)
+            : (state.error || state.output || 'Tool failed');
+          emitToolResultOnce(callId, rawTool, ok, payload);
+        }
+      } else {
+        emitToolCallOnce(obj.tool_id || obj.id, obj.tool_name || obj.name, obj.parameters || obj.input);
+      }
+      return true;
+    }
+    if (obj.type === 'tool_result') {
+      const ok = obj.status !== 'error' && !obj.is_error;
+      const rawOut = obj.output ?? extractContentText(obj.content);
+      emitToolResultOnce(obj.tool_id || obj.id, obj.tool_name || '', ok, ok ? tryParseJsonString(rawOut) : String(rawOut || 'Tool failed'));
+      return true;
+    }
+
+    // 4. OpenCode run --format json text part
+    if (obj.type === 'text' && obj.part && typeof obj.part.text === 'string') {
+      appendDelta(obj.part.text);
+      return true;
+    }
+
+    // 5. Shared result / error frames (Claude, Gemini, Codex, OpenCode)
+    if (obj.type === 'result') {
+      const isErr = Boolean(obj.is_error || obj.subtype === 'error' || obj.status === 'error');
+      if (isErr) {
+        const errFromArr = Array.isArray(obj.errors) ? obj.errors.filter(Boolean).join('; ') : '';
+        streamError =
+          (typeof obj.result === 'string' && obj.result.trim()) ||
+          obj.error?.message ||
+          (typeof obj.error === 'string' ? obj.error : '') ||
+          errFromArr ||
+          streamError ||
+          'CLI returned an error';
+      } else if (typeof obj.result === 'string' && obj.result) {
+        finalResultText = obj.result;
+      }
+      return true;
+    }
+    if (obj.type === 'error') {
+      streamError =
+        obj.error?.message ||
+        (typeof obj.error === 'string' ? obj.error : '') ||
+        (typeof obj.message === 'string' ? obj.message : '') ||
+        streamError ||
+        'CLI error';
+      return true;
+    }
+
+    return true;
+  }
+
+  function processLine(line) {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (handleJsonEvent(parsed)) {
+          return;
+        }
+      } catch {
+        // Fall through to plain-text handling
+      }
+    }
+    plainFallbackText += (plainFallbackText ? '\n' : '') + line;
+    emit({ runId, type: 'assistant-delta', text: line + '\n' });
+  }
+
+  return {
+    feed(chunk) {
+      buffer += chunk;
+      let idx;
+      while ((idx = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, idx).replace(/\r$/, '');
+        buffer = buffer.slice(idx + 1);
+        processLine(line);
+      }
+    },
+    flush() {
+      if (buffer.trim()) {
+        processLine(buffer.replace(/\r$/, ''));
+      }
+      buffer = '';
+    },
+    getSummary() {
+      const text = finalResultText || streamedText || plainFallbackText;
+      return {
+        text,
+        streamError,
+        sawStructuredEvent,
+      };
+    },
+  };
 }
 
 function resolveStdioScriptPath(codeRoot, isPackaged) {
@@ -449,9 +836,10 @@ function createAgentRuntime({
   async function executeToolCall(runId, tc) {
     const fnName = tc?.function?.name || tc?.name || '';
     const parsed = parseToolArguments(tc?.function?.arguments);
+    const callId = tc?.id ? String(tc.id) : undefined;
     if (!parsed.ok) {
-      emit({ runId, type: 'tool-call', tool: fnName, args: {} });
-      emit({ runId, type: 'tool-result', tool: fnName, ok: false, error: parsed.error });
+      emit({ runId, type: 'tool-call', ...(callId ? { callId } : {}), tool: fnName, args: {} });
+      emit({ runId, type: 'tool-result', ...(callId ? { callId } : {}), tool: fnName, ok: false, error: parsed.error });
       return {
         role: 'tool',
         tool_call_id: tc.id || fnName,
@@ -460,12 +848,12 @@ function createAgentRuntime({
       };
     }
 
-    emit({ runId, type: 'tool-call', tool: fnName, args: parsed.args });
+    emit({ runId, type: 'tool-call', ...(callId ? { callId } : {}), tool: fnName, args: parsed.args });
     try {
       const rawResult = await toolRegistry.callTool(fnName, parsed.args, { source: 'chat-agent' });
       if (rawResult && typeof rawResult === 'object' && rawResult.ok === false) {
         const errMsg = String(rawResult.error || 'Tool execution failed');
-        emit({ runId, type: 'tool-result', tool: fnName, ok: false, error: errMsg });
+        emit({ runId, type: 'tool-result', ...(callId ? { callId } : {}), tool: fnName, ok: false, error: errMsg });
         return {
           role: 'tool',
           tool_call_id: tc.id || fnName,
@@ -477,7 +865,7 @@ function createAgentRuntime({
         rawResult && typeof rawResult === 'object' && rawResult.ok === true && 'result' in rawResult
           ? rawResult.result
           : rawResult;
-      emit({ runId, type: 'tool-result', tool: fnName, ok: true, result: normalized });
+      emit({ runId, type: 'tool-result', ...(callId ? { callId } : {}), tool: fnName, ok: true, result: normalized });
       return {
         role: 'tool',
         tool_call_id: tc.id || fnName,
@@ -486,7 +874,7 @@ function createAgentRuntime({
       };
     } catch (error) {
       const errMsg = error?.message || String(error);
-      emit({ runId, type: 'tool-result', tool: fnName, ok: false, error: errMsg });
+      emit({ runId, type: 'tool-result', ...(callId ? { callId } : {}), tool: fnName, ok: false, error: errMsg });
       return {
         role: 'tool',
         tool_call_id: tc.id || fnName,
@@ -604,23 +992,56 @@ function createAgentRuntime({
     const mcpConfigPath = join(dataRoot, `tmp-mcp-${safeId}.json`);
     const stdioScript = resolveStdioScriptPath(codeRoot, isPackaged);
     const nodeExec = execPath || process.execPath;
+    const hasCustomArgs = typeof settings.cliArgs === 'string' && Boolean(settings.cliArgs.trim());
+    const preset = settings.cliPreset || 'claude';
+    const useStructuredStream =
+      !hasCustomArgs && ['claude', 'codex', 'gemini', 'opencode'].includes(preset);
+    const needsWorkDir =
+      !hasCustomArgs && ['codex', 'gemini', 'opencode'].includes(preset);
+    const cliWorkDir = needsWorkDir ? join(dataRoot, `tmp-cli-${safeId}`) : null;
+
+    const mcpServerEntry = {
+      command: nodeExec,
+      args: [stdioScript],
+      env: {
+        ELECTRON_RUN_AS_NODE: '1',
+        DRUMAIO_MCP_URL: mcpStatus.url,
+        DRUMAIO_MCP_TOKEN: mcpStatus.token,
+      },
+    };
 
     const mcpConfig = {
       mcpServers: {
-        drumaio: {
-          command: nodeExec,
-          args: [stdioScript],
-          env: {
-            ELECTRON_RUN_AS_NODE: '1',
-            DRUMAIO_MCP_URL: mcpStatus.url,
-            DRUMAIO_MCP_TOKEN: mcpStatus.token,
-          },
-        },
+        drumaio: mcpServerEntry,
       },
     };
 
     await mkdir(dataRoot, { recursive: true });
     await writeFile(mcpConfigPath, JSON.stringify(mcpConfig, null, 2), { mode: 0o600 });
+
+    if (cliWorkDir) {
+      await mkdir(cliWorkDir, { recursive: true });
+      if (preset === 'gemini') {
+        const geminiDir = join(cliWorkDir, '.gemini');
+        await mkdir(geminiDir, { recursive: true });
+        await writeFile(
+          join(geminiDir, 'settings.json'),
+          JSON.stringify(
+            {
+              mcpServers: {
+                drumaio: {
+                  ...mcpServerEntry,
+                  trust: true,
+                },
+              },
+            },
+            null,
+            2,
+          ),
+          { mode: 0o600 },
+        );
+      }
+    }
 
     try {
       if (runState.cancelled) {
@@ -629,17 +1050,40 @@ function createAgentRuntime({
 
       let command = settings.cliCommand ? settings.cliCommand.trim() : '';
       if (!command) {
-        if (settings.cliPreset === 'custom') {
+        if (preset === 'custom') {
           throw new Error('Custom CLI preset requires cliCommand');
         }
-        const detected = detectLocalClis().find((item) => item.id === settings.cliPreset);
-        command = detected?.available && detected.command ? detected.command : settings.cliPreset;
+        const detected = detectLocalClis().find((item) => item.id === preset);
+        command = detected?.available && detected.command ? detected.command : preset;
       }
 
+      const systemPrompt = await buildSystemPrompt(settings.activeSkills, skillsManager);
       const prompt = formatCliPrompt(text, history);
-      const args = resolvePresetArgs(settings.cliPreset, settings.cliArgs, prompt, mcpConfigPath);
+      const args = resolvePresetArgs(preset, settings.cliArgs, prompt, mcpConfigPath, {
+        systemPrompt,
+        mcpServerEntry,
+      });
+
+      const extraEnv = {};
+      if (!hasCustomArgs && preset === 'opencode') {
+        extraEnv.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+          $schema: 'https://opencode.ai/config.json',
+          mcp: {
+            servers: {
+              drumaio: {
+                type: 'local',
+                command: [nodeExec, stdioScript],
+                environment: mcpServerEntry.env,
+                disabled: false,
+              },
+            },
+          },
+        });
+      }
 
       emit({ runId, type: 'status', status: 'waiting-cli' });
+
+      const parser = useStructuredStream ? createCliStreamParser({ runId, emit }) : null;
 
       const result = await new Promise((resolve, reject) => {
         let stdoutText = '';
@@ -648,11 +1092,13 @@ function createAgentRuntime({
 
         const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(command);
         const child = spawn(command, args, {
+          ...(cliWorkDir ? { cwd: cliWorkDir } : {}),
           env: {
             ...buildEnrichedCliEnv(process.env),
             DRUMAIO_MCP_URL: mcpStatus.url,
             DRUMAIO_MCP_TOKEN: mcpStatus.token,
             DRUMAIO_MCP_CONFIG: mcpConfigPath,
+            ...extraEnv,
           },
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,
@@ -663,13 +1109,16 @@ function createAgentRuntime({
         child.stdout?.on('data', (chunk) => {
           const str = chunk.toString('utf8');
           stdoutText += str;
-          emit({ runId, type: 'assistant-delta', stream: 'stdout', text: str });
+          if (parser) {
+            parser.feed(str);
+          } else {
+            emit({ runId, type: 'assistant-delta', stream: 'stdout', text: str });
+          }
         });
 
         child.stderr?.on('data', (chunk) => {
-          const str = chunk.toString('utf8');
-          stderrText += str;
-          emit({ runId, type: 'assistant-delta', stream: 'stderr', text: str });
+          // Keep stderr isolated from assistant chat deltas; only surface on failure as diagnostics.
+          stderrText += chunk.toString('utf8');
         });
 
         child.on('error', (err) => {
@@ -681,25 +1130,53 @@ function createAgentRuntime({
         child.on('close', (code, signal) => {
           if (settled) return;
           settled = true;
+          if (parser) {
+            parser.flush();
+          }
           if (runState.cancelled) {
             reject(createAbortError());
             return;
           }
-          if (code === 0) {
-            resolve({ stdoutText, stderrText });
+          const summary = parser ? parser.getSummary() : null;
+          if (code === 0 && !summary?.streamError) {
+            resolve({
+              text: summary ? summary.text : stdoutText,
+              stderrText,
+            });
             return;
           }
-          const detail = stderrText.trim() || stdoutText.trim() || `signal ${signal || 'unknown'}`;
-          reject(new Error(`Local CLI exited with code ${code}: ${detail}`));
+          const cleanedStderr = filterBenignCliStderr(stderrText);
+          const streamErr = summary?.streamError || '';
+          const primaryMessage =
+            streamErr ||
+            cleanedStderr ||
+            (!summary?.sawStructuredEvent ? stdoutText.trim() : '') ||
+            stderrText.trim() ||
+            `Local CLI exited with code ${code ?? `signal ${signal || 'unknown'}`}`;
+          const err = new Error(
+            streamErr
+              ? primaryMessage
+              : `Local CLI exited with code ${code}: ${primaryMessage}`,
+          );
+          const rawDetails = [stderrText.trim(), summary?.streamError && stderrText.trim() ? '' : '']
+            .filter(Boolean)
+            .join('\n');
+          if (rawDetails) {
+            err.details = rawDetails;
+          }
+          reject(err);
         });
       });
 
-      const finalText = result.stdoutText || result.stderrText || '';
+      const finalText = result.text || '';
       emit({ runId, type: 'assistant-message', text: finalText });
       emit({ runId, type: 'done' });
       return { runId, text: finalText };
     } finally {
       await unlink(mcpConfigPath).catch(() => {});
+      if (cliWorkDir) {
+        await rm(cliWorkDir, { recursive: true, force: true }).catch(() => {});
+      }
     }
   }
 
@@ -726,7 +1203,12 @@ function createAgentRuntime({
       throw new Error(`Unsupported or non-chat agent mode: ${mode}`);
     } catch (error) {
       const errMsg = runState.cancelled ? 'Run cancelled' : error?.message || String(error);
-      emit({ runId, type: 'error', error: errMsg });
+      emit({
+        runId,
+        type: 'error',
+        error: errMsg,
+        ...(!runState.cancelled && error?.details ? { details: String(error.details) } : {}),
+      });
       emit({ runId, type: 'done' });
       throw runState.cancelled ? createAbortError(errMsg) : error;
     } finally {
@@ -765,5 +1247,8 @@ module.exports = {
   buildCliSearchDirs,
   buildEnrichedCliEnv,
   detectLocalClis,
+  normalizeCliToolName,
+  filterBenignCliStderr,
+  createCliStreamParser,
   createAgentRuntime,
 };
