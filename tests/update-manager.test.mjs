@@ -120,3 +120,58 @@ test('detectInstallTarget identifies portable, NSIS, mac Applications bundle, tr
   await assert.rejects(calls.get('update-settings-write')({},{autoCheck:true,autoDownload:true,token:'',mirror:'mars'}));
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+
+test('macOS update-install passes the structured job object to launchMacHelper and quits once ready', {skip:process.platform!=='darwin'}, async(t)=>{
+ const dir=await mkdtemp(join(tmpdir(),'drumaio-mac-install-'));
+ t.after(()=>rm(dir,{recursive:true,force:true}));
+ const require=createRequire(import.meta.url);
+ const launcher=require('../desktop/update-launcher.cjs');
+ const managerPath=require.resolve('../desktop/update-manager.cjs');
+ const cached=require.cache[managerPath];
+ let capturedArgs=null,quitCalled=false;
+ t.mock.method(launcher,'launchMacHelper',async(args)=>{
+  capturedArgs=args;
+  return {pid:12345,kill:()=>{}};
+ });
+ try{
+  delete require.cache[managerPath];
+  const calls=new Map();
+  const appDir=join(dir,'Drumaio Studio.app');
+  const execPath=join(appDir,'Contents','MacOS','Drumaio Studio');
+  const manager=require(managerPath).createUpdateManager({
+   app:{isPackaged:true,getVersion:()=> '0.4.1',getPath:()=>execPath,quit:()=>{quitCalled=true;}},
+   ipcMain:{handle:(k,v)=>calls.set(k,v)},
+   safeStorage:{},
+   shell:{},
+   window:()=>({isDestroyed:()=>false,webContents:{send(){},executeJavaScript:async()=>true}}),
+   trusted:()=>true,
+   dataRoot:dir,
+  });
+  const bytes=Buffer.from([0x50,0x4b,0x03,0x04,0x14,0x00,0x00,0x00]); // valid PK zip header
+  const root=join(dir,'updates');
+  await mkdir(root,{recursive:true});
+  manager.updater.pending=join(root,'mac-0.4.2.zip');
+  await writeFile(manager.updater.pending,bytes);
+  manager.updater.asset={
+   installMode:'mac-zip',
+   sha256:createHash('sha256').update(bytes).digest('hex'),
+   size:bytes.length,
+   version:'0.4.2',
+  };
+  manager.updater.state.status='ready';
+
+  const ok=await calls.get('update-install')({});
+  assert.equal(ok,true);
+  assert.equal(quitCalled,true);
+  assert.ok(capturedArgs,'launchMacHelper must be called');
+  assert.equal(typeof capturedArgs.job,'object','launchMacHelper must receive structured job object, not path string');
+  assert.equal(capturedArgs.job.target,appDir);
+  assert.equal(capturedArgs.job.candidate,manager.updater.pending);
+  assert.equal(capturedArgs.job.version,'0.4.2');
+  assert.equal(capturedArgs.job.size,bytes.length);
+  assert.equal(typeof capturedArgs.job.status,'string');
+  assert.match(capturedArgs.job.nonce,/^[a-f0-9]{32}$/);
+ }finally{
+  if(cached)require.cache[managerPath]=cached;else delete require.cache[managerPath];
+ }
+});

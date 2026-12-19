@@ -97,7 +97,7 @@ function createUpdateManager({app,ipcMain,safeStorage,shell,window,trusted,dataR
     await chmod(helper,0o700);
     const value={target,candidate:updater.pending,sha256:updater.asset.sha256,size:updater.asset.size,parentPid:process.pid,status,backup:join(dirname(target),`.drumaio-previous-${nonce}.app`),nonce,version:updater.asset.version};
     await writeFile(job,JSON.stringify(value),{mode:0o600});
-    waitingHelper=await launchMacHelper({root,helper,job});
+    waitingHelper=await launchMacHelper({root,helper,job:value});
    }else{
     throw Error('Unsupported automatic install mode');
    }

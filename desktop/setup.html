@@ -124,6 +124,20 @@
       line-height: 1.3;
     }
 
+    .setup-heading-toggle {
+      cursor: pointer;
+      display: inline-block;
+      transition: color 0.15s ease;
+    }
+    .setup-heading-toggle:hover {
+      color: var(--color-primary);
+    }
+    .setup-heading-toggle:focus-visible {
+      outline: 2px solid var(--color-primary);
+      outline-offset: 4px;
+      border-radius: 4px;
+    }
+
     #description {
       margin: 6px 0 0;
       font-size: 12.5px;
@@ -152,18 +166,15 @@
     #retry:active { transform: scale(0.97); }
     #retry[hidden] { display: none; }
 
-    /* Log pane aligned directly under the heading at the exact same column width. */
+    /* Log pane aligned directly under the heading at the exact same column width; hidden by default. */
     .setup-log-wrap {
       width: 100%;
       display: flex;
       flex-direction: column;
       gap: 6px;
     }
-
-    .setup-log-head {
-      font-family: var(--font-family);
-      font-size: 11px;
-      color: var(--color-text-dim);
+    .setup-log-wrap[hidden] {
+      display: none;
     }
 
     .setup-log {
@@ -264,15 +275,14 @@
     <div class="setup-body">
       <div class="setup-panel">
         <section class="setup-heading">
-          <h1 id="heading"></h1>
+          <h1 id="heading" class="setup-heading-toggle" role="button" tabindex="0" aria-expanded="false" aria-controls="logWrap"></h1>
           <p id="description"></p>
           <div class="setup-actions">
             <button id="retry" type="button" hidden></button>
           </div>
         </section>
 
-        <div class="setup-log-wrap">
-          <div class="setup-log-head" id="logsLabel"></div>
+        <div class="setup-log-wrap" id="logWrap" hidden>
           <pre class="setup-log" id="log" data-placeholder=""></pre>
         </div>
       </div>

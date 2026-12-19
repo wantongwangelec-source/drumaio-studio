@@ -2,8 +2,10 @@ import { setupCopy, systemLanguage } from './setup-copy.mjs';
 import { INITIAL_VIEW, applyStatus } from './setup-view.mjs';
 
 const strip = document.getElementById('setupStrip');
+const heading = document.getElementById('heading');
 const status = document.getElementById('status');
 const retry = document.getElementById('retry');
+const logWrap = document.getElementById('logWrap');
 const log = document.getElementById('log');
 const totalFill = document.getElementById('totalFill');
 const totalPct = document.getElementById('totalPct');
@@ -12,6 +14,14 @@ const totalBar = document.getElementById('totalBar');
 let language = systemLanguage([], navigator.language);
 let copy = setupCopy(language);
 let view = { ...INITIAL_VIEW };
+let logOpen = false;
+
+function setLogOpen(open) {
+  logOpen = Boolean(open);
+  if (logWrap) logWrap.hidden = !logOpen;
+  if (heading) heading.setAttribute('aria-expanded', String(logOpen));
+  if (logOpen && log) log.scrollTop = log.scrollHeight;
+}
 
 function render() {
   strip.dataset.kind = view.kind;
@@ -36,9 +46,9 @@ function receive(message) {
 
 function applyCopy() {
   document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en';
-  document.getElementById('heading').textContent = copy.heading;
+  heading.textContent = copy.heading;
   document.getElementById('description').textContent = copy.description;
-  document.getElementById('logsLabel').textContent = copy.logs;
+  log.setAttribute('aria-label', copy.logs);
   totalBar.setAttribute('aria-label', copy.totalProgress);
   retry.textContent = copy.retry;
   view.status = copy[view.phase] || copy.failed;
@@ -51,8 +61,19 @@ try {
 } catch {}
 
 applyCopy();
+setLogOpen(false);
 document.getElementById('setupRoot').hidden = false;
 render();
+
+heading.onclick = () => {
+  setLogOpen(!logOpen);
+};
+heading.onkeydown = (event) => {
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    setLogOpen(!logOpen);
+  }
+};
 
 retry.onclick = () => {
   window.drumaio.retrySetup();

@@ -559,5 +559,34 @@ it("exposes per-drum volume & color mix in DrumSoundsPanel, played-note cursor o
   fireEvent.click(screen.getByRole("button", { name: /Updates/i }));
   expect(screen.queryByLabelText(/token/i)).not.toBeInTheDocument();
   expect(screen.queryByText(/regional CDN/i)).not.toBeInTheDocument();
+
+  // Ready update state renders prominent restart banner right at top of Updates tab
+  settingsView.rerender(
+    <SettingsModal
+      open
+      initialTab="updates"
+      lang="en"
+      themeName="Light"
+      drumKit="rock"
+      drumVariants={{}}
+      drumMix={{}}
+      cursorStep="note"
+      onCursorStepChange={onCursorStepChange}
+      aiSettings={{ endpoint: "", model: "", key: "" }}
+      updateState={{ status: "ready", currentVersion: "0.4.2", availableVersion: "0.4.3", canInstall: true, loaded: true }}
+      onChangeTheme={vi.fn()}
+      onChangeLang={vi.fn()}
+      onSelectDrumKit={vi.fn()}
+      onSelectVariant={vi.fn()}
+      onChangeDrumMix={onChangeDrumMix}
+      onPreviewDrum={vi.fn()}
+      onPreviewKitGroove={vi.fn()}
+      onSaveAISettings={vi.fn()}
+      onUpdateStateChange={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  expect(document.querySelector("#updateReadyBanner")).toBeInTheDocument();
+  expect(document.querySelector("#updateRestart")).toBeInTheDocument();
   settingsView.unmount();
 });

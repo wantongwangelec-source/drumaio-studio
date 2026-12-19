@@ -218,7 +218,11 @@ export const TopBar: React.FC<TopBarProps> = React.memo(function TopBar({
             id="desktopSettings"
             size="md"
             variant={updateState.status === "ready" ? "accent" : "ghost"}
-            title={tr(lang, "settings")}
+            title={
+              updateState.status === "ready"
+                ? tPair(lang, "更新已就绪，点击查看并重启更新", "Update ready — click to review and restart")
+                : tr(lang, "settings")
+            }
             onClick={onOpenSettings}
           >
             {hasUpdateDot && <span className="wb-update-dot" />}

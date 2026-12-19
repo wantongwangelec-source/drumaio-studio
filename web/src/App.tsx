@@ -1975,7 +1975,9 @@ export const App: React.FC = () => {
   const handleToggleSidebar = useCallback(() => setSidebarOpen((v) => !v), []);
   const handleCollapseSidebar = useCallback(() => setSidebarOpen(false), []);
   const handleToggleAgent = useCallback(() => setAgentDockOpen((v) => !v), []);
-  const handleOpenSettingsGeneral = useCallback(() => setSettingsTab("general"), []);
+  const handleOpenSettingsGeneral = useCallback(() => {
+    setSettingsTab(updateState.status === "ready" ? "updates" : "general");
+  }, [updateState.status]);
   const handleOpenShortcuts = useCallback(() => setShortcutsOpen(true), []);
   const handleClearRenameTarget = useCallback(() => setRenameTarget(null), []);
   const handleSelectSongFromSidebar = useCallback((n: string) => void loadSongByName(n), [loadSongByName]);

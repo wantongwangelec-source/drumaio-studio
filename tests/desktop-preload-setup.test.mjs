@@ -103,6 +103,16 @@ test('setup DOM localizes, reports incoming progress and lets the user retry a f
   const element = id => window.document.getElementById(id);
   assert.equal(window.document.documentElement.lang, 'zh-CN');
   assert.equal(element('setupRoot').hidden, false);
+  // Log area starts hidden without a visible Log label and toggles when clicking #heading
+  assert.equal(element('logsLabel'), null);
+  assert.equal(element('logWrap').hidden, true);
+  assert.equal(element('heading').getAttribute('aria-expanded'), 'false');
+  element('heading').click();
+  assert.equal(element('logWrap').hidden, false);
+  assert.equal(element('heading').getAttribute('aria-expanded'), 'true');
+  element('heading').click();
+  assert.equal(element('logWrap').hidden, true);
+  assert.equal(element('heading').getAttribute('aria-expanded'), 'false');
   receive({ phase: 'opening', overallPct: 91, currentItem: 'backend', log: 'opening log\n' });
   assert.equal(element('totalBar').getAttribute('aria-valuenow'), '91');
   assert.match(element('status').textContent, /backend/);

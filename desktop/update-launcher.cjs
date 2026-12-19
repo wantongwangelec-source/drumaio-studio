@@ -37,6 +37,9 @@ async function launchPortableHelper({root,helper,jobPath,job,timeout=15000}){
 }
 
 async function launchMacHelper({root,helper,job,timeout=15000}){
+ if(!job||typeof job!=='object'||typeof job.status!=='string'||typeof job.nonce!=='string'){
+  throw Error('Invalid macOS update job payload');
+ }
  await chmod(helper,0o700);
  const diagnostic=join(root,`launch-${job.nonce}.log`);const log=await open(diagnostic,'a',0o600);let child,exited=false,code;
  try{

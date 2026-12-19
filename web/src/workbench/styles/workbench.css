@@ -3620,6 +3620,27 @@ button.wb-brand-title:hover:not(:disabled) {
   box-shadow: 0 0 0 2px var(--bg-color);
 }
 
+.wb-update-ready-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--ui-radius-card, 10px);
+  border: 1px solid color-mix(in srgb, var(--color-secondary) 35%, transparent);
+  background: color-mix(in srgb, var(--color-secondary) 9%, transparent);
+}
+
+.wb-update-ready-banner strong {
+  display: block;
+  font-size: 13px;
+  color: var(--color-secondary);
+}
+
+.wb-update-ready-banner .wb-note {
+  margin: 3px 0 0;
+}
+
 /* Drum kit / per-drum sound pickers are WheelSelects: fill their grid/flex track, and let the
    trigger span the full width so the chevron sits at the trailing edge like a native select. */
 .wb-wheel-select.wb-sound-select {

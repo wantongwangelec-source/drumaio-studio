@@ -161,6 +161,32 @@ describe("Desktop Workbench App & Contracts", () => {
     await waitFor(() => expect(checkUpdates).toHaveBeenCalled());
   });
 
+  it("opens Settings directly on the Updates tab with restart banner when #desktopSettings is green (ready)", async () => {
+    window.drumaio = {
+      getSystemLanguage: async () => "en",
+      readPreferences: async () => ({ language: "en", theme: "Light", onboardingCompleted: true }),
+      writePreferences: async (p) => p,
+      readUpdateState: async () => ({
+        status: "ready",
+        currentVersion: "0.4.2",
+        availableVersion: "0.4.3",
+        canInstall: true,
+        autoCheck: true,
+        autoDownload: true,
+        hasToken: false,
+      }),
+      installUpdate: vi.fn(async () => true),
+      readAISettings: async () => ({ endpoint: "", model: "", key: "" }),
+    };
+
+    const { container } = render(<App />);
+    const settingsBtn = container.querySelector("#desktopSettings") as HTMLButtonElement;
+    await waitFor(() => expect(settingsBtn.dataset.variant).toBe("accent"));
+    fireEvent.click(settingsBtn);
+    await waitFor(() => expect(document.querySelector("#updateReadyBanner")).toBeInTheDocument());
+    expect(document.querySelector("#updateRestart")).toBeInTheDocument();
+  });
+
   it("parses nested /api/song bars[].grid, saves full payload, and blocks restart while job is active", async () => {
     const { container, findByText } = render(<App />);
     const item = await findByText("DemoBeat");

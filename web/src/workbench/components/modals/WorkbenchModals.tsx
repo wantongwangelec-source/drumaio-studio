@@ -1244,6 +1244,9 @@ export const SettingsModal: React.FC<{
             >
               {item.icon}
               <span>{item.label}</span>
+              {item.id === "updates" && (updateState.status === "ready" || updateState.status === "available") && (
+                <span className="wb-update-dot" aria-hidden="true" />
+              )}
             </Button>
           ))}
         </nav>
@@ -1536,6 +1539,47 @@ export const SettingsModal: React.FC<{
                   </>
                 )}
               </p>
+              {updateState.status === "ready" && (
+                <div id="updateReadyBanner" className="wb-update-ready-banner" role="status">
+                  <div>
+                    <strong>
+                      {tPair(
+                        lang,
+                        `新版本 ${updateState.availableVersion || ""} 已下载就绪`,
+                        `Version ${updateState.availableVersion || ""} is ready to install`,
+                      )}
+                    </strong>
+                    <p className="wb-note">
+                      {tPair(
+                        lang,
+                        "点击右侧按钮将自动保存当前编辑并重启应用完成更新。",
+                        "Click to save your work and restart the app to finish updating.",
+                      )}
+                    </p>
+                  </div>
+                  <Button
+                    id="updateRestart"
+                    variant="primary"
+                    disabled={!bridge?.installUpdate}
+                    onClick={() =>
+                      void runUpdateAction(async () => {
+                        const accepted = await bridge!.installUpdate!();
+                        if (!accepted) {
+                          throw new Error(
+                            tPair(
+                              lang,
+                              "未能重启更新：请先完成当前保存或任务后重试。",
+                              "Restart declined: finish saving or active tasks and try again.",
+                            ),
+                          );
+                        }
+                      })
+                    }
+                  >
+                    {tPair(lang, "保存并重启更新", "Save and restart")}
+                  </Button>
+                </div>
+              )}
               <p id="updateStatus" style={{ margin: 0, color: "var(--color-secondary)", fontWeight: 700 }}>
                 {statusLabels[updateState.status] || updateState.status}
                 {updateState.availableVersion ? ` · ${updateState.availableVersion}` : ""}
@@ -1612,7 +1656,7 @@ export const SettingsModal: React.FC<{
                 </Button>
                 <Button
                   id="updateCheck"
-                  variant="primary"
+                  variant={updateState.status === "ready" ? "default" : "primary"}
                   disabled={busy || !bridge?.checkUpdates}
                   onClick={() =>
                     void runUpdateAction(async () => {
@@ -1646,29 +1690,6 @@ export const SettingsModal: React.FC<{
                     }
                   >
                     {tPair(lang, "下载更新", "Download update")}
-                  </Button>
-                )}
-                {updateState.status === "ready" && (
-                  <Button
-                    id="updateRestart"
-                    variant="primary"
-                    disabled={!bridge?.installUpdate}
-                    onClick={() =>
-                      void runUpdateAction(async () => {
-                        const accepted = await bridge!.installUpdate!();
-                        if (!accepted) {
-                          throw new Error(
-                            tPair(
-                              lang,
-                              "未能重启更新：请先完成当前保存或任务后重试。",
-                              "Restart declined: finish saving or active tasks and try again.",
-                            ),
-                          );
-                        }
-                      })
-                    }
-                  >
-                    {tPair(lang, "保存并重启更新", "Save and restart")}
                   </Button>
                 )}
               </div>

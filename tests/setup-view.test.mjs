@@ -29,12 +29,14 @@ test('the loading page has one status strip and a log pane, not a grid of step c
   assert.match(html, /class="setup-pct"/);
   // The four per-step cards are gone: the user asked for a simple loader.
   assert.doesNotMatch(html, /step-card|steps-grid|mini-track|loader-dock/);
-  // The log is a plain pane docked above the strip on the right, always open and scrollable.
+  // The log pane starts hidden without a visible "Log" heading and is toggled via #heading.
   assert.match(html, /class="setup-log"/);
-  assert.doesNotMatch(html, /<details/, 'the log is no longer hidden behind a <details> toggle');
-  assert.doesNotMatch(html, /\bhidden\b[^>]*id="setup-log"|id="setup-log"[^>]*\bhidden\b/);
-  // Protected ids from the OpenSpec design stay intact.
-  for (const id of ['setupRoot', 'heading', 'description', 'status', 'logsLabel', 'log', 'retry']) {
+  assert.match(html, /id="logWrap"\s+hidden/);
+  assert.match(html, /id="heading"[^>]*aria-controls="logWrap"/);
+  assert.doesNotMatch(html, /id="logsLabel"/, 'visible Log title is removed');
+  assert.doesNotMatch(html, /<details/, 'the log is toggled by clicking the heading rather than a <details> summary');
+  // Protected ids stay intact.
+  for (const id of ['setupRoot', 'heading', 'description', 'status', 'logWrap', 'log', 'retry']) {
     assert.match(html, new RegExp(`id="${id}"`), `missing protected id #${id}`);
   }
 });
