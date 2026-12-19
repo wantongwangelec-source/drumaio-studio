@@ -433,7 +433,7 @@ def install(app, studio):
                 'format': fmt,
                 'filename': dest.name,
                 'path': str(dest),
-                'relativePath': str(dest.relative_to(studio.ROOT)),
+                'relativePath': dest.relative_to(studio.ROOT).as_posix(),
                 'bytes': dest.stat().st_size,
                 'downloadUrl': f'/api/convert?name={urllib.parse.quote(name, safe="")}&format={urllib.parse.quote(fmt, safe="")}',
             }
