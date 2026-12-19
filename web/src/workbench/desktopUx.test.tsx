@@ -3425,4 +3425,139 @@ describe("Marquee & selection blank-area dismiss", () => {
     // CSS allows right pane to widen beyond the old 460px cap
     expect(cssRule(".wb-right-pane")).toMatch(/max-width:\s*min\(720px,\s*60vw\)/);
   });
+
+  it("supports right-click context menu, Shift/drag re-selection, flam/sticking edits, and direct cancellation on tuplet cells", async () => {
+    localStorage.clear();
+    localStorage.setItem("drumaio.onboardingCompleted", "1");
+    const songFixture = makeSongFixture();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("/api/videos")) {
+          return new Response(
+            JSON.stringify({
+              videos: [{ name: songFixture.name, bars: songFixture.total, annotated: true }],
+            }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            },
+          );
+        }
+        if (url.startsWith("/api/song")) {
+          return new Response(JSON.stringify(songFixture), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+
+    const { container } = render(<App />);
+    const songItem = await waitFor(() => {
+      const el = container.querySelector(".wb-song-item");
+      expect(el).toBeInTheDocument();
+      return el!;
+    });
+    fireEvent.click(songItem);
+    await waitFor(() => expect(container.querySelectorAll(".grid-cell").length).toBeGreaterThan(0));
+
+    const snareRow = 0; // DEMO_SONG has ["Snare", "Kick"]
+    // 1. Select cells 0..3 on Snare via ArrowRight + 3x Shift+ArrowRight and apply 3-tuplet
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    const marqueeBar = await waitFor(() => {
+      const el = container.querySelector("#marqueeActionBar");
+      expect(el).toBeInTheDocument();
+      return el!;
+    });
+    fireEvent.click(marqueeBar.querySelector('[data-action="tuplet3"]')!);
+    await waitFor(() => expect(container.querySelectorAll(".tuplet-row-overlay .tuplet-slot")).toHaveLength(3));
+
+    // Dismiss marquee by clicking blank canvas
+    fireEvent.pointerDown(container.querySelector(".wb-main")!);
+    await waitFor(() => expect(container.querySelector("#marqueeActionBar")).not.toBeInTheDocument());
+
+    // 2. Tuplet slots carry grid coordinates so users can right-click them directly for a desktop context menu
+    const slots = () => container.querySelectorAll<HTMLElement>(".tuplet-row-overlay .tuplet-slot");
+    expect(slots()[0]).toHaveAttribute("data-bar-idx", "0");
+    expect(slots()[0]).toHaveAttribute("data-drum-idx", "0");
+    expect(slots()[0]).toHaveAttribute("data-cell-idx", "0");
+    expect(slots()[2]).toHaveAttribute("data-cell-idx", "3");
+
+    // 2b. Left-dragging from slot 0 across to slot 2 re-selects cells 0..3 without toggling notes!
+    const origElementFromPoint = document.elementFromPoint;
+    document.elementFromPoint = vi.fn(() => slots()[2]);
+    try {
+      fireEvent.pointerDown(slots()[0], { button: 0, pointerId: 2, clientX: 10, clientY: 10 });
+      fireEvent.pointerMove(window, { pointerId: 2, clientX: 80, clientY: 10 });
+      fireEvent.pointerUp(window, { pointerId: 2, clientX: 80, clientY: 10 });
+      const draggedBar = await waitFor(() => {
+        const el = container.querySelector("#marqueeActionBar");
+        expect(el).toBeInTheDocument();
+        return el!;
+      });
+      expect(draggedBar.querySelector('[data-action="tuplet3"]')).toHaveAttribute("aria-pressed", "true");
+    } finally {
+      document.elementFromPoint = origElementFromPoint;
+    }
+    fireEvent.pointerDown(container.querySelector(".wb-main")!);
+    await waitFor(() => expect(container.querySelector("#marqueeActionBar")).not.toBeInTheDocument());
+
+    // Right-click slot 0 -> opens context menu with Flam, Accent, Sticking, Select Tuplet Range, and Remove Tuplet
+    fireEvent.contextMenu(slots()[0], { clientX: 120, clientY: 160 });
+    const menu = await waitFor(() => {
+      const el = container.querySelector(".wb-context-menu");
+      expect(el).toBeInTheDocument();
+      return el!;
+    });
+    expect(within(menu as HTMLElement).getByText(/倚音|Grace|Flam/i)).toBeInTheDocument();
+    expect(within(menu as HTMLElement).getByText(/取消连音|Remove Tuplet/i)).toBeInTheDocument();
+
+    // Set slot 0 to Flam via right-click menu
+    fireEvent.click(within(menu as HTMLElement).getByText(/倚音|Grace|Flam/i));
+    await waitFor(() => expect(slots()[0]).toHaveClass("grace"));
+
+    // 3. Shift+click any tuplet slot re-selects the full tuplet range and brings back #marqueeActionBar with 3-tuplet active
+    fireEvent.pointerDown(slots()[1], { button: 0, shiftKey: true, pointerId: 1, clientX: 40, clientY: 20 });
+    fireEvent.pointerUp(window, { pointerId: 1 });
+    const reselectedBar = await waitFor(() => {
+      const el = container.querySelector("#marqueeActionBar");
+      expect(el).toBeInTheDocument();
+      return el!;
+    });
+    expect(reselectedBar.querySelector('[data-action="tuplet3"]')).toHaveAttribute("aria-pressed", "true");
+
+    // Clicking active 3-tuplet cancels the tuplet and restores the flam hit back onto grid cell 0!
+    fireEvent.click(reselectedBar.querySelector('[data-action="tuplet3"]')!);
+    await waitFor(() => expect(container.querySelectorAll(".tuplet-row-overlay .tuplet-slot")).toHaveLength(0));
+    expect(
+      container.querySelector(`.grid-cell[data-bar-idx="0"][data-drum-idx="${snareRow}"][data-cell-idx="0"]`),
+    ).toHaveAttribute("data-state", "3");
+
+    // 4. Recreate 3-tuplet, dismiss marquee, and cancel directly via right-click -> Remove Tuplet
+    fireEvent.click(reselectedBar.querySelector('[data-action="tuplet3"]')!);
+    await waitFor(() => expect(container.querySelectorAll(".tuplet-row-overlay .tuplet-slot")).toHaveLength(3));
+    fireEvent.pointerDown(container.querySelector(".wb-main")!);
+    await waitFor(() => expect(container.querySelector("#marqueeActionBar")).not.toBeInTheDocument());
+
+    fireEvent.contextMenu(slots()[0], { clientX: 140, clientY: 160 });
+    const menu2 = await waitFor(() => {
+      const el = container.querySelector(".wb-context-menu");
+      expect(el).toBeInTheDocument();
+      return el!;
+    });
+    fireEvent.click(within(menu2 as HTMLElement).getByText(/取消连音|Remove Tuplet/i));
+    await waitFor(() => expect(container.querySelectorAll(".tuplet-row-overlay .tuplet-slot")).toHaveLength(0));
+    expect(
+      container.querySelector(`.grid-cell[data-bar-idx="0"][data-drum-idx="${snareRow}"][data-cell-idx="0"]`),
+    ).toHaveAttribute("data-state", "3");
+  });
 });

@@ -108,7 +108,17 @@ export interface DrumaioDesktopAPI {
   installUpdate?: () => Promise<boolean>;
   openUpdateRelease?: () => Promise<void>;
   onUpdateState?: (cb: (state: UpdateState) => void) => () => void;
-  onLibraryChanged?: (cb: (info: { importedName?: string }) => void) => () => void;
+  onLibraryChanged?: (
+    cb: (info: {
+      importedName?: string;
+      jobName?: string;
+      reloadedSongName?: string;
+      action?: string;
+      oldName?: string;
+      newName?: string;
+      deletedName?: string;
+    }) => void,
+  ) => () => void;
   readAISettings?: () => Promise<AISettings>;
   writeAISettings?: (value: AISettings) => Promise<boolean>;
 

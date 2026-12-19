@@ -79,13 +79,14 @@ export class BoundedHistory<T> {
 }
 
 /** Deep copy of tuplet groups: their row lists and per-hit drum maps are independent objects. */
-function cloneTuplets(tuplets: PatternTuplet[] | undefined): PatternTuplet[] | undefined {
+export function cloneTuplets(tuplets: PatternTuplet[] | undefined): PatternTuplet[] | undefined {
   return tuplets?.map((t) => ({
     ...t,
     rows: t.rows ? [...t.rows] : undefined,
     hits: t.hits.map((h) => ({
       slot: h.slot,
       drums: { ...h.drums },
+      ...(h.graceDrums?.length ? { graceDrums: [...h.graceDrums] } : {}),
       ...(h.sticking ? { sticking: { ...h.sticking } } : {}),
     })),
   }));
@@ -194,7 +195,7 @@ function repackBarStride(song: SongPayload): SongPayload {
   return { ...song, grid, cellsPerBar: next, dynamics };
 }
 
-function insertBarAt(
+export function insertBarAt(
   song: SongPayload,
   insertIndex0Based: number,
   insertedRows?: CellState[][],

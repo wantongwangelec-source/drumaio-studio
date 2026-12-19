@@ -106,6 +106,8 @@ export interface PlaybackState {
 export class WorkbenchAudioEngine {
   private ctx: AudioContext | null = null;
   private sampleBuffers = new Map<string, AudioBuffer>();
+  private loadingSamples = new Map<string, Promise<AudioBuffer | null>>();
+  private lastDecodedBuffer = new Map<string, AudioBuffer>();
   private activeSources = new Set<AudioScheduledSourceNode>();
   private bgmBuffer: AudioBuffer | null = null;
   private bgmSongName: string | null = null;
@@ -272,17 +274,46 @@ export class WorkbenchAudioEngine {
     return override && (!technique || override.startsWith("kit:")) ? override : `kit:${this.drumKit}`;
   }
 
+  private songTechniques(song: SongPayload): Array<[string, DrumTechnique]> {
+    const usedTechniques = new Map<string, [string, DrumTechnique]>();
+    for (const bar of song.bars) {
+      for (const [key, technique] of Object.entries(bar.cellTechniques ?? {})) {
+        const [drum] = parseTechniqueKey(key);
+        usedTechniques.set(`${drum}:${technique}`, [drum, technique]);
+      }
+    }
+    return Array.from(usedTechniques.values());
+  }
+
+  private preloadActiveSongSamples(): void {
+    if (!this.song || (!this.isPlaying && !this.ctx)) return;
+    void this.preloadSamples(this.song.drums);
+    for (const [drum, technique] of this.songTechniques(this.song)) {
+      void this.loadSample(drum, "normal", technique);
+    }
+  }
+
   setDrumKit(kit: DrumKitId, clearOverrides = true): void {
+    const changed = this.drumKit !== kit || (clearOverrides && Object.keys(this.variants).length > 0);
     this.drumKit = kit;
     if (clearOverrides) {
       this.variants = {};
     }
-    this.sampleBuffers.clear();
+    if (changed) {
+      this.preloadActiveSongSamples();
+    }
   }
 
   setVariants(variants: Record<string, string>): void {
+    const prevKeys = Object.keys(this.variants);
+    const nextKeys = Object.keys(variants);
+    const changed =
+      prevKeys.length !== nextKeys.length ||
+      nextKeys.some((k) => this.variants[k] !== variants[k]);
     this.variants = { ...variants };
-    this.sampleBuffers.clear();
+    if (changed) {
+      this.preloadActiveSongSamples();
+    }
   }
 
   setDrumMix(mix: DrumMixMap): void {
@@ -292,12 +323,24 @@ export class WorkbenchAudioEngine {
   setSoundVariant(drum: string, variant: string): void {
     if (!variant) delete this.variants[drum];
     else this.variants[drum] = variant;
+    const activeVariant = this.activeVariantFor(drum);
+    const prefix = `${drum}::${activeVariant}::`;
     for (const key of Array.from(this.sampleBuffers.keys())) {
-      if (key.startsWith(`${drum}::`)) {
+      if (key.startsWith(prefix)) {
         this.sampleBuffers.delete(key);
       }
     }
-    void this.loadSample(drum, "normal");
+    const normalLoad = this.loadSample(drum, "normal");
+    if (this.song) {
+      const techs = this.songTechniques(this.song).filter(([techDrum]) => techDrum === drum);
+      void normalLoad.then(() => {
+        void this.loadSample(drum, "ghost");
+        void this.loadSample(drum, "accent");
+        for (const [, technique] of techs) {
+          void this.loadSample(drum, "normal", technique);
+        }
+      });
+    }
   }
 
   async loadSample(drum: string, layer: "normal" | "ghost" | "accent" = "normal", technique?: DrumTechnique): Promise<AudioBuffer | null> {
@@ -306,23 +349,34 @@ export class WorkbenchAudioEngine {
     const variant = this.activeVariantFor(drum, technique);
     const cacheKey = `${drum}::${variant}::${technique ?? layer}`;
     if (this.sampleBuffers.has(cacheKey)) return this.sampleBuffers.get(cacheKey)!;
+    const pending = this.loadingSamples.get(cacheKey);
+    if (pending) return pending;
     const urls = [studioApi.soundUrl(drum, variant, technique ? "normal" : layer, technique)];
     if (!technique && variant.startsWith("kit:")) {
       urls.push(studioApi.soundUrl(drum, ""));
     }
-    for (const url of urls) {
-      try {
-        const res = await fetch(url);
-        if (!res.ok) continue;
-        const arr = await res.arrayBuffer();
-        const buf = await ctx.decodeAudioData(arr);
-        this.sampleBuffers.set(cacheKey, buf);
-        return buf;
-      } catch {
-        // try next fallback URL
+    const task = (async (): Promise<AudioBuffer | null> => {
+      for (const url of urls) {
+        try {
+          const res = await fetch(url);
+          if (!res.ok) continue;
+          const arr = await res.arrayBuffer();
+          const buf = await ctx.decodeAudioData(arr);
+          this.sampleBuffers.set(cacheKey, buf);
+          this.lastDecodedBuffer.set(drum, buf);
+          return buf;
+        } catch {
+          // try next fallback URL
+        }
       }
-    }
-    return null;
+      return null;
+    })().finally(() => {
+      if (this.loadingSamples.get(cacheKey) === task) {
+        this.loadingSamples.delete(cacheKey);
+      }
+    });
+    this.loadingSamples.set(cacheKey, task);
+    return task;
   }
 
   async preloadSamples(drums: string[]): Promise<void> {
@@ -402,7 +456,16 @@ export class WorkbenchAudioEngine {
     const cacheKey = `${drum}::${variant}::${technique ?? layer}`;
     const normalKey = `${drum}::${this.activeVariantFor(drum)}::normal`;
     const isKit = variant.startsWith("kit:");
-    const buf = this.sampleBuffers.get(cacheKey) || this.sampleBuffers.get(normalKey);
+    let buf = this.sampleBuffers.get(cacheKey) || this.sampleBuffers.get(normalKey);
+    if (!buf) {
+      const fallback = this.lastDecodedBuffer.get(drum);
+      if (fallback) {
+        buf = fallback;
+        if (!this.loadingSamples.has(cacheKey)) {
+          void this.loadSample(drum, layer, technique);
+        }
+      }
+    }
     const hasDedicatedLayer = !technique && isKit && this.sampleBuffers.has(cacheKey) && layer !== "normal";
     const effectiveMul = hasDedicatedLayer ? gainMul / (layer === "ghost" ? 0.3 : 1.2) : gainMul;
     const vol = Math.min(2.5, this.drumVolume * effectiveMul * drumGain);
@@ -515,17 +578,11 @@ export class WorkbenchAudioEngine {
     const loop = auditionBar !== null ? [auditionBar, auditionBar] as LoopRange
       : range && range[0] >= 0 && range[1] >= range[0] && range[1] < song.total ? range : undefined;
     this.loopRange = auditionBar === null ? loop : undefined;
-    const usedTechniques = new Map<string, DrumTechnique>();
-    for (const bar of song.bars) {
-      for (const [key, technique] of Object.entries(bar.cellTechniques ?? {})) {
-        const [drum] = parseTechniqueKey(key);
-        usedTechniques.set(`${drum}:${technique}`, technique);
-      }
-    }
+    const usedTechniques = this.songTechniques(song);
     const [bgmBuf] = await Promise.all([
       song.hasAudio ? this.loadBgm(song.name, practice.backingStem) : null,
       this.preloadSamples(song.drums),
-      ...Array.from(usedTechniques, ([key, technique]) => this.loadSample(parseTechniqueKey(key)[0], "normal", technique)),
+      ...usedTechniques.map(([drum, technique]) => this.loadSample(drum, "normal", technique)),
     ]);
     // Stop or another Start can supersede this one while audio is being decoded.
     if (gen !== this.playGeneration) return;
@@ -631,6 +688,11 @@ export class WorkbenchAudioEngine {
               const mul =
                 getTupletHitVolumeMultiplier(kind) *
                 dynamicsFactorAt(s.dynamics, approxGlobal, drum);
+              if (kind === 1 && hit.graceDrums?.includes(drum)) {
+                this.triggerDrum(this.ctx!, drum, Math.max(this.ctx!.currentTime, when - 0.028), mul * 0.45, "ghost");
+                this.triggerDrum(this.ctx!, drum, when, mul, "normal");
+                continue;
+              }
               const layer: "normal" | "ghost" | "accent" =
                 kind === 3 ? "accent" : kind === 2 ? "ghost" : "normal";
               this.triggerDrum(this.ctx!, drum, when, mul, layer);

@@ -1263,5 +1263,53 @@ describe("drummer-shared GridCell & DrumGrid", () => {
       expect(host.querySelectorAll(".vf-sticking-mark")).toHaveLength(1);
       expect(host.querySelector(".vf-bpm-change")).not.toBeNull();
     });
+
+    it("preserves graceDrums flams through tuplet migration/notation and dims lower kick tuplet brackets under sticking", () => {
+      const drums = ["Snare", "Kick"];
+      const grid: CellState[][] = [Array(16).fill(CELL_OFF), Array(16).fill(CELL_OFF)];
+      grid[0][0] = CELL_GRACE;
+      grid[1][0] = CELL_NORMAL;
+
+      // CELL_GRACE is no longer lossy when migrating to a tuplet
+      expect(hasLossyTupletSourceStates(grid, drums, 0, 0, 4)).toBe(false);
+      const migrated = migrateRangeGridToTuplet(grid, drums, 0, 0, 4, 3);
+      expect(migrated.hits[0].drums.Snare).toBe(1);
+      expect(migrated.hits[0].graceDrums).toEqual(["Snare"]);
+
+      // VexFlow tuplet engraving draws a grace marker for tuplet graceDrums and dims ONLY the lower kick tuplet under sticking
+      const host = document.createElement("div");
+      const emptyGrid: CellState[][] = [Array(16).fill(CELL_OFF), Array(16).fill(CELL_OFF)];
+      const tuplets: PatternTuplet[] = [
+        {
+          start: 0,
+          len: 4,
+          count: 3,
+          hits: [
+            { slot: 0, drums: { Snare: 1, Kick: 1 }, graceDrums: ["Snare"] },
+            { slot: 1, drums: { Snare: 2 } },
+            { slot: 2, drums: { Snare: 2 } },
+          ],
+        },
+        {
+          start: 4,
+          len: 4,
+          count: 3,
+          hits: [
+            { slot: 0, drums: { Snare: 1, Kick: 1 }, sticking: { Snare: "R" } },
+            { slot: 1, drums: { Snare: 2 }, sticking: { Snare: "l" } },
+            { slot: 2, drums: { Snare: 2 }, sticking: { Snare: "r" } },
+          ],
+        },
+      ];
+      renderBarNotation(host, emptyGrid, drums, { tuplets, width: 460, height: 130 });
+      expect(host.querySelectorAll(".vf-grace-marker").length).toBeGreaterThanOrEqual(1);
+
+      const groups = Array.from(host.querySelectorAll(".vf-tuplet"));
+      expect(groups).toHaveLength(4);
+      const isDimmed = (g: Element) =>
+        g.getAttribute("fill") === "#999999" || g.querySelector('[fill="#999999"]') !== null;
+      // Beat 1: upper + lower (no sticking) -> neither dimmed. Beat 2: upper not dimmed, lower (kick) dimmed!
+      expect(groups.map(isDimmed)).toEqual([false, false, false, true]);
+    });
   });
 });

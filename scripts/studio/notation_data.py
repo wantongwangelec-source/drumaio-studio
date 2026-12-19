@@ -85,6 +85,19 @@ def normalize_tuplet_beats(tuplets, grid=None, bar_index=0, cpb=CPB, *, width=No
             if not drums:
                 raise ValueError("tuplet hit without drums")
             hit_entry = {"slot": slot, "drums": drums}
+            raw_grace = h.get("graceDrums")
+            if raw_grace is not None:
+                if not isinstance(raw_grace, list):
+                    raise ValueError("tuplet hit graceDrums must be a list")
+                seen_grace = set()
+                grace_drums = []
+                for dname in raw_grace:
+                    if not isinstance(dname, str) or dname in seen_grace or drums.get(dname) != 1:
+                        raise ValueError(f"invalid tuplet graceDrums entry {dname!r}")
+                    seen_grace.add(dname)
+                    grace_drums.append(dname)
+                if grace_drums:
+                    hit_entry["graceDrums"] = grace_drums
             raw_sticking = h.get("sticking")
             if raw_sticking is not None:
                 if not isinstance(raw_sticking, dict):

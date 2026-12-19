@@ -65,11 +65,15 @@ async function callBackend(path, init = {}) {
     ...(init.headers || {}),
   };
   const body = init.body && typeof init.body !== 'string' ? JSON.stringify(init.body) : init.body;
+  const timeoutMs =
+    typeof init.timeoutMs === 'number' && Number.isFinite(init.timeoutMs)
+      ? Math.max(3000, Math.min(60000, Math.round(init.timeoutMs)))
+      : 15000;
   const res = await fetch(origin + path, {
     method: init.method || 'GET',
     headers,
     body,
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const text = await res.text();
   let data = {};
@@ -110,6 +114,12 @@ function requestApproval(request) {
   });
 }
 
+function notifyLibraryChanged(info = {}) {
+  if (window && !window.isDestroyed()) {
+    window.webContents.send('library-changed', info);
+  }
+}
+
 const toolRegistry = createToolRegistry({
   policy: agentPolicy,
   requestApproval,
@@ -117,6 +127,7 @@ const toolRegistry = createToolRegistry({
   skillsManager,
   dispatchWorkbench,
   callBackend,
+  notifyLibraryChanged,
 });
 
 const mcpServer = createMcpServer({

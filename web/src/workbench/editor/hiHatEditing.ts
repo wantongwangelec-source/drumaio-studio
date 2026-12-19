@@ -1,4 +1,5 @@
 import type { CellState, PatternTuplet } from "../../drummer-shared/types/pattern";
+import { cleanTupletGrace } from "../../drummer-shared/utils/specialNotes";
 import { techniqueKey } from "../../drummer-shared/domain/techniques";
 import type { BarMeta, SongPayload } from "../api/client";
 
@@ -73,7 +74,7 @@ export function resolveEditedHiHats(before: SongPayload, song: SongPayload): Son
           changed = true;
           const drums = { ...hit.drums };
           delete drums[drum];
-          return Object.keys(drums).length ? [{ ...hit, drums }] : [];
+          return Object.keys(drums).length ? [cleanTupletGrace({ ...hit, drums })] : [];
         });
         return { ...group, hits };
       });

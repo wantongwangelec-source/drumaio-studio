@@ -152,7 +152,11 @@ export function cleanTupletSticking(tuplets: PatternTuplet[] | undefined): Patte
       const kept = Object.entries(h.sticking).filter(
         ([d, hand]) => d !== "Kick" && Boolean(h.drums[d]) && isValidHand(hand),
       );
-      return kept.length ? { ...h, sticking: Object.fromEntries(kept) as Record<string, Hand> } : { slot: h.slot, drums: h.drums };
+      if (kept.length) {
+        return { ...h, sticking: Object.fromEntries(kept) as Record<string, Hand> };
+      }
+      const { sticking: _dropped, ...rest } = h;
+      return rest;
     }),
   }));
 }

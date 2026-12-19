@@ -193,6 +193,92 @@ def bili_page_part(url):
     return int(m.group(1)) if m else 1
 
 
+def youtube_video_id(url):
+    value = str(url or "").strip()
+    if not value:
+        return None
+    m = re.search(r"(?:v=|youtu\.be/|youtube\.com/shorts/|youtube\.com/embed/)([0-9A-Za-z_-]{11})", value)
+    return m.group(1) if m else None
+
+
+def is_raw_video_id(name, url=None):
+    value = str(name or "").strip()
+    if not value:
+        return True
+    if re.fullmatch(r"BV[0-9A-Za-z]{10}", value, flags=re.IGNORECASE):
+        return True
+    if re.fullmatch(r"av\d+", value, flags=re.IGNORECASE):
+        return True
+    if url:
+        yt_id = youtube_video_id(url)
+        if yt_id and value == yt_id:
+            return True
+    return False
+
+
+def clean_video_title(title):
+    text = str(title or "").strip()
+    if not text:
+        return ""
+    text = re.sub(r"[_\-\s]*(?:哔哩哔哩[_\-\s]*bilibili|bilibili)\s*$", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s*[-|]\s*YouTube\s*$", "", text, flags=re.IGNORECASE)
+    text = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", text)
+    text = re.sub(r"\s+", " ", text).strip(" .")
+    if len(text) > 80:
+        text = text[:80].rstrip(" .")
+    return text
+
+
+def resolve_video_title(url, platform=None, root=None):
+    """Best-effort lookup of a human-readable video title for Bilibili or YouTube."""
+    platform = platform or video_platform(url)
+    try:
+        if platform == "bilibili":
+            vid = bilibili_video_id(url)
+            if not vid:
+                return None
+            key = "bvid" if vid.upper().startswith("BV") else "aid"
+            sessdata = bili_sessdata(root) if root else None
+            view = bili_api(BILI_VIEW_API, {key: vid}, sessdata)
+            if view.get("code") != 0:
+                return None
+            data = view.get("data") or {}
+            title = clean_video_title(data.get("title"))
+            pages = data.get("pages") or []
+            part_num = bili_page_part(url)
+            if part_num > 1 and part_num <= len(pages):
+                part_title = clean_video_title(pages[part_num - 1].get("part"))
+                if part_title and part_title not in title:
+                    title = clean_video_title(f"{title} - {part_title}") if title else part_title
+            return title or None
+        if platform == "youtube":
+            oembed_url = (
+                "https://www.youtube.com/oembed?format=json&url="
+                + urllib.parse.quote(str(url).strip(), safe="")
+            )
+            try:
+                req = urllib.request.Request(oembed_url, headers={"User-Agent": BILI_UA})
+                payload = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8"))
+                title = clean_video_title(payload.get("title"))
+                if title:
+                    return title
+            except Exception:
+                pass
+            if shutil.which("yt-dlp"):
+                out = subprocess.check_output(
+                    ["yt-dlp", "--no-playlist", "--skip-download", "--print", "title", str(url).strip()],
+                    text=True,
+                    timeout=10,
+                    stderr=subprocess.DEVNULL,
+                ).strip().splitlines()
+                title = clean_video_title(out[0]) if out else ""
+                if title:
+                    return title
+    except Exception:
+        return None
+    return None
+
+
 def bilibili_video_id(url):
     m = re.search(r"(BV[0-9A-Za-z]{10})", url)
     if m:

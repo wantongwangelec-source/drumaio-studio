@@ -182,9 +182,27 @@
   opacity: 0.4;
 }
 
+.tuplet-slot.grace::after {
+  background: linear-gradient(
+    to right,
+    color-mix(in srgb, var(--drum-color, var(--color-secondary)) 40%, transparent) 0%,
+    var(--drum-color, var(--color-secondary)) 100%
+  );
+}
+
 .tuplet-slot.accent::after {
   background: var(--drum-color, var(--color-secondary));
   box-shadow: inset 0 0 0 1.5px var(--color-text);
+}
+
+.tuplet-slot .cell-sticking-mark {
+  position: relative;
+  z-index: 2;
+  font-size: 8.5px;
+  font-weight: 800;
+  line-height: 1;
+  color: #111827;
+  pointer-events: none;
 }
 
 /* Dynamics cresc/dim overlay */

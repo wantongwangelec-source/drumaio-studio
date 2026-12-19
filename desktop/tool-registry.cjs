@@ -317,15 +317,126 @@ function createToolRegistry({
   skillsManager,
   dispatchWorkbench,
   callBackend,
+  notifyLibraryChanged,
 } = {}) {
+  const emitLibraryChanged = (info) => {
+    if (typeof notifyLibraryChanged !== 'function') return;
+    try {
+      notifyLibraryChanged(info);
+    } catch {
+      // Non-fatal UI notification failure
+    }
+  };
   const tools = [
     {
       name: 'list_songs',
-      description: 'List all songs in the Drumaio Studio library with metadata.',
+      description: 'List all songs in the Drumaio Studio library with metadata and live job progress.',
       category: 'read.library',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       async handler() {
         return requireService(callBackend, 'callBackend')('/api/videos');
+      },
+    },
+    {
+      name: 'get_capabilities',
+      description: 'Inspect local backend transcription capabilities (OMR/ADT availability) and optionally OMR multi-frame consensus diagnostics for a song.',
+      category: 'read.library',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          songName: { type: 'string', description: 'Optional song name to also fetch OMR consensus diagnostics' },
+        },
+        additionalProperties: false,
+      },
+      async handler(args) {
+        const backend = requireService(callBackend, 'callBackend');
+        const caps = await backend('/api/capabilities');
+        if (typeof args.songName === 'string' && args.songName.trim()) {
+          const consensus = await backend('/api/consensus?name=' + encodeURIComponent(args.songName.trim())).catch((e) => ({ error: e.message }));
+          return { ...caps, consensus };
+        }
+        return caps;
+      },
+    },
+    {
+      name: 'list_rhythm_packs',
+      description: 'Browse built-in drum rhythm/rudiment/exam packs and optionally preview a specific pattern by ID.',
+      category: 'read.library',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          lang: { type: 'string', description: 'Optional language code (e.g. "zh" or "en")' },
+          previewId: { type: 'string', description: 'Optional rhythm ID (e.g. "exam-rudiments-etudes:ex03-01") to fetch pattern preview' },
+        },
+        additionalProperties: false,
+      },
+      async handler(args) {
+        const backend = requireService(callBackend, 'callBackend');
+        const lang = typeof args.lang === 'string' && args.lang.trim() ? args.lang.trim() : 'en';
+        if (typeof args.previewId === 'string' && args.previewId.trim()) {
+          return backend(
+            '/api/rhythm-preview?id=' + encodeURIComponent(args.previewId.trim()) + '&lang=' + encodeURIComponent(lang),
+          );
+        }
+        return backend('/api/rhythm-packs?lang=' + encodeURIComponent(lang));
+      },
+    },
+    {
+      name: 'create_draft_song',
+      description: 'Create a new blank drum score (custom bars/meter/BPM/groove/metadata) or import a built-in rhythm pack pattern (via rhythmId), and optionally open it in the editor.',
+      category: 'library.write',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'New song name in the library' },
+          rhythmId: { type: 'string', description: 'Optional built-in rhythm pattern ID from list_rhythm_packs' },
+          lang: { type: 'string', description: 'Optional language for built-in rhythm title ("zh" or "en")' },
+          bars: { type: 'integer', minimum: 1, maximum: 256, description: 'Number of bars for a blank score (default 4)' },
+          meter: {
+            type: 'array',
+            items: { type: 'integer' },
+            minItems: 2,
+            maxItems: 2,
+            description: 'Time signature [numerator, denominator], e.g. [4, 4], [6, 8], [7, 8]',
+          },
+          bpm: { type: 'number', minimum: 20, maximum: 360, description: 'Initial BPM (default 120)' },
+          grooveFeel: { type: 'string', enum: ['straight', 'shuffle-8'] },
+          scoreTitle: { type: 'string' },
+          subtitle: { type: 'string' },
+          author: { type: 'string' },
+          open: { type: 'boolean', description: 'Set true (default) to open the newly created song in the workbench' },
+        },
+        required: ['name'],
+      },
+      async handler(args) {
+        const name = requireNonEmptyString(args.name, 'name').trim();
+        const body = { name };
+        if (typeof args.rhythmId === 'string' && args.rhythmId.trim()) {
+          body.rhythmId = args.rhythmId.trim();
+          if (typeof args.lang === 'string' && args.lang.trim()) body.lang = args.lang.trim();
+        } else {
+          if (Number.isInteger(args.bars)) body.bars = args.bars;
+          if (Array.isArray(args.meter) && args.meter.length === 2) body.meter = args.meter;
+          if (typeof args.bpm === 'number' && Number.isFinite(args.bpm)) body.bpm = args.bpm;
+          if (args.grooveFeel === 'straight' || args.grooveFeel === 'shuffle-8') body.grooveFeel = args.grooveFeel;
+          if (typeof args.scoreTitle === 'string') body.scoreTitle = args.scoreTitle;
+          if (typeof args.subtitle === 'string') body.subtitle = args.subtitle;
+          if (typeof args.author === 'string') body.author = args.author;
+        }
+        const res = await requireService(callBackend, 'callBackend')('/api/draft', {
+          method: 'POST',
+          body,
+        });
+        const createdName = (res && res.name) || name;
+        emitLibraryChanged({ action: 'create', importedName: createdName });
+        if (args.open !== false && typeof dispatchWorkbench === 'function') {
+          try {
+            await dispatchWorkbench({ type: 'open_song', name: createdName });
+          } catch {
+            // Headless / no window available — creation still succeeded
+          }
+        }
+        return res;
       },
     },
     {
@@ -363,10 +474,12 @@ function createToolRegistry({
       async handler(args) {
         const oldName = requireNonEmptyString(args.oldName, 'oldName');
         const newName = requireNonEmptyString(args.newName, 'newName');
-        return requireService(callBackend, 'callBackend')('/api/rename', {
+        const res = await requireService(callBackend, 'callBackend')('/api/rename', {
           method: 'POST',
           body: { old: oldName, new: newName },
         });
+        emitLibraryChanged({ action: 'rename', oldName, newName });
+        return res;
       },
     },
     {
@@ -382,45 +495,105 @@ function createToolRegistry({
       },
       async handler(args) {
         const name = requireNonEmptyString(args.name, 'name');
-        return requireService(callBackend, 'callBackend')('/api/delete-song', {
+        const res = await requireService(callBackend, 'callBackend')('/api/delete-song', {
           method: 'POST',
           body: { name },
         });
+        emitLibraryChanged({ action: 'delete', deletedName: name });
+        return res;
+      },
+    },
+    {
+      name: 'restore_song_original',
+      description: 'Discard saved manual annotations for a song and restore its original OMR/ADT recognition grid.',
+      category: 'library.write',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Song name in library' },
+        },
+        required: ['name'],
+      },
+      async handler(args) {
+        const name = requireNonEmptyString(args.name, 'name');
+        const res = await requireService(callBackend, 'callBackend')('/api/delete-annotated', {
+          method: 'POST',
+          body: { name },
+        });
+        emitLibraryChanged({ action: 'restore', reloadedSongName: name });
+        return res;
       },
     },
     {
       name: 'fetch_video_url',
-      description: 'Download a Bilibili or YouTube video into the library and queue auto, OMR, or ADT transcription.',
+      description: 'Download a Bilibili or YouTube video into the library and queue auto, OMR, or ADT transcription. Omit `name` to auto-resolve the video title (do not pass raw BV/video IDs unless requested). Returns immediately while transcription runs in the background (typically 1-3 minutes); monitor progress with get_job_status(name, waitSeconds=15) until done=true.',
       category: 'library.write',
       inputSchema: {
         type: 'object',
         properties: {
           url: { type: 'string', description: 'Bilibili or YouTube URL' },
-          name: { type: 'string', description: 'Target song name' },
+          name: { type: 'string', description: 'Optional clean target song name; omit to auto-resolve the video title' },
           route: { type: 'string', enum: ['auto', 'omr', 'adt'] },
           step: { type: 'number', minimum: 0.5, maximum: 60 },
         },
-        required: ['url', 'name'],
+        required: ['url'],
       },
       async handler(args) {
         const url = requireNonEmptyString(args.url, 'url');
-        const name = requireNonEmptyString(args.name, 'name');
-        const body = { url, name };
+        const body = { url };
+        if (typeof args.name === 'string' && args.name.trim()) {
+          body.name = args.name.trim();
+        }
         if (typeof args.route === 'string' && ['auto', 'omr', 'adt'].includes(args.route)) {
           body.route = args.route;
         }
         if (typeof args.step === 'number' && Number.isFinite(args.step)) {
           body.step = args.step;
         }
-        return requireService(callBackend, 'callBackend')('/api/fetch-url', {
+        const res = await requireService(callBackend, 'callBackend')('/api/fetch-url', {
           method: 'POST',
           body,
+        });
+        emitLibraryChanged({ jobName: (res && res.name) || body.name, action: 'fetch' });
+        return res;
+      },
+    },
+    {
+      name: 'get_job_status',
+      description: 'Check live background download/OMR/ADT job progress (stage, pct, running, done, error). Pass waitSeconds (e.g. 15) along with previous sinceStage/sincePct to wait cleanly for the next progress update or completion without tight polling.',
+      category: 'read.library',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Song name returned by fetch_video_url or process_video' },
+          waitSeconds: { type: 'number', minimum: 0, maximum: 30, description: 'Optional seconds to wait for a progress update or job completion (0-30)' },
+          sinceStage: { type: 'string', description: 'Optional last observed stage string; returns early as soon as stage changes' },
+          sincePct: { type: 'integer', minimum: 0, maximum: 100, description: 'Optional last observed percentage; returns early as soon as pct changes' },
+        },
+        required: ['name'],
+      },
+      async handler(args) {
+        const name = requireNonEmptyString(args.name, 'name');
+        const params = new URLSearchParams({ name });
+        const waitSeconds =
+          typeof args.waitSeconds === 'number' && Number.isFinite(args.waitSeconds)
+            ? Math.max(0, Math.min(30, args.waitSeconds))
+            : 0;
+        if (waitSeconds > 0) params.set('wait', String(waitSeconds));
+        if (typeof args.sinceStage === 'string' && args.sinceStage.trim()) {
+          params.set('since_stage', args.sinceStage.trim());
+        }
+        if (typeof args.sincePct === 'number' && Number.isInteger(args.sincePct)) {
+          params.set('since_pct', String(args.sincePct));
+        }
+        return requireService(callBackend, 'callBackend')('/api/status?' + params.toString(), {
+          timeoutMs: Math.round((waitSeconds + 15) * 1000),
         });
       },
     },
     {
       name: 'process_video',
-      description: 'Trigger or re-run OMR / ADT / auto recognition for an existing song.',
+      description: 'Trigger or re-run OMR / ADT / auto recognition for an existing song. Monitor progress via get_job_status.',
       category: 'library.write',
       inputSchema: {
         type: 'object',
@@ -436,10 +609,37 @@ function createToolRegistry({
         const body = { name };
         if (args.route && args.route !== 'auto') body.route = args.route;
         if (typeof args.step === 'number' && Number.isFinite(args.step)) body.step = args.step;
-        return requireService(callBackend, 'callBackend')('/api/process', {
+        const res = await requireService(callBackend, 'callBackend')('/api/process', {
           method: 'POST',
           body,
         });
+        emitLibraryChanged({ jobName: (res && res.name) || name, action: 'process' });
+        return res;
+      },
+    },
+    {
+      name: 'align_song_tempo',
+      description: 'Analyze backing-track audio downbeats and compute/apply piecewise section tempo (`barBpm`) to eliminate cumulative drift on live/no-click tracks or variable-tempo sections.',
+      category: 'library.write',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Song name in library' },
+          apply: { type: 'boolean', description: 'Set true (default) to persist detected section barBpm, or false to preview only' },
+        },
+        required: ['name'],
+      },
+      async handler(args) {
+        const name = requireNonEmptyString(args.name, 'name');
+        const apply = args.apply !== false;
+        const res = await requireService(callBackend, 'callBackend')('/api/auto-tempo-map', {
+          method: 'POST',
+          body: { name, apply },
+        });
+        if (apply) {
+          emitLibraryChanged({ reloadedSongName: name, action: 'align-tempo' });
+        }
+        return res;
       },
     },
     {
@@ -488,8 +688,142 @@ function createToolRegistry({
       },
     },
     {
+      name: 'export_song',
+      description: 'Export a saved song to DRUMAIO_DATA_DIR/exports/ in a lossless or exact-time interchange format (dmo, zip, json, midi, musicxml, gp3, gp4, gp5, gpx, gp). Refuses lossy conversions per DMO contract. For PDF or MP4 recording, open the Performance modal via control_workbench_view.',
+      category: 'library.write',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Song name in library' },
+          format: { type: 'string', description: 'Target export format (dmo, zip, json, midi, musicxml, gp3, gp4, gp5, gpx, gp)' },
+          outputName: { type: 'string', description: 'Optional output filename stem (sanitized, stored inside DRUMAIO_DATA_DIR/exports/)' },
+        },
+        required: ['name', 'format'],
+      },
+      async handler(args) {
+        const name = requireNonEmptyString(args.name, 'name');
+        const format = normalizeFormat(requireNonEmptyString(args.format, 'format')) || args.format.trim().toLowerCase();
+        const body = { name, format };
+        if (typeof args.outputName === 'string' && args.outputName.trim()) {
+          body.outputName = args.outputName.trim();
+        }
+        return requireService(callBackend, 'callBackend')('/api/export-file', {
+          method: 'POST',
+          body,
+          timeoutMs: 45000,
+        });
+      },
+    },
+    {
+      name: 'manage_stems',
+      description: 'Inspect Demucs stem-separation status, trigger background stem separation (drums / no_drums / bass / vocals), or switch the active playback backing stem.',
+      category: 'read.library',
+      resolveCategory: (args) => {
+        if (args?.action === 'separate') return 'library.write';
+        if (args?.action === 'select') return 'ui.layout';
+        return 'read.library';
+      },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['status', 'separate', 'select'], description: 'status=check stems, separate=run Demucs stem separation, select=switch active backing stem in player' },
+          name: { type: 'string', description: 'Song name in library (required for status and separate)' },
+          stem: { type: 'string', description: 'Backing stem to select when action="select" ("" for full mix, "no_drums", "drums", "vocals", "bass", "other")' },
+        },
+        required: ['action'],
+      },
+      async handler(args) {
+        const action = args.action;
+        if (action === 'select') {
+          return requireService(dispatchWorkbench, 'dispatchWorkbench')({
+            type: 'configure_practice',
+            backingStem: typeof args.stem === 'string' ? args.stem : '',
+          });
+        }
+        const name = requireNonEmptyString(args.name, 'name');
+        if (action === 'status') {
+          return requireService(callBackend, 'callBackend')('/api/stem-status?name=' + encodeURIComponent(name));
+        }
+        if (action === 'separate') {
+          const res = await requireService(callBackend, 'callBackend')('/api/separate-stems', {
+            method: 'POST',
+            body: { name },
+          });
+          emitLibraryChanged({ action: 'separate-stems', jobName: name });
+          return res;
+        }
+        throw new Error(`Invalid manage_stems action: ${String(action)}`);
+      },
+    },
+    {
+      name: 'manage_lan_share',
+      description: 'Control LAN peer-to-peer score sharing with Drummer mobile/desktop devices (start/stop/respond receive, start/status/cancel broadcast).',
+      category: 'read.library',
+      resolveCategory: (args) =>
+        args?.action === 'receive_status' || args?.action === 'broadcast_status'
+          ? 'read.library'
+          : 'library.write',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: [
+              'receive_status',
+              'receive_start',
+              'receive_stop',
+              'receive_respond',
+              'broadcast_status',
+              'broadcast_start',
+              'broadcast_cancel',
+            ],
+          },
+          offerId: { type: 'string', description: 'Offer ID for receive_respond' },
+          accept: { type: 'boolean', description: 'Accept or decline for receive_respond' },
+          songName: { type: 'string', description: 'Song name for broadcast_start' },
+          jobId: { type: 'string', description: 'Broadcast job ID for broadcast_status / broadcast_cancel' },
+        },
+        required: ['action'],
+      },
+      async handler(args) {
+        const backend = requireService(callBackend, 'callBackend');
+        switch (args.action) {
+          case 'receive_status':
+            return backend('/api/lan/receive/status');
+          case 'receive_start':
+            return backend('/api/lan/receive/start', { method: 'POST', body: {} });
+          case 'receive_stop':
+            return backend('/api/lan/receive/stop', { method: 'POST', body: {} });
+          case 'receive_respond': {
+            const offerId = requireNonEmptyString(args.offerId, 'offerId');
+            const res = await backend('/api/lan/receive/respond', {
+              method: 'POST',
+              body: { offerId, accept: Boolean(args.accept) },
+            });
+            if (args.accept) emitLibraryChanged({ action: 'lan-receive' });
+            return res;
+          }
+          case 'broadcast_start': {
+            const name = requireNonEmptyString(args.songName, 'songName');
+            return backend('/api/lan/broadcast/start', { method: 'POST', body: { name } });
+          }
+          case 'broadcast_status': {
+            const qs = args.jobId ? '?jobId=' + encodeURIComponent(String(args.jobId)) : '';
+            return backend('/api/lan/broadcast/status' + qs);
+          }
+          case 'broadcast_cancel':
+            return backend('/api/lan/broadcast/cancel', {
+              method: 'POST',
+              body: args.jobId ? { jobId: String(args.jobId) } : {},
+            });
+          default:
+            throw new Error(`Invalid manage_lan_share action: ${String(args.action)}`);
+        }
+      },
+    },
+    {
       name: 'get_workbench_state',
-      description: 'Get the live state of the active workbench editor (active song, tempo, playback, cursor).',
+      description: 'Get the full live state of the active workbench editor (active song, tempo, meter, dynamics, layout, playback rate/volumes, practice settings, drum kit/mix, view toggles, cursor, and active modal).',
       category: 'read.workbench',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       async handler() {
@@ -514,16 +848,22 @@ function createToolRegistry({
     },
     {
       name: 'edit_cells',
-      description: 'Directly edit drum grid cells in a bar of the active score through the undoable workbench command bus (respecting tuplet coverage; batch <= 25 edits per call).',
+      description: 'Directly edit drum grid cells in one bar (barIndex + edits) or multiple bars (barEdits) of the active score in one undoable transaction (respecting per-bar meter steps and tuplet coverage; up to 128 cell edits per call).',
       category: 'editor.mutate',
-      opCount: (args) => (Array.isArray(args?.edits) ? Math.max(1, args.edits.length) : 1),
+      opCount: (args) => {
+        if (Array.isArray(args?.barEdits) && args.barEdits.length > 0) {
+          return Math.max(1, args.barEdits.length);
+        }
+        return 1;
+      },
       inputSchema: {
         type: 'object',
         properties: {
-          barIndex: { type: 'integer', minimum: 0, description: '0-based bar index' },
+          barIndex: { type: 'integer', minimum: 0, description: '0-based bar index (single-bar mode)' },
           edits: {
             type: 'array',
             minItems: 1,
+            maxItems: 128,
             items: {
               type: 'object',
               properties: {
@@ -539,20 +879,110 @@ function createToolRegistry({
               required: ['drum', 'cell', 'state'],
             },
           },
+          barEdits: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 16,
+            description: 'Optional multi-bar batch: [{ barIndex, edits: [{ drum, cell, state }] }]',
+            items: {
+              type: 'object',
+              properties: {
+                barIndex: { type: 'integer', minimum: 0 },
+                edits: {
+                  type: 'array',
+                  minItems: 1,
+                  items: {
+                    type: 'object',
+                    properties: {
+                      drum: { type: 'string' },
+                      cell: { type: 'integer', minimum: 0 },
+                      state: { type: 'integer', minimum: 0, maximum: 14 },
+                    },
+                    required: ['drum', 'cell', 'state'],
+                  },
+                },
+              },
+              required: ['barIndex', 'edits'],
+            },
+          },
         },
-        required: ['barIndex', 'edits'],
       },
       async handler(args) {
+        if (Array.isArray(args.barEdits) && args.barEdits.length > 0) {
+          let totalEdits = 0;
+          for (const batch of args.barEdits) {
+            if (!batch || !Number.isInteger(batch.barIndex) || batch.barIndex < 0) {
+              throw new Error('Each barEdits entry must have a non-negative integer barIndex');
+            }
+            if (!Array.isArray(batch.edits) || batch.edits.length === 0) {
+              throw new Error('Each barEdits entry must have a non-empty edits array');
+            }
+            totalEdits += batch.edits.length;
+          }
+          if (totalEdits > 128) {
+            throw new Error(`Too many cell edits in one call (${totalEdits} > 128); split across calls`);
+          }
+          return requireService(dispatchWorkbench, 'dispatchWorkbench')({
+            type: 'edit_cells',
+            barEdits: args.barEdits,
+          });
+        }
         if (!Number.isInteger(args.barIndex) || args.barIndex < 0) {
           throw new Error('barIndex must be a non-negative integer');
         }
         if (!Array.isArray(args.edits) || args.edits.length === 0) {
           throw new Error('edits must be a non-empty array');
         }
+        if (args.edits.length > 128) {
+          throw new Error(`Too many cell edits in one call (${args.edits.length} > 128); split across calls`);
+        }
         return requireService(dispatchWorkbench, 'dispatchWorkbench')({
           type: 'edit_cells',
           barIndex: args.barIndex,
           edits: args.edits,
+        });
+      },
+    },
+    {
+      name: 'copy_bars',
+      description: 'Duplicate or copy a contiguous range of bars (preserving notes, tuplets, techniques, sticking, meter, and bar BPM) either by inserting copies after targetBarIndex or overwriting starting at targetBarIndex.',
+      category: 'editor.mutate',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sourceStartBar: { type: 'integer', minimum: 0, description: '0-based inclusive source start bar' },
+          sourceEndBar: { type: 'integer', minimum: 0, description: '0-based inclusive source end bar (defaults to sourceStartBar)' },
+          mode: { type: 'string', enum: ['insert', 'overwrite'], description: 'insert (default) inserts cloned bars after targetBarIndex; overwrite replaces existing bars starting at targetBarIndex' },
+          targetBarIndex: { type: 'integer', minimum: -1, description: '0-based target bar index (for insert, defaults to sourceEndBar; -1 inserts at start)' },
+          repeatCount: { type: 'integer', minimum: 1, maximum: 16, description: 'Number of copies to insert/paste (default 1)' },
+        },
+        required: ['sourceStartBar'],
+      },
+      async handler(args) {
+        if (!Number.isInteger(args.sourceStartBar) || args.sourceStartBar < 0) {
+          throw new Error('sourceStartBar must be a non-negative integer');
+        }
+        const sourceEndBar = args.sourceEndBar !== undefined ? args.sourceEndBar : args.sourceStartBar;
+        if (!Number.isInteger(sourceEndBar) || sourceEndBar < args.sourceStartBar) {
+          throw new Error('sourceEndBar must be an integer >= sourceStartBar');
+        }
+        const mode = args.mode === 'overwrite' ? 'overwrite' : 'insert';
+        const targetBarIndex =
+          args.targetBarIndex !== undefined ? args.targetBarIndex : sourceEndBar;
+        if (!Number.isInteger(targetBarIndex) || targetBarIndex < (mode === 'insert' ? -1 : 0)) {
+          throw new Error('Invalid targetBarIndex');
+        }
+        const repeatCount = args.repeatCount !== undefined ? args.repeatCount : 1;
+        if (!Number.isInteger(repeatCount) || repeatCount < 1 || repeatCount > 16) {
+          throw new Error('repeatCount must be an integer 1..16');
+        }
+        return requireService(dispatchWorkbench, 'dispatchWorkbench')({
+          type: 'copy_bars',
+          sourceStartBar: args.sourceStartBar,
+          sourceEndBar,
+          mode,
+          targetBarIndex,
+          repeatCount,
         });
       },
     },
@@ -579,6 +1009,40 @@ function createToolRegistry({
           type: 'edit_bar_bpm',
           barIndex: args.barIndex,
           bpm: args.bpm,
+        });
+      },
+    },
+    {
+      name: 'edit_bar_meter',
+      description: 'Change the default song time signature (omit barIndex) or set a per-bar meter override (pass barIndex), supporting compound and odd meters like 6/8, 7/8, 5/4, 12/8.',
+      category: 'editor.mutate',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          meter: {
+            type: 'array',
+            items: { type: 'integer' },
+            minItems: 2,
+            maxItems: 2,
+            description: 'Time signature [numerator, denominator], e.g. [4, 4], [6, 8], [7, 8], [5, 4]',
+          },
+          barIndex: { type: 'integer', minimum: 0, description: 'Optional 0-based bar index; omit to change the song default meter' },
+          reflow: { type: 'boolean', description: 'When changing global meter, set true to reflow existing notes across barlines (default false keeps bar boundaries)' },
+        },
+        required: ['meter'],
+      },
+      async handler(args) {
+        if (!Array.isArray(args.meter) || args.meter.length !== 2 || !args.meter.every((n) => Number.isInteger(n) && n > 0)) {
+          throw new Error('meter must be [numerator, denominator] of positive integers');
+        }
+        if (args.barIndex !== undefined && (!Number.isInteger(args.barIndex) || args.barIndex < 0)) {
+          throw new Error('barIndex must be a non-negative integer');
+        }
+        return requireService(dispatchWorkbench, 'dispatchWorkbench')({
+          type: 'edit_bar_meter',
+          meter: args.meter,
+          ...(args.barIndex !== undefined ? { barIndex: args.barIndex } : {}),
+          ...(args.reflow !== undefined ? { reflow: Boolean(args.reflow) } : {}),
         });
       },
     },
@@ -665,7 +1129,7 @@ function createToolRegistry({
     },
     {
       name: 'edit_tuplet',
-      description: 'Create, update, or remove (count=0) a rational tuplet overlay in a bar, preserving lossless timing.',
+      description: 'Create, update, or remove (count=0) a rational tuplet overlay in a bar, preserving lossless timing, tuplet flams (graceDrums), sticking, and optional grid note restoration on removal.',
       category: 'editor.mutate',
       inputSchema: {
         type: 'object',
@@ -675,7 +1139,20 @@ function createToolRegistry({
           len: { type: 'integer', minimum: 1 },
           count: { type: 'integer', minimum: 0, maximum: 12 },
           rows: { type: 'array', items: { type: 'string' } },
-          hits: { type: 'array', items: { type: 'object' } },
+          hits: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                slot: { type: 'integer', minimum: 0 },
+                drums: { type: 'object', description: 'Map of drum name -> 1 (normal) | 2 (ghost) | 3 (accent)' },
+                graceDrums: { type: 'array', items: { type: 'string' }, description: 'Optional drums played as flam/grace notes on this slot' },
+                sticking: { type: 'string', enum: ['R', 'L', 'r', 'l'] },
+              },
+              required: ['slot', 'drums'],
+            },
+          },
+          restoreNotes: { type: 'boolean', description: 'When count=0, restore tuplet hits back onto straight grid cells (default false)' },
         },
         required: ['barIndex', 'start', 'len', 'count'],
       },
@@ -698,30 +1175,364 @@ function createToolRegistry({
         };
         if (Array.isArray(args.rows)) payload.rows = args.rows;
         if (Array.isArray(args.hits)) payload.hits = args.hits;
+        if (args.restoreNotes === true) payload.restoreNotes = true;
         return requireService(dispatchWorkbench, 'dispatchWorkbench')(payload);
       },
     },
     {
-      name: 'set_playback',
-      description: 'Control workbench playback (play, pause, stop) and optional start position.',
-      category: 'read.workbench',
+      name: 'edit_techniques',
+      description: 'Set or clear drum articulation techniques on active cells (Snare: snare-cross-stick / snare-rimshot; Ride: ride-bell; Hi-Hat Closed: hihat-pedal; Hi-Hat Open: hihat-half; Crash 1/Crash 2/China: cymbal-choke).',
+      category: 'editor.mutate',
       inputSchema: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['play', 'pause', 'stop'] },
-          barIndex: { type: 'integer', minimum: 0 },
-          cellIndex: { type: 'integer', minimum: 0 },
+          edits: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 128,
+            items: {
+              type: 'object',
+              properties: {
+                barIndex: { type: 'integer', minimum: 0 },
+                drum: { type: 'string' },
+                cell: { type: 'integer', minimum: 0 },
+                technique: {
+                  type: ['string', 'null'],
+                  enum: ['snare-cross-stick', 'snare-rimshot', 'ride-bell', 'hihat-pedal', 'hihat-half', 'cymbal-choke', null],
+                },
+              },
+              required: ['barIndex', 'drum', 'cell', 'technique'],
+            },
+          },
+        },
+        required: ['edits'],
+      },
+      async handler(args) {
+        if (!Array.isArray(args.edits) || args.edits.length === 0) {
+          throw new Error('edits must be a non-empty array');
+        }
+        return requireService(dispatchWorkbench, 'dispatchWorkbench')({
+          type: 'edit_techniques',
+          edits: args.edits,
+        });
+      },
+    },
+    {
+      name: 'edit_sticking',
+      description: 'Set or clear hand sticking marks (R, L, r, l, or two-char mask like "RL" for double-32nd cells; null clears) on grid cells or tuplet slots.',
+      category: 'editor.mutate',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          edits: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 128,
+            items: {
+              type: 'object',
+              properties: {
+                barIndex: { type: 'integer', minimum: 0 },
+                drum: { type: 'string', description: 'Drum name for grid cell sticking' },
+                cell: { type: 'integer', minimum: 0, description: 'Cell index for grid cell sticking' },
+                part: { type: 'integer', enum: [0, 1], description: 'Attack part for double-32nd cells (0=first, 1=second)' },
+                tupletIndex: { type: 'integer', minimum: 0, description: 'Alternative: 0-based tuplet index in bar' },
+                slot: { type: 'integer', minimum: 0, description: 'Alternative: 0-based slot inside tuplet' },
+                hand: { type: ['string', 'null'], description: '"R", "L", "r", "l", two-char mask (e.g. "RL"), or null to clear' },
+              },
+              required: ['barIndex', 'hand'],
+            },
+          },
+        },
+        required: ['edits'],
+      },
+      async handler(args) {
+        if (!Array.isArray(args.edits) || args.edits.length === 0) {
+          throw new Error('edits must be a non-empty array');
+        }
+        return requireService(dispatchWorkbench, 'dispatchWorkbench')({
+          type: 'edit_sticking',
+          edits: args.edits,
+        });
+      },
+    },
+    {
+      name: 'edit_dynamics',
+      description: 'Add, replace, remove, or clear crescendo/diminuendo dynamic hairpins across global cell ranges (optionally scoped to specific drum rows).',
+      category: 'editor.mutate',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['add', 'set', 'remove', 'clear'], description: 'add=append/replace overlapping hairpin, set=replace entire dynamics list, remove=remove overlapping hairpin, clear=remove all' },
+          startBar: { type: 'integer', minimum: 0, description: '0-based start bar (converted with startCell into global flat cell index)' },
+          startCell: { type: 'integer', minimum: 0, description: '0-based cell within startBar (or global cell if startBar omitted)' },
+          len: { type: 'integer', minimum: 1, description: 'Span length in 16th-note cells' },
+          mode: { type: 'string', enum: ['crescendo', 'diminuendo'] },
+          rows: { type: 'array', items: { type: 'string' }, description: 'Optional drum row scope; omit for full-kit dynamics' },
+          dynamics: {
+            type: 'array',
+            description: 'Full replacement dynamics array when action="set"',
+            items: {
+              type: 'object',
+              properties: {
+                start: { type: 'integer', minimum: 0 },
+                len: { type: 'integer', minimum: 1 },
+                mode: { type: 'string', enum: ['crescendo', 'diminuendo'] },
+                rows: { type: 'array', items: { type: 'string' } },
+              },
+              required: ['start', 'len', 'mode'],
+            },
+          },
         },
         required: ['action'],
       },
       async handler(args) {
-        if (!['play', 'pause', 'stop'].includes(args.action)) {
-          throw new Error('action must be play, pause, or stop');
+        if (!['add', 'set', 'remove', 'clear'].includes(args.action)) {
+          throw new Error('action must be add, set, remove, or clear');
         }
-        const payload = { type: 'set_playback', action: args.action };
+        return requireService(dispatchWorkbench, 'dispatchWorkbench')({
+          type: 'edit_dynamics',
+          action: args.action,
+          ...(args.startBar !== undefined ? { startBar: args.startBar } : {}),
+          ...(args.startCell !== undefined ? { startCell: args.startCell } : {}),
+          ...(args.len !== undefined ? { len: args.len } : {}),
+          ...(args.mode !== undefined ? { mode: args.mode } : {}),
+          ...(Array.isArray(args.rows) ? { rows: args.rows } : {}),
+          ...(Array.isArray(args.dynamics) ? { dynamics: args.dynamics } : {}),
+        });
+      },
+    },
+    {
+      name: 'edit_score_layout',
+      description: 'Update score metadata (scoreTitle, subtitle, author), notation system line breaks (1-based bar numbers), independent backing sourceTempo, or trimToDrums start mode.',
+      category: 'editor.mutate',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          scoreTitle: { type: 'string', maxLength: 120 },
+          subtitle: { type: 'string', maxLength: 120 },
+          author: { type: 'string', maxLength: 120 },
+          systemBreaks: { type: 'array', items: { type: 'integer', minimum: 1 }, description: 'Full list of 1-based bar numbers that start a new stave system' },
+          toggleSystemBreakBar: { type: 'integer', minimum: 1, description: 'Toggle a single 1-based bar number system break' },
+          sourceTempo: {
+            type: ['object', 'null'],
+            description: 'Independent backing-track source tempo { bpm, barBpmOverrides?: { "0": 116 } }, or null to follow score tempo',
+          },
+          trimToDrums: { type: 'boolean', description: 'Toggle skipping leading non-drum intro bars for ADT processing' },
+        },
+      },
+      async handler(args) {
+        const res = await requireService(dispatchWorkbench, 'dispatchWorkbench')({
+          type: 'edit_score_layout',
+          ...(args.scoreTitle !== undefined ? { scoreTitle: args.scoreTitle } : {}),
+          ...(args.subtitle !== undefined ? { subtitle: args.subtitle } : {}),
+          ...(args.author !== undefined ? { author: args.author } : {}),
+          ...(Array.isArray(args.systemBreaks) ? { systemBreaks: args.systemBreaks } : {}),
+          ...(args.toggleSystemBreakBar !== undefined ? { toggleSystemBreakBar: args.toggleSystemBreakBar } : {}),
+          ...(args.sourceTempo !== undefined ? { sourceTempo: args.sourceTempo } : {}),
+          ...(typeof args.trimToDrums === 'boolean' ? { trimToDrums: args.trimToDrums } : {}),
+        });
+        if (typeof args.trimToDrums === 'boolean' && res?.name) {
+          await requireService(callBackend, 'callBackend')('/api/start-mode', {
+            method: 'POST',
+            body: { name: res.name, trimToDrums: args.trimToDrums },
+          }).catch(() => {});
+        }
+        return res;
+      },
+    },
+    {
+      name: 'set_playback',
+      description: 'Control workbench playback (play, pause, stop, toggle), position, single-bar audition, playback speed rate (0.25–2.0x), and drum/backing volumes.',
+      category: 'read.workbench',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['play', 'pause', 'stop', 'toggle'] },
+          barIndex: { type: 'integer', minimum: 0 },
+          cellIndex: { type: 'integer', minimum: 0 },
+          auditionBar: { type: ['integer', 'null'], minimum: 0, description: '0-based bar index to loop-audition a single bar' },
+          playRate: { type: 'number', minimum: 0.25, maximum: 2.0, description: 'Playback speed multiplier (e.g. 0.5, 0.75, 1.0, 1.25)' },
+          drumVolume: { type: 'number', minimum: 0, maximum: 1.5, description: 'Synthesized/sampled drum kit volume (0..1.5)' },
+          backingVolume: { type: 'number', minimum: 0, maximum: 1.5, description: 'Backing audio volume (0..1.5)' },
+        },
+      },
+      async handler(args) {
+        if (args.action !== undefined && !['play', 'pause', 'stop', 'toggle'].includes(args.action)) {
+          throw new Error('action must be play, pause, stop, or toggle');
+        }
+        const payload = { type: 'set_playback' };
+        if (args.action !== undefined) payload.action = args.action;
         if (args.barIndex !== undefined) payload.barIndex = args.barIndex;
         if (args.cellIndex !== undefined) payload.cellIndex = args.cellIndex;
+        if (args.auditionBar !== undefined) payload.auditionBar = args.auditionBar;
+        if (args.playRate !== undefined) payload.playRate = args.playRate;
+        if (args.drumVolume !== undefined) payload.drumVolume = args.drumVolume;
+        if (args.backingVolume !== undefined) payload.backingVolume = args.backingVolume;
         return requireService(dispatchWorkbench, 'dispatchWorkbench')(payload);
+      },
+    },
+    {
+      name: 'configure_practice',
+      description: 'Configure live practice session options: A-B bar loopRange, metronome, clickLevel, subdivisions, beat accents, countIn bars, gap training [playBars, muteBars], speedLadder, practice queue, and backingStem.',
+      category: 'ui.layout',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          loopRange: {
+            type: ['array', 'null'],
+            items: { type: 'integer', minimum: 0 },
+            minItems: 2,
+            maxItems: 2,
+            description: '0-based inclusive [startBar, endBar] loop range, or null to clear loop',
+          },
+          metronome: { type: 'boolean' },
+          clickLevel: { type: 'number', minimum: 0, maximum: 1.5 },
+          subdivisions: { type: 'integer', enum: [1, 2, 3, 4] },
+          accents: { type: 'array', items: { type: 'integer', enum: [0, 1, 2] } },
+          countIn: { type: 'integer', minimum: 0, maximum: 4 },
+          gap: {
+            type: ['array', 'null'],
+            items: { type: 'integer', minimum: 1 },
+            minItems: 2,
+            maxItems: 2,
+            description: '[playBars, muteBars] gap-click training, or null to disable',
+          },
+          speedLadder: {
+            type: ['object', 'null'],
+            properties: {
+              step: { type: 'number', minimum: 0.01, maximum: 0.5 },
+              every: { type: 'integer', minimum: 1, maximum: 16 },
+              target: { type: 'number', minimum: 0.25, maximum: 2.0 },
+            },
+            description: 'Progressive tempo ramp config or null to disable',
+          },
+          queue: { type: 'array', items: { type: 'string' }, description: 'Song names in practice queue' },
+          repeatQueue: { type: 'boolean' },
+          backingStem: { type: 'string', description: '"" (full audio), "no_drums", "drums", "vocals", "bass", "other"' },
+          reset: { type: 'boolean', description: 'Reset practice options back to defaults' },
+        },
+      },
+      async handler(args) {
+        return requireService(dispatchWorkbench, 'dispatchWorkbench')({
+          type: 'configure_practice',
+          ...args,
+        });
+      },
+    },
+    {
+      name: 'configure_drum_kit',
+      description: 'Inspect available drum kits/variants, switch the active drum kit preset (rock, rock-studio, rock-metal, jazz, jazz-brush, jazz-club, vintage, funk), override individual drum variants, adjust per-drum mix (volume 0–200% & color), or audition a drum/kit groove.',
+      category: 'ui.theme',
+      resolveCategory: (args) => {
+        const keys = Object.keys(args || {}).filter((k) => args[k] !== undefined);
+        return keys.length === 1 && keys[0] === 'listCatalog' ? 'read.library' : 'ui.theme';
+      },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          listCatalog: { type: 'boolean', description: 'Set true to return available built-in kits and custom uploaded sounds' },
+          drumKit: {
+            type: 'string',
+            enum: ['rock', 'rock-studio', 'rock-metal', 'jazz', 'jazz-brush', 'jazz-club', 'vintage', 'funk'],
+          },
+          resetVariants: { type: 'boolean', description: 'Clear all per-drum variant overrides back to the active kit' },
+          drumVariants: { type: 'object', description: 'Map of drum name -> variant ID (e.g. { "Snare": "kit:jazz" } or "" to follow kit)' },
+          drumMix: {
+            type: 'object',
+            description: 'Map of drum name -> { volume?: 0..200, color?: -1..7 } (0=mute, 100=default, 200=+6dB)',
+          },
+          previewDrum: {
+            type: 'object',
+            properties: {
+              drum: { type: 'string' },
+              layer: { type: 'string', enum: ['normal', 'ghost', 'accent'] },
+              technique: { type: 'string' },
+            },
+            required: ['drum'],
+          },
+          previewKitGroove: { type: 'boolean', description: 'Play a short 1-bar groove auditioning the active drum kit' },
+        },
+      },
+      async handler(args) {
+        const out = {};
+        if (args.listCatalog) {
+          out.catalog = await requireService(callBackend, 'callBackend')('/api/sounds');
+        }
+        const hasLiveControl =
+          args.drumKit !== undefined ||
+          args.resetVariants === true ||
+          args.drumVariants !== undefined ||
+          args.drumMix !== undefined ||
+          args.previewDrum !== undefined ||
+          args.previewKitGroove === true;
+        if (hasLiveControl) {
+          out.applied = await requireService(dispatchWorkbench, 'dispatchWorkbench')({
+            type: 'configure_drum_kit',
+            ...(args.drumKit !== undefined ? { drumKit: args.drumKit } : {}),
+            ...(args.resetVariants === true ? { resetVariants: true } : {}),
+            ...(args.drumVariants !== undefined ? { drumVariants: args.drumVariants } : {}),
+            ...(args.drumMix !== undefined ? { drumMix: args.drumMix } : {}),
+            ...(args.previewDrum !== undefined ? { previewDrum: args.previewDrum } : {}),
+            ...(args.previewKitGroove === true ? { previewKitGroove: true } : {}),
+          });
+        }
+        return out;
+      },
+    },
+    {
+      name: 'control_workbench_view',
+      description: 'Control workbench UI view toggles, layout preferences, theme, language, cursor navigation, home view, and opening/closing modals (performance print/MP4 recording, backing offset, practice, score info, full score, draft, sounds, AI import, library backup, LAN share, shortcuts).',
+      category: 'ui.layout',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          showNotation: { type: 'boolean' },
+          naturalSpacing: { type: 'boolean' },
+          showSource: { type: 'boolean' },
+          showDrumLabels: { type: 'boolean' },
+          barsPerRow: { type: 'string', enum: ['auto', '1', '2', '3', '4'] },
+          cursorStep: { type: 'string', enum: ['1', '2', '4'] },
+          sidebarOpen: { type: 'boolean' },
+          agentDockOpen: { type: 'boolean' },
+          themeName: { type: 'string' },
+          lang: { type: 'string' },
+          selectCell: {
+            type: 'object',
+            properties: {
+              bar: { type: 'integer', minimum: 0 },
+              drum: { type: 'integer', minimum: 0 },
+              cell: { type: 'integer', minimum: 0 },
+            },
+            required: ['bar', 'drum', 'cell'],
+          },
+          goHome: { type: 'boolean' },
+          openModal: {
+            type: ['string', 'null'],
+            enum: [
+              'performance',
+              'offset',
+              'practice',
+              'scoreInfo',
+              'fullScore',
+              'aiImport',
+              'draft',
+              'sounds',
+              'aiSettings',
+              'updates',
+              'libraryBackup',
+              'lanReceive',
+              'lanSend',
+              'shortcuts',
+              null,
+            ],
+          },
+        },
+      },
+      async handler(args) {
+        return requireService(dispatchWorkbench, 'dispatchWorkbench')({
+          type: 'control_workbench_view',
+          ...args,
+        });
       },
     },
     {
@@ -921,7 +1732,7 @@ function createToolRegistry({
     const ctx = { source: 'mcp', ...(context && typeof context === 'object' ? context : {}) };
     const target = args.name || args.id || args.oldName || undefined;
 
-    let category = tool.category;
+    let category = typeof tool.resolveCategory === 'function' ? tool.resolveCategory(args) : tool.category;
     let opCount = typeof tool.opCount === 'function' ? tool.opCount(args) : 1;
     let summary = tool.description;
     let diff;

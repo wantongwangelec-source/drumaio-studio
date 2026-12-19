@@ -13,11 +13,15 @@ const UNITS_PER_SYSTEM = 4;
 
 export function buildScoreSystems(song: SongPayload, naturalSpacing: boolean, wideThirtySeconds = true): ScoreMeasure[][] {
   const breaks = new Set(song.systemBreaks);
+  const effectiveBpm = (idx: number) => song.barBpm[String(idx + 1)] ?? song.bpm;
   const bars = Array.from({ length: song.total }, (_, index) => {
     const cells = barSteps(song, index);
     const start = index * song.cellsPerBar;
     const grid = song.grid.map((lane) => lane.slice(start, start + cells));
     const meter = meterAt(song, index);
+    const currBpm = effectiveBpm(index);
+    const prevBpm = index > 0 ? effectiveBpm(index - 1) : song.bpm;
+    const bpmChange = Math.abs(currBpm - prevBpm) > 1e-6 ? currBpm : undefined;
     return {
       startBar: index, endBar: index, grid, meter, cellsPerBar: cells,
       tuplets: song.bars[index]?.tuplets,
@@ -25,7 +29,7 @@ export function buildScoreSystems(song: SongPayload, naturalSpacing: boolean, wi
       sticking: song.bars[index]?.sticking,
       dynamics: barNotationDynamics(song.dynamics, index, song.cellsPerBar, cells),
       showTimeSignature: index === 0 || !sameMeter(meter, meterAt(song, index - 1)),
-      bpmChange: song.barBpm[String(index + 1)],
+      bpmChange,
       widthUnits: Math.max(wideThirtySeconds && grid.some((lane) => lane.some(isThirtySecondState)) ? 2 : 1, Math.ceil(cells / 16)),
     };
   });

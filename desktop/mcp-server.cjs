@@ -5,9 +5,10 @@ const { randomBytes, timingSafeEqual } = require('node:crypto');
 const { chmod, mkdir, rename, rm, writeFile } = require('node:fs/promises');
 const { join, resolve } = require('node:path');
 const { resolveMcpStdioSpec } = require('./mcp-launcher.cjs');
+const { version: APP_VERSION } = require('../package.json');
 
 const PROTOCOL_VERSION = '2025-03-26';
-const SERVER_INFO = { name: 'drumaio-studio', version: '0.3.0' };
+const SERVER_INFO = { name: 'drumaio-studio', version: APP_VERSION || '0.5.0' };
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const ALLOWED_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
@@ -211,13 +212,37 @@ function createMcpServer({
           {
             uri: 'drumaio://state/workbench',
             name: 'Workbench State',
-            description: 'Live Drumaio Studio workbench state and active score summary',
+            description: 'Live Drumaio Studio workbench state, active score, playback, practice, sound kit, and view settings',
             mimeType: 'application/json',
           },
           {
             uri: 'drumaio://ui/spec',
             name: 'Workspace UI Spec',
             description: 'Current AffrescoUI WorkspaceUISpec state',
+            mimeType: 'application/json',
+          },
+          {
+            uri: 'drumaio://library/songs',
+            name: 'Song Library',
+            description: 'All songs in the local Drumaio Studio library with live background job status',
+            mimeType: 'application/json',
+          },
+          {
+            uri: 'drumaio://capabilities',
+            name: 'Backend Capabilities',
+            description: 'Available local OMR/ADT transcription engines and runtime capabilities',
+            mimeType: 'application/json',
+          },
+          {
+            uri: 'drumaio://sounds/catalog',
+            name: 'Drum Sound Catalog',
+            description: 'Available built-in drum kit presets and custom per-drum sound variants',
+            mimeType: 'application/json',
+          },
+          {
+            uri: 'drumaio://rhythm-packs',
+            name: 'Built-in Rhythm Packs',
+            description: 'Built-in drum groove, rudiment, and exam rhythm packs catalog',
             mimeType: 'application/json',
           },
         ];
@@ -269,6 +294,30 @@ function createMcpServer({
                 text: JSON.stringify(spec ?? null, null, 2),
               },
             ],
+          };
+        }
+        if (uri === 'drumaio://library/songs') {
+          const songs = await toolRegistry.callTool('list_songs', {}, { source: 'mcp' });
+          return {
+            contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(songs ?? null, null, 2) }],
+          };
+        }
+        if (uri === 'drumaio://capabilities') {
+          const caps = await toolRegistry.callTool('get_capabilities', {}, { source: 'mcp' });
+          return {
+            contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(caps ?? null, null, 2) }],
+          };
+        }
+        if (uri === 'drumaio://sounds/catalog') {
+          const sounds = await toolRegistry.callTool('configure_drum_kit', { listCatalog: true }, { source: 'mcp' });
+          return {
+            contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(sounds?.catalog ?? sounds ?? null, null, 2) }],
+          };
+        }
+        if (uri === 'drumaio://rhythm-packs') {
+          const packs = await toolRegistry.callTool('list_rhythm_packs', {}, { source: 'mcp' });
+          return {
+            contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(packs ?? null, null, 2) }],
           };
         }
         if (uri.startsWith('drumaio://skills/')) {

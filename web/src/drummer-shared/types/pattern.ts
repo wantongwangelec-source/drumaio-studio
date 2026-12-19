@@ -170,6 +170,8 @@ export type BarSticking = Record<string, string>;
 export interface PatternTupletHit {
   slot: number;
   drums: Record<string, TupletHitKind>;
+  /** Ordinary hits (kind=1) with a preceding flam, independent of sticking annotations. */
+  graceDrums?: string[];
   sticking?: Record<string, Hand>;
 }
 

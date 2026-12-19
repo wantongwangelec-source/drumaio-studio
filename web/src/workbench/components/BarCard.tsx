@@ -84,6 +84,15 @@ export interface BarCardProps {
   onSeekCell: (barIndex: number, cellIdx: number) => void;
   onBarContextMenu?: (barIndex: number, e: React.MouseEvent) => void;
   onCellContextMenu?: (barIndex: number, drumIdx: number, cellIdx: number, e: React.MouseEvent) => void;
+  onTupletSlotContextMenu?: (
+    barIndex: number,
+    tupletIdx: number,
+    slot: number,
+    drumIdx: number,
+    drum: string,
+    cellIdx: number,
+    e: React.MouseEvent,
+  ) => void;
   onDrumLabelContextMenu?: (barIndex: number, drumIdx: number, drum: string, e: React.MouseEvent) => void;
   onFocusBar?: (barIndex: number) => void;
 }
@@ -135,6 +144,7 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
   onSeekCell,
   onBarContextMenu,
   onCellContextMenu,
+  onTupletSlotContextMenu,
   onDrumLabelContextMenu,
   onFocusBar,
 }) {
@@ -234,6 +244,11 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
   const handleGridCellContextMenu = useCallback(
     (di: number, ci: number, e: React.MouseEvent) => onCellContextMenu?.(barIndex, di, ci, e),
     [barIndex, onCellContextMenu],
+  );
+  const handleGridTupletSlotContextMenu = useCallback(
+    (ti: number, slot: number, di: number, drum: string, ci: number, e: React.MouseEvent) =>
+      onTupletSlotContextMenu?.(barIndex, ti, slot, di, drum, ci, e),
+    [barIndex, onTupletSlotContextMenu],
   );
   const handleGridDrumLabelContextMenu = useCallback(
     (di: number, drum: string, e: React.MouseEvent) => onDrumLabelContextMenu?.(barIndex, di, drum, e),
@@ -443,6 +458,7 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
           onPreviewDrum={onPreviewDrum}
           onSeekCell={handleGridSeekCell}
           onCellContextMenu={handleGridCellContextMenu}
+          onTupletSlotContextMenu={onTupletSlotContextMenu ? handleGridTupletSlotContextMenu : undefined}
           onDrumLabelContextMenu={handleGridDrumLabelContextMenu}
         />
       </div>

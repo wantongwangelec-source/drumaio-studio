@@ -1503,11 +1503,28 @@ function drawBarNotation(
         const notes = hits.filter(([drum]) => DRUM_TO_VEXFLOW[drum]?.isLowerVoice === isLower)
           .map(([drum, kind]) => ({
             drum,
-            cellState: kind === 2 ? CELL_GHOST : kind === 3 ? CELL_ACCENT : CELL_NORMAL,
+            cellState:
+              kind === 1 && tupletHit?.graceDrums?.includes(drum)
+                ? CELL_GRACE
+                : kind === 2
+                  ? CELL_GHOST
+                  : kind === 3
+                    ? CELL_ACCENT
+                    : CELL_NORMAL,
             kind: kind === 2 ? "ghost" as const : kind === 3 ? "accent" as const : "normal" as const,
           }));
+        const graceDrums = tupletHit?.graceDrums
+          ?.filter((drum) => notes.some((noteItem) => noteItem.drum === drum))
+          .map((drum) => ({ drum, cellState: CELL_GRACE }));
         const event: VexflowNoteEvent | undefined = notes.length
-          ? { subdivision: onset, subPosition: 0, drums: notes, is32nd: false, kind: notes[0].kind }
+          ? {
+              subdivision: onset,
+              subPosition: 0,
+              drums: notes,
+              ...(graceDrums?.length ? { graceDrums } : {}),
+              is32nd: false,
+              kind: notes.every((noteItem) => noteItem.kind === "ghost") ? "ghost" : notes[0].kind,
+            }
           : undefined;
         const note = createVoiceNote({
           type: event ? "note" : "rest", event, startUnits32: onset * 2,
@@ -1527,11 +1544,22 @@ function drawBarNotation(
       });
 
       if (tuplet.count !== notesOccupied) {
+        const vfTuplet = new Tuplet(tupletNotes, {
+          numNotes: tuplet.count, notesOccupied, ratioed: false,
+          location: isLower ? Tuplet.LOCATION_BOTTOM : Tuplet.LOCATION_TOP,
+        });
+        // Dim only the lower-voice (Kick) tuplet bracket & numeral when sticking sits beneath it (Drummer parity).
+        const tupletHasSticking =
+          tuplet.hits.some((h) => h.sticking && Object.values(h.sticking).some((v) => isValidHand(v))) ||
+          (Boolean(opts.sticking && tuplet.rows?.length) &&
+            Array.from({ length: range.len }, (_, i) => range.start + i).some((col) =>
+              drums.some((d) => Boolean(opts.sticking?.[stickingKey(d, col)])),
+            ));
+        if (isLower && tupletHasSticking) {
+          vfTuplet.setStyle({ fillStyle: "#999999" });
+        }
         vfTuplets.push({
-          tuplet: new Tuplet(tupletNotes, {
-            numNotes: tuplet.count, notesOccupied, ratioed: false,
-            location: isLower ? Tuplet.LOCATION_BOTTOM : Tuplet.LOCATION_TOP,
-          }),
+          tuplet: vfTuplet,
           isLower,
         });
       }
@@ -1654,7 +1682,11 @@ function drawBarNotation(
         optsRef.yOffset = (optsRef.yOffset ?? 0) + (maxBottom + 16 - rawY);
       }
     }
-    tuplet.setContext(ctx).draw();
+    if (typeof (tuplet as unknown as { drawWithStyle?: () => void }).drawWithStyle === "function") {
+      (tuplet.setContext(ctx) as unknown as { drawWithStyle: () => void }).drawWithStyle();
+    } else {
+      tuplet.setContext(ctx).draw();
+    }
     const finalY = tuplet.getYPosition();
     bounds.top = Math.min(bounds.top, Math.floor(finalY - TUPLET_LABEL_CLEARANCE));
     bounds.bottom = Math.max(bounds.bottom, Math.ceil(finalY + TUPLET_LABEL_CLEARANCE));

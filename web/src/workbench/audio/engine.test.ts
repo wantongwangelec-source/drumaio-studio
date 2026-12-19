@@ -40,7 +40,7 @@ function audioHarness() {
     state = "suspended";
     destination = {};
     resume = vi.fn(async () => { this.state = "running"; });
-    decodeAudioData = vi.fn(async () => ({ duration: 3 }));
+    decodeAudioData = vi.fn(async (_arr?: ArrayBuffer): Promise<{ duration: number; tag?: string }> => ({ duration: 3 }));
     constructor() { Audio.current = this; }
     createBufferSource() {
       const node = source();
@@ -443,6 +443,120 @@ it("applies per-drum volume mix (0–200% boost and 0% mute) linearly without af
     engine.previewDrum("Snare", 1);
     await new Promise((r) => setTimeout(r, 0));
     expect(audio.buffers).toHaveLength(1);
+  } finally {
+    engine.stop();
+  }
+});
+
+it("plays a preceding ghost grace hit for tuplet graceDrums flams", async () => {
+  const audio = audioHarness();
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 404 })));
+  const engine = new WorkbenchAudioEngine();
+  const grid = [Array<CellState>(16).fill(CELL_OFF)];
+  const song = score({
+    drums: ["Snare"],
+    grid,
+    bars: [{
+      ...score().bars[0],
+      tuplets: [{
+        start: 0,
+        len: 4,
+        count: 3,
+        hits: [{ slot: 0, drums: { Snare: 1 }, graceDrums: ["Snare"] }],
+      }],
+    }],
+  });
+  try {
+    await engine.start(song, 0, 0, vi.fn());
+    expect(audio.oscillators).toHaveLength(2);
+    const times = audio.oscillators.map((n) => n.start.mock.calls[0][0] as number);
+    expect(times[1] - times[0]).toBeCloseTo(0.028);
+  } finally {
+    engine.stop();
+  }
+});
+
+it("never falls back to digital oscillator tones when switching drum kit or variants during playback", async () => {
+  const audio = audioHarness();
+  let decodeCount = 0;
+  const pendingResolvers: Array<() => void> = [];
+  let holdRequests = false;
+  const fetch = vi.fn((url: string) => {
+    const makeResponse = () => new Response(new TextEncoder().encode(url));
+    if (holdRequests) {
+      return new Promise<Response>((resolve) => {
+        pendingResolvers.push(() => resolve(makeResponse()));
+      });
+    }
+    return Promise.resolve(makeResponse());
+  });
+  vi.stubGlobal("fetch", fetch);
+  const engine = new WorkbenchAudioEngine();
+  const kickRow = Array<CellState>(16).fill(CELL_OFF);
+  const snareRow = Array<CellState>(16).fill(CELL_OFF);
+  kickRow[0] = CELL_NORMAL;
+  kickRow[4] = CELL_NORMAL;
+  kickRow[8] = CELL_NORMAL;
+  kickRow[12] = CELL_NORMAL;
+  snareRow[4] = CELL_NORMAL;
+  snareRow[8] = CELL_NORMAL;
+  snareRow[12] = CELL_NORMAL;
+  const song = score({
+    drums: ["Kick", "Snare"],
+    grid: [kickRow, snareRow],
+  });
+  try {
+    await engine.start(song, 0, 0, vi.fn());
+    audio.clock.decodeAudioData.mockImplementation(async (arr?: ArrayBuffer) => {
+      const tag = arr ? new TextDecoder().decode(arr) : "";
+      return { duration: 1 + ++decodeCount * 0.01, tag };
+    });
+    expect(audio.oscillators).toHaveLength(0);
+
+    // Mid-playback: switch entire drum kit while new fetches are still pending
+    holdRequests = true;
+    engine.setVariants({});
+    engine.setDrumKit("jazz", true);
+
+    // Scheduler advances immediately while jazz samples are still loading -> must NOT beep via oscillator
+    audio.clock.currentTime = 0.5;
+    audio.intervals[0]();
+    expect(audio.oscillators).toHaveLength(0);
+    expect(audio.buffers.length).toBeGreaterThan(1);
+
+    // Finish loading jazz kit samples
+    holdRequests = false;
+    while (pendingResolvers.length) pendingResolvers.shift()!();
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Advance playback -> jazz buffers should now be active, still zero oscillators
+    const buffersBeforeJazzTick = audio.buffers.length;
+    audio.clock.currentTime = 1.0;
+    audio.intervals[0]();
+    expect(audio.oscillators).toHaveLength(0);
+    expect(audio.buffers.length).toBeGreaterThan(buffersBeforeJazzTick);
+    const jazzUsed = audio.buffers.slice(buffersBeforeJazzTick).some(
+      (node) => String((node.buffer as { tag?: string } | null)?.tag || "").includes("kit%3Ajazz"),
+    );
+    expect(jazzUsed).toBe(true);
+
+    // Mid-playback: change a single drum's variant followed by React's setVariants effect
+    engine.setSoundVariant("Snare", "custom-snare.wav");
+    engine.setVariants({ Snare: "custom-snare.wav" });
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+
+    const buffersBeforeCustomTick = audio.buffers.length;
+    audio.clock.currentTime = 1.5;
+    audio.intervals[0]();
+    expect(audio.oscillators).toHaveLength(0);
+    const usedTags = audio.buffers
+      .slice(buffersBeforeCustomTick)
+      .map((node) => String((node.buffer as { tag?: string } | null)?.tag || ""));
+    expect(usedTags.some((t) => t.includes("custom-snare.wav"))).toBe(true);
+    // Unchanged Kick keeps its jazz sample without falling back to oscillators
+    expect(usedTags.some((t) => t.includes("drum=Kick&variant=kit%3Ajazz"))).toBe(true);
   } finally {
     engine.stop();
   }

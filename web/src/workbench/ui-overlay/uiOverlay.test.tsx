@@ -690,4 +690,116 @@ describe("Track D3: Workbench Command Bus (commandBus.ts)", () => {
     );
     expect(song!.bars[0].tuplets?.some((t) => t.start === 12)).toBe(false);
   });
+
+  it("executes full-workbench commands: multi-bar edit_cells, copy_bars, meter, techniques, sticking, dynamics, layout, practice, drum kit, and view", async () => {
+    const playbackSettings = { playRate: 1, drumVolume: 0.85, backingVolume: 0.7 };
+    const practiceState: Record<string, unknown> = {};
+    const soundState = { drumKit: "rock" as const, drumVariants: {} as Record<string, string>, drumMix: {} };
+    const viewCalls: unknown[] = [];
+    const richCtx: WorkbenchCommandContext = {
+      ...ctx,
+      getPlaybackSettings: () => playbackSettings,
+      getPractice: () => practiceState,
+      getSoundSettings: () => soundState,
+      setPlaybackSettings: (p) => Object.assign(playbackSettings, p),
+      updatePractice: (p) => Object.assign(practiceState, p),
+      configureDrumKit: (p) => {
+        if (p.drumKit) (soundState as { drumKit: string }).drumKit = p.drumKit;
+      },
+      controlView: (p) => { viewCalls.push(p); },
+    };
+
+    // Multi-bar edit_cells in one undoable call (avoiding bar 0 Snare cells 4..7 which hold a tuplet in fixture)
+    await executeWorkbenchCommand(
+      cmd({
+        type: "edit_cells",
+        barEdits: [
+          { barIndex: 0, edits: [{ drum: "Snare", cell: 2, state: 1 }, { drum: "Kick", cell: 0, state: 1 }] },
+          { barIndex: 1, edits: [{ drum: "Snare", cell: 12, state: 10 }] },
+        ],
+      }),
+      richCtx,
+    );
+    expect(song!.grid[0][2]).toBe(1);
+    expect(song!.grid[0][16 + 12]).toBe(10);
+
+    // Techniques & sticking
+    await executeWorkbenchCommand(
+      cmd({
+        type: "edit_techniques",
+        edits: [{ barIndex: 0, drum: "Snare", cell: 2, technique: "snare-rimshot" }],
+      }),
+      richCtx,
+    );
+    expect(song!.bars[0].cellTechniques?.["Snare:2"]).toBe("snare-rimshot");
+
+    await executeWorkbenchCommand(
+      cmd({
+        type: "edit_sticking",
+        edits: [{ barIndex: 0, drum: "Snare", cell: 2, hand: "R" }],
+      }),
+      richCtx,
+    );
+    expect(song!.bars[0].sticking?.["Snare:2"]).toBe("R");
+
+    // Tuplet with graceDrums + restoreNotes on removal
+    await executeWorkbenchCommand(
+      cmd({
+        type: "edit_tuplet",
+        barIndex: 0,
+        start: 8,
+        len: 4,
+        count: 3,
+        rows: ["Snare"],
+        hits: [{ slot: 0, drums: { Snare: 1 }, graceDrums: ["Snare"], sticking: "R" }],
+      }),
+      richCtx,
+    );
+    expect(song!.bars[0].tuplets?.find((t) => t.start === 8)?.hits[0]?.graceDrums).toEqual(["Snare"]);
+    await executeWorkbenchCommand(
+      cmd({ type: "edit_tuplet", barIndex: 0, start: 8, len: 4, count: 0, restoreNotes: true }),
+      richCtx,
+    );
+    expect(song!.grid[0][8]).toBe(3); // restored as CELL_GRACE (flam)
+
+    // copy_bars inserts cloned bars including techniques & sticking
+    await executeWorkbenchCommand(
+      cmd({ type: "copy_bars", sourceStartBar: 0, sourceEndBar: 0, mode: "insert", targetBarIndex: 1, repeatCount: 1 }),
+      richCtx,
+    );
+    expect(song!.total).toBe(3);
+    expect(song!.bars[2].cellTechniques?.["Snare:2"]).toBe("snare-rimshot");
+    expect(song!.bars[2].sticking?.["Snare:2"]).toBe("R");
+
+    // edit_bar_meter changes bar 1 to 6/8
+    await executeWorkbenchCommand(
+      cmd({ type: "edit_bar_meter", barIndex: 1, meter: [6, 8] }),
+      richCtx,
+    );
+    expect(song!.bars[1].meter).toEqual([6, 8]);
+
+    // edit_dynamics & edit_score_layout
+    await executeWorkbenchCommand(
+      cmd({ type: "edit_dynamics", action: "add", startBar: 0, startCell: 0, len: 16, mode: "crescendo" }),
+      richCtx,
+    );
+    expect(song!.dynamics).toHaveLength(1);
+    await executeWorkbenchCommand(
+      cmd({ type: "edit_score_layout", scoreTitle: "Custom Title", subtitle: "Live", systemBreaks: [2] }),
+      richCtx,
+    );
+    expect(song!.scoreTitle).toBe("Custom Title");
+    expect(song!.systemBreaks).toEqual([2]);
+
+    // Playback settings, practice, drum kit, and view control
+    await executeWorkbenchCommand(cmd({ type: "set_playback", playRate: 0.75, drumVolume: 0.9 }), richCtx);
+    expect(playbackSettings.playRate).toBe(0.75);
+    await executeWorkbenchCommand(cmd({ type: "configure_practice", loopRange: [0, 1], metronome: true }), richCtx);
+    expect(song!.loopRange).toEqual([0, 1]);
+    expect(practiceState.metronome).toBe(true);
+    await executeWorkbenchCommand(cmd({ type: "configure_drum_kit", drumKit: "jazz" }), richCtx);
+    expect(soundState.drumKit).toBe("jazz");
+    await executeWorkbenchCommand(cmd({ type: "control_workbench_view", openModal: "performance" }), richCtx);
+    expect(viewCalls).toEqual([{ openModal: "performance" }]);
+  });
 });

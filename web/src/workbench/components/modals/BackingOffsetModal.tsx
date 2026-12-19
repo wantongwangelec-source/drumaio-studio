@@ -6,13 +6,18 @@ import { offsetAfterDrag, waveformPeaks } from "../../audio/waveform";
 import { tPair, type Lang } from "../../i18n";
 import { Button, Input, ModalDialog } from "../../ui";
 
-export function BackingOffsetModal({ lang, song, bar, starts, cells, loadAudio, onApply, onClose }: {
+export function BackingOffsetModal({ lang, song, bar, starts, cells, loadAudio, onAutoAlignTempo, onApply, onClose }: {
   lang: Lang;
   song: SongPayload;
   bar: number;
   starts: number[];
   cells: number[];
   loadAudio: () => Promise<AudioBuffer | null>;
+  onAutoAlignTempo?: () => Promise<{
+    segmentsCount: number;
+    beforeMaxDriftMs: number;
+    afterMaxDriftMs: number;
+  }>;
   onApply: (offset: number, sourceTempo?: SourceTempo) => void;
   onClose: () => void;
 }) {
@@ -23,6 +28,8 @@ export function BackingOffsetModal({ lang, song, bar, starts, cells, loadAudio, 
     ? song.sourceTempo.barBpmOverrides?.[bar] ?? ""
     : song.barBpm[bar + 1] ?? ""));
   const [audio, setAudio] = useState<AudioBuffer | null>();
+  const [aligningTempo, setAligningTempo] = useState(false);
+  const [alignNotice, setAlignNotice] = useState("");
   const drag = useRef<{ id: number; x: number; value: number } | null>(null);
   const isValidBpm = (bpm: number) => Number.isFinite(bpm) && bpm >= 20 && bpm <= 360;
   const isValid = !separateTempo || (isValidBpm(Number(sourceBpm)) && (!barBpm || isValidBpm(Number(barBpm))));
@@ -65,8 +72,45 @@ export function BackingOffsetModal({ lang, song, bar, starts, cells, loadAudio, 
         <label>{label("偏移 (ms)", "Offset (ms)")} <Input type="number" step={1} value={value}
           onChange={(e) => setValue(Math.round(Number(e.target.value)) || 0)} /></label>
         <Button size="sm" onClick={() => setValue(0)}>{label("归零", "Reset")}</Button>
+        {onAutoAlignTempo && (
+          <Button
+            size="sm"
+            disabled={aligningTempo}
+            onClick={() => {
+              setAligningTempo(true);
+              setAlignNotice("");
+              void onAutoAlignTempo()
+                .then((res) => {
+                  if (res.segmentsCount > 0) {
+                    setAlignNotice(
+                      label(
+                        `已对齐 ${res.segmentsCount} 个分段速度（最大偏差 ${res.beforeMaxDriftMs}ms → ${res.afterMaxDriftMs}ms）`,
+                        `Aligned ${res.segmentsCount} tempo sections (max drift ${res.beforeMaxDriftMs}ms → ${res.afterMaxDriftMs}ms)`,
+                      ),
+                    );
+                  } else {
+                    setAlignNotice(
+                      label(
+                        `节拍稳定（最大偏差 ${res.beforeMaxDriftMs}ms），无需分段变速`,
+                        `Tempo is already steady (max drift ${res.beforeMaxDriftMs}ms); no section overrides needed`,
+                      ),
+                    );
+                  }
+                })
+                .catch((err) => {
+                  setAlignNotice(err instanceof Error ? err.message : String(err));
+                })
+                .finally(() => setAligningTempo(false));
+            }}
+          >
+            {aligningTempo
+              ? label("分析节拍中…", "Analyzing tempo…")
+              : label("按音频自动对齐分段速度", "Auto-align section tempo")}
+          </Button>
+        )}
         <span>{label(`第 ${bar + 1} 小节第一拍`, `Bar ${bar + 1}, beat 1`)}</span>
       </div>
+      {alignNotice && <p role="status" className="wb-hint">{alignNotice}</p>}
       <label className="wb-form-check"><input type="checkbox" checked={separateTempo} onChange={(e) => setSeparateTempo(e.target.checked)} />
         {label("单独设置伴奏原始速度", "Set backing source tempo")}</label>
       {separateTempo && <div className="wb-practice-row">

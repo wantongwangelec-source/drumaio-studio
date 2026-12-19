@@ -107,6 +107,10 @@ function createHarness(overrides = {}) {
   });
 
   const requestApproval = overrides.requestApproval || (async () => 'allow-once');
+  const libraryNotifications = [];
+  const notifyLibraryChanged = overrides.notifyLibraryChanged || ((info) => {
+    libraryNotifications.push(info);
+  });
 
   const registry = createToolRegistry({
     policy,
@@ -115,6 +119,7 @@ function createHarness(overrides = {}) {
     skillsManager,
     dispatchWorkbench,
     callBackend,
+    notifyLibraryChanged,
   });
 
   return {
@@ -123,6 +128,7 @@ function createHarness(overrides = {}) {
     sessionGrants,
     backendCalls,
     workbenchActions,
+    libraryNotifications,
     appliedPatches,
     savedSkills,
     deletedSkills,
@@ -168,28 +174,46 @@ function sendHttp({ port, hostHeader, path = '/mcp', method = 'POST', token, bod
   });
 }
 
-test('ToolRegistry lists all 29 expected tools with categories and schemas', () => {
+test('ToolRegistry lists all 47 expected tools with categories and schemas', () => {
   const { registry } = createHarness();
   const tools = registry.listTools();
   const names = tools.map((t) => t.name);
   const expected = [
     'list_songs',
+    'get_capabilities',
+    'list_rhythm_packs',
+    'create_draft_song',
     'get_song',
     'rename_song',
     'delete_song',
+    'restore_song_original',
     'fetch_video_url',
+    'get_job_status',
     'process_video',
+    'align_song_tempo',
     'convert_song_info',
+    'export_song',
+    'manage_stems',
+    'manage_lan_share',
     'get_workbench_state',
     'open_song',
     'edit_cells',
+    'copy_bars',
     'edit_bar_bpm',
+    'edit_bar_meter',
     'insert_bar',
     'delete_bar',
     'set_tempo',
     'set_groove_feel',
     'edit_tuplet',
+    'edit_techniques',
+    'edit_sticking',
+    'edit_dynamics',
+    'edit_score_layout',
     'set_playback',
+    'configure_practice',
+    'configure_drum_kit',
+    'control_workbench_view',
     'save_current_song',
     'undo_editor',
     'redo_editor',
@@ -569,7 +593,7 @@ test('McpServer binds 127.0.0.1, enforces Host & Bearer token, writes/cleans bri
       token: status.token,
       body: { jsonrpc: '2.0', id: 3, method: 'tools/list' },
     });
-    assert.equal(listToolsRes.json.result.tools.length, 29);
+    assert.equal(listToolsRes.json.result.tools.length, 47);
 
     const callToolRes = await sendHttp({
       port,
@@ -725,7 +749,7 @@ test('mcp-stdio.cjs end-to-end bridges NDJSON stdin/stdout to live McpServer and
     assert.equal(online.lines[0].id, 1);
     assert.equal(online.lines[0].result.protocolVersion, '2025-03-26');
     assert.equal(online.lines[1].id, 2);
-    assert.equal(online.lines[1].result.tools.length, 29);
+    assert.equal(online.lines[1].result.tools.length, 47);
     assert.equal(online.lines[2].id, 3);
     assert.match(online.lines[2].result.content[0].text, /Test Beat/);
     assert.equal(online.lines[3].id, 4);
@@ -859,6 +883,184 @@ test('get_song returns compact lossless sparseBars for 125-bar songs, supports s
     assert.equal(text.includes('\n  '), false, 'tools/call should use compact JSON');
     assert.ok(text.length < 40_000, `MCP tools/call payload should stay < 40KB, got ${text.length}`);
     assert.equal(JSON.parse(text).sparseBars.length, 125);
+  } finally {
+    await server.stop().catch(() => {});
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('get_job_status, optional-name fetch_video_url, align_song_tempo, and library-changed notifications', async () => {
+  const seen = [];
+  const h = createHarness({
+    callBackend: async (path, options = {}) => {
+      seen.push({ path, options });
+      if (path === '/api/fetch-url') {
+        return { ok: true, name: 'Nirvana - Smells Like Teen Spirit', platform: 'bilibili', route: 'auto', resolvedTitle: true };
+      }
+      if (path.startsWith('/api/status?')) {
+        return { stage: '逐行识别鼓谱（15/31 行）', pct: 79, error: null, running: true, done: false };
+      }
+      if (path === '/api/auto-tempo-map') {
+        return {
+          ok: true,
+          name: 'Nirvana - Smells Like Teen Spirit',
+          applied: true,
+          barBpm: { '15': 115.8, '16': 115.8 },
+          segments: [{ startBar: 4, endBar: 14, bpm: 117.6 }, { startBar: 15, endBar: 27, bpm: 115.8 }],
+          beforeMaxDriftMs: 1273,
+          afterMaxDriftMs: 75,
+        };
+      }
+      return { ok: true };
+    },
+  });
+
+  // 1. fetch_video_url works without explicit name and notifies renderer with resolved jobName
+  const fetchRes = await h.registry.callTool('fetch_video_url', {
+    url: 'https://www.bilibili.com/video/BV1Zj421S7Dc',
+  });
+  assert.equal(fetchRes.name, 'Nirvana - Smells Like Teen Spirit');
+  assert.equal(seen[0].path, '/api/fetch-url');
+  assert.deepEqual(seen[0].options.body, { url: 'https://www.bilibili.com/video/BV1Zj421S7Dc' });
+  assert.equal(h.libraryNotifications.at(-1)?.jobName, 'Nirvana - Smells Like Teen Spirit');
+
+  // 2. get_job_status forwards waitSeconds and previous stage/pct cleanly
+  const statusRes = await h.registry.callTool('get_job_status', {
+    name: 'Nirvana - Smells Like Teen Spirit',
+    waitSeconds: 10,
+    sinceStage: '抽帧（视频采样）',
+    sincePct: 10,
+  });
+  assert.equal(statusRes.pct, 79);
+  assert.equal(statusRes.running, true);
+  assert.match(seen[1].path, /^\/api\/status\?/);
+  assert.match(seen[1].path, /wait=10/);
+  assert.match(seen[1].path, /since_pct=10/);
+
+  // 3. align_song_tempo calls /api/auto-tempo-map and notifies renderer to refresh open song
+  const alignRes = await h.registry.callTool('align_song_tempo', {
+    name: 'Nirvana - Smells Like Teen Spirit',
+    apply: true,
+  });
+  assert.equal(alignRes.afterMaxDriftMs, 75);
+  assert.equal(seen[2].path, '/api/auto-tempo-map');
+  assert.deepEqual(seen[2].options.body, { name: 'Nirvana - Smells Like Teen Spirit', apply: true });
+  assert.equal(h.libraryNotifications.at(-1)?.reloadedSongName, 'Nirvana - Smells Like Teen Spirit');
+
+  // 4. process_video and rename_song also notify renderer
+  await h.registry.callTool('process_video', { name: 'Test Beat', route: 'omr' });
+  assert.equal(h.libraryNotifications.at(-1)?.jobName, 'Test Beat');
+  await h.registry.callTool('rename_song', { oldName: 'Test Beat', newName: 'Renamed Beat' });
+  assert.equal(h.libraryNotifications.at(-1)?.action, 'rename');
+});
+
+test('full-workbench MCP tools, dynamic categories, and expanded resources cover all workbench capabilities', async () => {
+  const seen = [];
+  const categoriesSeen = [];
+  const h = createHarness({
+    policy: {
+      evaluate({ category, action }) {
+        categoriesSeen.push({ action, category });
+        return { decision: 'allow' };
+      },
+      grantSessionAllow() {},
+      recordAudit() {},
+    },
+    callBackend: async (path, options = {}) => {
+      seen.push({ path, options });
+      if (path === '/api/capabilities') return { ok: true, omr: true, adt: true, missingAdt: [] };
+      if (path.startsWith('/api/consensus?')) return { bars: 12, consensusRate: 0.96 };
+      if (path.startsWith('/api/rhythm-packs')) return { packs: [{ id: 'rock-basics', patterns: [] }] };
+      if (path === '/api/draft') return { ok: true, name: options.body.name };
+      if (path === '/api/export-file') return { ok: true, format: options.body.format, path: '/tmp/exports/Demo.dmo', bytes: 1234 };
+      if (path === '/api/sounds') return { kits: ['rock', 'jazz', 'funk'], sounds: {} };
+      if (path.startsWith('/api/stem-status')) return { ok: true, ready: ['no_drums'] };
+      if (path === '/api/separate-stems') return { ok: true, queued: true };
+      if (path === '/api/lan/receive/status') return { listening: false };
+      if (path === '/api/delete-annotated') return { ok: true };
+      if (path === '/api/videos') return { videos: [{ name: 'Demo' }] };
+      return { ok: true };
+    },
+  });
+
+  // Backend-backed full-workbench tools
+  const caps = await h.registry.callTool('get_capabilities', { songName: 'Demo' });
+  assert.equal(caps.adt, true);
+  assert.equal(caps.consensus.bars, 12);
+
+  const packs = await h.registry.callTool('list_rhythm_packs', { lang: 'zh' });
+  assert.equal(packs.packs.length, 1);
+
+  const draft = await h.registry.callTool('create_draft_song', { name: 'Funk 16', bars: 16, meter: [7, 8], bpm: 108 });
+  assert.equal(draft.name, 'Funk 16');
+  assert.equal(h.workbenchActions.at(-1)?.type, 'open_song');
+
+  const exp = await h.registry.callTool('export_song', { name: 'Funk 16', format: 'dmo' });
+  assert.equal(exp.bytes, 1234);
+
+  // Dynamic risk category checks
+  await h.registry.callTool('manage_stems', { action: 'status', name: 'Demo' });
+  await h.registry.callTool('manage_stems', { action: 'separate', name: 'Demo' });
+  await h.registry.callTool('manage_stems', { action: 'select', stem: 'no_drums' });
+  await h.registry.callTool('manage_lan_share', { action: 'receive_status' });
+  await h.registry.callTool('configure_drum_kit', { listCatalog: true });
+  await h.registry.callTool('configure_drum_kit', { drumKit: 'jazz', drumMix: { 'Hi-Hat Closed': { volume: 65 } } });
+
+  assert.equal(categoriesSeen.find((c) => c.action === 'manage_stems' && c.category === 'read.library')?.category, 'read.library');
+  assert.equal(categoriesSeen.find((c) => c.action === 'manage_stems' && c.category === 'library.write')?.category, 'library.write');
+  assert.equal(categoriesSeen.find((c) => c.action === 'manage_stems' && c.category === 'ui.layout')?.category, 'ui.layout');
+  assert.equal(categoriesSeen.find((c) => c.action === 'configure_drum_kit' && c.category === 'read.library')?.category, 'read.library');
+  assert.equal(categoriesSeen.find((c) => c.action === 'configure_drum_kit' && c.category === 'ui.theme')?.category, 'ui.theme');
+
+  // Workbench editor & view tools dispatch cleanly
+  await h.registry.callTool('copy_bars', { sourceStartBar: 0, sourceEndBar: 1, repeatCount: 2 });
+  await h.registry.callTool('edit_bar_meter', { barIndex: 0, meter: [6, 8] });
+  await h.registry.callTool('edit_techniques', { edits: [{ barIndex: 0, drum: 'Snare', cell: 4, technique: 'snare-rimshot' }] });
+  await h.registry.callTool('edit_sticking', { edits: [{ barIndex: 0, drum: 'Snare', cell: 4, hand: 'R' }] });
+  await h.registry.callTool('edit_dynamics', { action: 'add', startBar: 0, startCell: 0, len: 16, mode: 'crescendo' });
+  await h.registry.callTool('edit_score_layout', { scoreTitle: 'Title', systemBreaks: [5, 9] });
+  await h.registry.callTool('configure_practice', { loopRange: [0, 3], metronome: true, speedLadder: { step: 0.05, every: 2, target: 1 } });
+  await h.registry.callTool('control_workbench_view', { showNotation: true, openModal: 'performance' });
+  await h.registry.callTool('restore_song_original', { name: 'Demo' });
+
+  // Verify new MCP resources & dynamic package version
+  const dataRoot = await mkdtemp(join(tmpdir(), 'drumaio-mcp-resources-'));
+  const server = createMcpServer({
+    dataRoot,
+    toolRegistry: h.registry,
+    workspaceUI: h.workspaceUI,
+    skillsManager: h.skillsManager,
+  });
+  try {
+    const { url, token } = await server.start();
+    const port = Number(new URL(url).port);
+    const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+    const init = await sendHttp({
+      port,
+      hostHeader: `127.0.0.1:${port}`,
+      token,
+      body: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} },
+    });
+    assert.equal(init.json.result.serverInfo.version, pkg.version);
+
+    const listRes = await sendHttp({
+      port,
+      hostHeader: `127.0.0.1:${port}`,
+      token,
+      body: { jsonrpc: '2.0', id: 2, method: 'resources/list' },
+    });
+    const uris = listRes.json.result.resources.map((r) => r.uri);
+    for (const uri of ['drumaio://library/songs', 'drumaio://capabilities', 'drumaio://sounds/catalog', 'drumaio://rhythm-packs']) {
+      assert.ok(uris.includes(uri), `Missing resource ${uri}`);
+      const readRes = await sendHttp({
+        port,
+        hostHeader: `127.0.0.1:${port}`,
+        token,
+        body: { jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri } },
+      });
+      assert.equal(readRes.status, 200);
+      assert.ok(readRes.json.result.contents[0].text.length > 2);
+    }
   } finally {
     await server.stop().catch(() => {});
     await rm(dataRoot, { recursive: true, force: true });

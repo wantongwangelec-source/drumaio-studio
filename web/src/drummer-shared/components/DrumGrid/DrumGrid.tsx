@@ -66,6 +66,14 @@ export interface DrumGridProps {
   onPreviewDrum?: (drum: string) => void;
   onSeekCell?: (cellIdx: number) => void;
   onCellContextMenu?: (drumIdx: number, cellIdx: number, e: React.MouseEvent) => void;
+  onTupletSlotContextMenu?: (
+    tupletIndex: number,
+    slot: number,
+    drumIdx: number,
+    drum: string,
+    cellIdx: number,
+    e: React.MouseEvent,
+  ) => void;
   onDrumLabelContextMenu?: (drumIdx: number, drum: string, e: React.MouseEvent) => void;
 }
 
@@ -103,10 +111,12 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
   onPreviewDrum,
   onSeekCell,
   onCellContextMenu,
+  onTupletSlotContextMenu,
   onDrumLabelContextMenu,
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const lastHoverRef = useRef<{ c: number; d: number } | null>(null);
+  const tupletDraggedRef = useRef(false);
   const dragOrigin = useRef<{
     drum: number;
     cell: number;
@@ -184,6 +194,7 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
           const dist = Math.hypot(ev.clientX - cur.startX, ev.clientY - cur.startY);
           if (dist <= 8 || (c === cur.cell && d === cur.drum)) return;
           cur.active = true;
+          tupletDraggedRef.current = true;
           try {
             wrapRef.current?.setPointerCapture(cur.pointerId);
           } catch {
@@ -435,6 +446,11 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
                   const r = tupletRangeOf(t, cellsPerBar);
                   if (!r) return null;
                   if (t.rows?.length && !t.rows.includes(drum)) return null;
+                  const scopedRowIndices = t.rows?.length
+                    ? t.rows.map((d) => drums.indexOf(d)).filter((idx) => idx >= 0)
+                    : drums.map((_, idx) => idx);
+                  const tupletStartDrum = scopedRowIndices.length ? Math.min(...scopedRowIndices) : drumIdx;
+                  const tupletEndDrum = scopedRowIndices.length ? Math.max(...scopedRowIndices) : drumIdx;
                   return (
                     <div
                       key={`tp-${ti}`}
@@ -448,11 +464,20 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
                       {Array.from({ length: t.count }, (_, slot) => {
                         const hit = t.hits?.find((h) => h.slot === slot);
                         const kind = (hit?.drums?.[drum] ?? 0) as TupletHitKind | 0;
+                        const isGrace = kind === 1 && Boolean(hit?.graceDrums?.includes(drum));
+                        const slotSticking = kind !== 0 ? hit?.sticking?.[drum] : undefined;
+                        const slotCell =
+                          slot === 0
+                            ? r.start
+                            : slot === t.count - 1
+                              ? r.start + r.len - 1
+                              : r.start + Math.min(r.len - 1, Math.floor(((slot + 0.5) * r.len) / t.count));
                         const slotClass = [
                           "tuplet-slot",
                           Math.floor(r.start / 4) % 2 === 1 && "alt-beat",
                           kind === 1 && "active",
                           kind === 2 && "ghost",
+                          isGrace && "grace",
                           kind === 3 && "accent",
                         ]
                           .filter(Boolean)
@@ -462,20 +487,55 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
                             key={slot}
                             type="button"
                             className={slotClass}
-                            title={`${drum} ${t.count}-tuplet #${slot + 1}`}
+                            data-bar-idx={barIndex}
+                            data-drum-idx={drumIdx}
+                            data-cell-idx={slotCell}
+                            data-tuplet-idx={ti}
+                            data-tuplet-slot={slot}
+                            title={`${drum} ${t.count}-tuplet #${slot + 1}${slotSticking ? ` · ${slotSticking}` : ""}`}
+                            onPointerDown={(e) => {
+                              if (e.button !== 0 && !e.shiftKey) return;
+                              tupletDraggedRef.current = Boolean(e.shiftKey);
+                              handleDragStart(drumIdx, slotCell, e);
+                              if (e.shiftKey) {
+                                onMarqueeChangeRef.current?.({
+                                  barIndex,
+                                  startCell: r.start,
+                                  endCell: r.start + r.len - 1,
+                                  startDrum: tupletStartDrum,
+                                  endDrum: tupletEndDrum,
+                                });
+                              }
+                            }}
                             onClick={(e) => {
                               e.stopPropagation();
+                              if (tupletDraggedRef.current || e.shiftKey) {
+                                tupletDraggedRef.current = false;
+                                return;
+                              }
+                              onMarqueeChange?.(null);
+                              onSelectCell?.(drumIdx, slotCell);
                               const next: TupletHitKind | 0 = kind === 0 ? 1 : 0;
                               onTupletSlotChange(ti, slot, drum, next);
                             }}
                             onContextMenu={(e) => {
                               e.preventDefault();
                               e.stopPropagation();
+                              if (onTupletSlotContextMenu) {
+                                onTupletSlotContextMenu(ti, slot, drumIdx, drum, slotCell, e);
+                                return;
+                              }
                               const next: TupletHitKind | 0 =
                                 kind === 0 ? 1 : kind === 1 ? 2 : kind === 2 ? 3 : 0;
                               onTupletSlotChange(ti, slot, drum, next);
                             }}
-                          />
+                          >
+                            {slotSticking && (
+                              <span className="cell-sticking-mark" aria-hidden="true">
+                                {slotSticking}
+                              </span>
+                            )}
+                          </button>
                         );
                       })}
                     </div>

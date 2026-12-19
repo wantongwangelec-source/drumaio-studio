@@ -506,6 +506,29 @@ export const studioApi = {
     return parseJson(res);
   },
 
+  async autoTempoMap(
+    name: string,
+    apply = true,
+  ): Promise<{
+    ok: boolean;
+    name: string;
+    applied: boolean;
+    barBpm: Record<string, number>;
+    segments: Array<{ startBar: number; endBar: number; bpm: number }>;
+    beforeMaxDriftMs: number;
+    beforeMedianDriftMs: number;
+    afterMaxDriftMs: number;
+    afterMedianDriftMs: number;
+    coveredBars: number;
+  }> {
+    const res = await fetch("/api/auto-tempo-map", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, apply }),
+    });
+    return parseJson(res);
+  },
+
   async importScore(file: File, name = ""): Promise<{ ok: boolean; name: string; warnings?: string[] }> {
     const form = new FormData();
     form.append("file", file);

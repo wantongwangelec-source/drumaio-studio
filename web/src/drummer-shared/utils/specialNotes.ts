@@ -200,6 +200,23 @@ export function findCoveringTuplet(
   });
 }
 
+export function tupletCellState(hit: PatternTupletHit, drum: string): CellState {
+  const kind = hit.drums[drum];
+  if (!kind) return CELL_OFF;
+  if (kind === 1 && hit.graceDrums?.includes(drum)) return CELL_GRACE;
+  return kind === 2 ? CELL_GHOST : kind === 3 ? CELL_ACCENT : CELL_NORMAL;
+}
+
+export function cleanTupletGrace(hit: PatternTupletHit): PatternTupletHit {
+  if (!hit.graceDrums?.some((drum) => hit.drums[drum] !== 1)) return hit;
+  const kept = hit.graceDrums.filter((drum) => hit.drums[drum] === 1);
+  if (kept.length) {
+    return { ...hit, graceDrums: kept };
+  }
+  const { graceDrums: _dropped, ...rest } = hit;
+  return rest;
+}
+
 export function hasLossyTupletSourceStates(
   grid: CellState[][],
   drums: string[],
@@ -217,7 +234,7 @@ export function hasLossyTupletSourceStates(
     if (!row) continue;
     for (let offset = 0; offset < len; offset++) {
       const st = (row[base + start + offset] || CELL_OFF) as CellState;
-      if (st === CELL_GRACE || st === CELL_ROLL || isThirtySecondState(st)) {
+      if (st === CELL_ROLL || isThirtySecondState(st)) {
         return true;
       }
     }
@@ -235,7 +252,7 @@ export function migrateRangeGridToTuplet(
   rows?: string[],
   cpb = 16,
 ): PatternTuplet {
-  const slotMap = new Map<number, Record<string, TupletHitKind>>();
+  const slotMap = new Map<number, PatternTupletHit>();
   const base = barIndex * cpb;
   drums.forEach((drum, di) => {
     if (rows?.length && !rows.includes(drum)) return;
@@ -252,16 +269,21 @@ export function migrateRangeGridToTuplet(
           ? Math.min(count - 1, exactNum / len)
           : Math.min(count - 1, Math.max(0, Math.round(exactNum / len)));
       const kind: TupletHitKind = isAccentState(state) ? 3 : isGhostState(state) ? 2 : 1;
-      const existing = slotMap.get(slot) || {};
-      if (existing[drum] === undefined) {
-        existing[drum] = kind;
+      const existing: PatternTupletHit = slotMap.get(slot) || { slot, drums: {} };
+      if (existing.drums[drum] === undefined) {
+        existing.drums[drum] = kind;
+        if (state === CELL_GRACE) {
+          if (!existing.graceDrums?.includes(drum)) {
+            existing.graceDrums = [...(existing.graceDrums ?? []), drum];
+          }
+        }
         slotMap.set(slot, existing);
       }
     }
   });
-  const hits: PatternTupletHit[] = Array.from(slotMap.entries())
-    .sort((a, b) => a[0] - b[0])
-    .map(([slot, hitDrums]) => ({ slot, drums: hitDrums }));
+  const hits: PatternTupletHit[] = Array.from(slotMap.values())
+    .sort((a, b) => a.slot - b.slot)
+    .map(cleanTupletGrace);
   const entry: PatternTuplet = { start, len, count, hits };
   if (rows?.length) entry.rows = [...rows].sort();
   return entry;

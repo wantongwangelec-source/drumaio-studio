@@ -1,7 +1,7 @@
 {
   "name": "drumaio-desktop",
   "productName": "Drumaio Studio",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Drumaio bilingual drum score workbench",
   "author": "Dongtai Wantongwang Electronic Trading Co., Ltd <contact@wantongwang-elec.com>",
   "license": "MIT",

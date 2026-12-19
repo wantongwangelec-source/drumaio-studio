@@ -11,6 +11,7 @@ from pathlib import Path
 import tempfile
 import threading
 import time
+import urllib.parse
 import uuid
 
 import httpx
@@ -396,6 +397,48 @@ def install(app, studio):
             return FileResponse(path, filename=path.name)
         except (ValueError, OSError) as exc:
             return JSONResponse({'error': str(exc)}, status_code=400)
+
+    @app.post('/api/export-file')
+    async def export_file(req: Request):
+        d = await req.json()
+        name = studio.valid_name(d.get('name'))
+        if not name:
+            return JSONResponse({'ok': False, 'error': 'Invalid name'}, status_code=400)
+        fmt = str(d.get('format') or '').strip().lower().lstrip('.')
+        if not fmt:
+            return JSONResponse({'ok': False, 'error': 'Missing export format'}, status_code=400)
+        if fmt in ('pdf', 'mp4'):
+            return JSONResponse(
+                {
+                    'ok': False,
+                    'error': f'{fmt.upper()} export requires the visual Performance modal; open it via control_workbench_view(openModal="performance").',
+                },
+                status_code=400,
+            )
+        out_stem = studio.safe_song_name(d.get('outputName')) if d.get('outputName') else name
+        if not out_stem:
+            out_stem = name
+        try:
+            from score_formats import export_score
+            src_path = await run_in_threadpool(export_score, studio, name, fmt)
+            exports_dir = studio.ROOT / 'exports'
+            exports_dir.mkdir(parents=True, exist_ok=True)
+            dest = exports_dir / f'{out_stem}{src_path.suffix}'
+            tmp = exports_dir / f'.{out_stem}{src_path.suffix}.tmp'
+            tmp.write_bytes(src_path.read_bytes())
+            tmp.replace(dest)
+            return {
+                'ok': True,
+                'name': name,
+                'format': fmt,
+                'filename': dest.name,
+                'path': str(dest),
+                'relativePath': str(dest.relative_to(studio.ROOT)),
+                'bytes': dest.stat().st_size,
+                'downloadUrl': f'/api/convert?name={urllib.parse.quote(name, safe="")}&format={urllib.parse.quote(fmt, safe="")}',
+            }
+        except (ValueError, OSError) as exc:
+            return JSONResponse({'ok': False, 'error': str(exc)}, status_code=400)
 
     @app.post('/api/ai/analyze')
     async def ai_analyze(

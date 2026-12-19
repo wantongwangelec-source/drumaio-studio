@@ -23,8 +23,12 @@ test('listSkills and readSkill load built-in skills and parse YAML frontmatter a
     const ids = list.map((s) => s.id).sort();
     assert.deepEqual(ids, [
       'drum-groove-arrange',
+      'drum-notation-articulation',
       'drum-score-review',
+      'practice-coach-setup',
       'score-format-export',
+      'sound-mix-and-recording',
+      'video-transcription-workflow',
       'workbench-customize',
     ]);
 

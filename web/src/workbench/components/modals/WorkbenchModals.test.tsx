@@ -6,6 +6,7 @@ import { CELL_GHOST_SECOND_32 } from "../../../drummer-shared/types/pattern";
 import type { UpdateState } from "../../api/desktopBridge";
 import { AIImportModal, AISettingsModal, DrumSoundsPanel, FullScoreModal, PerformanceModal, ScoreInfoModal, SettingsModal, UpdateModal } from "./WorkbenchModals";
 import { PracticeModal } from "./PracticeModal";
+import { BackingOffsetModal } from "./BackingOffsetModal";
 import type { SongPayload } from "../../api/client";
 import { buildScoreSystems, SCORE_SYSTEM_HEIGHT, SCORE_SYSTEM_WIDTH } from "../../utils/scoreSystems";
 import { getPerformanceRecordingLayout } from "../../audio/performanceRecording";
@@ -735,4 +736,40 @@ it("syncs every individual drum row (including prior kit and custom overrides) w
   expect((document.querySelector("#drumVariant_Kick") as HTMLSelectElement).value).toBe("kit:funk");
   expect((document.querySelector("#drumVariant_Snare") as HTMLSelectElement).value).toBe("kit:funk");
   expect(screen.queryByText("Mixed")).not.toBeInTheDocument();
+});
+
+it("buildScoreSystems only emits bpmChange engraving marks on actual tempo transitions", () => {
+  const song = performanceSong(5);
+  song.bpm = 118;
+  song.grid = [Array.from({ length: 5 * 16 }, (_, i) => (i % 16 === 0 ? 1 : 0))];
+  song.barBpm = { "2": 115.8, "3": 115.8, "4": 115.8 };
+  const flat = buildScoreSystems(song, false).flat();
+  expect(flat.map((m) => m.bpmChange)).toEqual([undefined, 115.8, undefined, undefined, 118]);
+});
+
+it("BackingOffsetModal triggers auto-align section tempo and displays before/after drift summary", async () => {
+  const song = performanceSong(4);
+  const onAutoAlignTempo = vi.fn(async () => ({
+    segmentsCount: 6,
+    beforeMaxDriftMs: 1273,
+    afterMaxDriftMs: 75,
+  }));
+  render(
+    <BackingOffsetModal
+      lang="en"
+      song={song}
+      bar={0}
+      starts={[0, 2, 4, 6, 8]}
+      cells={[16, 16, 16, 16]}
+      loadAudio={async () => null}
+      onAutoAlignTempo={onAutoAlignTempo}
+      onApply={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  fireEvent.click(button(/Auto-align section tempo/i));
+  await waitFor(() => {
+    expect(onAutoAlignTempo).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Aligned 6 tempo sections.*1273ms.*75ms/i)).toBeVisible();
+  });
 });

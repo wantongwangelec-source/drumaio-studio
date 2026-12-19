@@ -8,7 +8,7 @@ corrected grid for downstream ADT packaging:
 Run (in the OMR venv, from repo root):
   .venv-adt/Scripts/python.exe scripts/omr_studio.py     # serves http://127.0.0.1:8731
 """
-import sys, json, time, os, threading, subprocess, base64, zipfile, re, tempfile, urllib.parse, shutil
+import sys, json, time, os, asyncio, threading, subprocess, base64, zipfile, re, tempfile, urllib.parse, shutil
 from statistics import median
 sys.path.insert(0, "scripts")
 from pathlib import Path
@@ -514,6 +514,20 @@ def run_adt_pipeline(name, audio_path, trim_to_drums=None):
                 beats["drum_onset_ms"] = _first_drum_onset_ms(audio_path)
             (sdir / "beats.json").write_text(
                 json.dumps(beats, ensure_ascii=False, indent=2), encoding="utf-8")
+            if not bar_bpm and beats.get("downbeats"):
+                tempo_map = _compute_song_section_tempo_map(
+                    name,
+                    grid=grid_payload["grid"],
+                    total=grid_payload["total"],
+                    beats=beats,
+                    base_bpm=beats["bpm"],
+                    source="adt",
+                )
+                if tempo_map["barBpm"]:
+                    grid_payload["barBpm"] = tempo_map["barBpm"]
+                    grid_payload["barBpmMode"] = "section-aligned"
+                    (sdir / "omr_grid.json").write_text(
+                        json.dumps(grid_payload, ensure_ascii=False, indent=2), encoding="utf-8")
         write_manifest(
             name, source="adt", bars=int(pat["bars"]),
             mp3=str(Path(audio_mp3(name)).relative_to(ROOT)) if audio_mp3(name).exists() else None,
@@ -574,6 +588,7 @@ def run_pipeline(name, mp4_path, step):
         det_start_sec = None
         det_beats = None
         det_meter = None
+        beats_payload = None
         if mp3.exists():
             set_status(name, "测算伴奏节拍与律动", 62)
             beats_payload = detect_beats(name)
@@ -625,6 +640,17 @@ def run_pipeline(name, mp4_path, step):
                     row = DRUMS.index(drum)
                     refined_grid[row][start:start + CPB] = grid[row][start:start + CPB]
         grid = omr_bars.apply_open_hihat(name, refined_grid, total, skip_bars=visual_bars)
+        section_bar_bpm = {}
+        if beats_payload and beats_payload.get("downbeats") and det_bpm:
+            tempo_map = _compute_song_section_tempo_map(
+                name,
+                grid=grid,
+                total=total,
+                beats=beats_payload,
+                base_bpm=det_bpm,
+                source="omr",
+            )
+            section_bar_bpm = tempo_map.get("barBpm") or {}
         grid_payload = {"grid": grid, "total": total, "drums": DRUMS,
                         "source": "omr",
                         # bars filled by copying a visually-identical bar —
@@ -636,6 +662,7 @@ def run_pipeline(name, mp4_path, step):
                         "rhythmBroken": omr_info.get("rhythmBroken") or [],
                         "barTuplets": omr_info.get("barTuplets") or {},
                         "warnings": omr_info.get("warnings") or [],
+                        **({"barBpm": section_bar_bpm, "barBpmMode": "section-aligned"} if section_bar_bpm else {}),
                         **({"grooveFeel": groove_feel} if groove_feel != "straight" else {}),
                         "refine": {"audio_state": audio_diag}}
         (sdir / "omr_grid.json").write_text(
@@ -1571,10 +1598,28 @@ async def create_draft(req: Request):
             if type(bars) is not int or not 1 <= bars <= 256:
                 raise ValueError("小节数需为 1–256 / Use 1–256 bars")
             meter = checked_meter(request.get("meter", [4, 4]), "time signature")
-            p = {"name": name, "bars": bars, "timeSignature": meter, "bpm": 120,
-                 "gridNoteValue": 16, "drums": DRUMS, "grid": [[0] * (bars * sixteenth_steps(meter)) for _ in DRUMS]}
+            raw_bpm = request.get("bpm", 120)
+            if type(raw_bpm) not in (int, float) or not 20 <= float(raw_bpm) <= 360:
+                raise ValueError("BPM 需在 20–360 之间 / BPM must be 20–360")
+            bpm = _round_bpm(raw_bpm)
+            groove_feel = _normalize_groove_feel(request.get("grooveFeel"))
+            meta = _normalize_score_metadata(
+                request.get("subtitle"),
+                request.get("author"),
+                request.get("scoreTitle") or name,
+            )
+            p = {"name": name, "bars": bars, "timeSignature": meter, "bpm": bpm,
+                 "gridNoteValue": 16, "drums": DRUMS, "grid": [[0] * (bars * sixteenth_steps(meter)) for _ in DRUMS],
+                 **({"grooveFeel": groove_feel} if groove_feel != "straight" else {})}
             fmt = "draft"
-        return await run_in_threadpool(create_score, sys.modules[__name__], name, name, {"format": fmt, "pattern": p})
+            draft_studio = {"score": meta}
+        return await run_in_threadpool(
+            create_score,
+            sys.modules[__name__],
+            name,
+            name,
+            {"format": fmt, "pattern": p, **({"studio": draft_studio} if fmt == "draft" else {})},
+        )
     except KeyError:
         return JSONResponse({"error": "Unknown rhythm"}, status_code=404)
     except ImportFailure as exc:
@@ -1754,14 +1799,28 @@ async def start_mode(req: Request):
     return {"ok": True, "trimToDrums": enabled}
 
 
+def _unique_song_name(base_name):
+    cand = base_name
+    suffix = 2
+    while root_video(cand).exists() or (song_dir(cand) / "omr_grid.json").exists():
+        cand = safe_song_name(f"{base_name} {suffix}")
+        suffix += 1
+    return cand
+
+
 @app.post("/api/fetch-url")
 async def fetch_url(req: Request):
     """Download a Bilibili or YouTube video, one at a time with cool-down."""
     d = await req.json()
     url = (d.get("url") or "").strip()
-    name = safe_song_name(d.get("name"))
-    if not url or not name:
-        return JSONResponse({"ok": False, "error": "需要视频链接和文件名"}, status_code=400)
+    if not url:
+        return JSONResponse({"ok": False, "error": "需要视频链接"}, status_code=400)
+    platform = _video_platform(url)
+    if not platform:
+        return JSONResponse(
+            {"ok": False, "error": "仅支持 Bilibili 或 YouTube 视频链接"},
+            status_code=400,
+        )
     route = _normalize_route(d.get("route"))
     if route is None:
         return JSONResponse({"ok": False, "error": f"不支持的识谱方式：{d.get('route')}"}, status_code=400)
@@ -1769,13 +1828,24 @@ async def fetch_url(req: Request):
         step = max(0.5, min(60.0, float(d.get("step", 8.0) or 8.0)))
     except (TypeError, ValueError):
         return JSONResponse({"ok": False, "error": "无效采样步长 step"}, status_code=400)
-    platform = _video_platform(url)
-    if not platform:
-        return JSONResponse(
-            {"ok": False, "error": "仅支持 Bilibili 或 YouTube 视频链接"},
-            status_code=400,
-        )
-    if root_video(name).exists():
+
+    raw_name = (d.get("name") or "").strip()
+    keep_raw = d.get("keepRawName") is True
+    resolved_title = False
+    auto_named = (not raw_name) or (not keep_raw and _fetch.is_raw_video_id(raw_name, url))
+    name = None
+    if auto_named:
+        title = _fetch.resolve_video_title(url, platform=platform, root=ROOT)
+        clean_title = safe_song_name(title) if title else None
+        if clean_title:
+            name = _unique_song_name(clean_title)
+            resolved_title = True
+    if not name:
+        fallback_raw = raw_name or _fetch.bilibili_video_id(url) or _fetch.youtube_video_id(url) or ""
+        name = safe_song_name(fallback_raw)
+    if not name:
+        return JSONResponse({"ok": False, "error": "需要视频链接和文件名"}, status_code=400)
+    if not auto_named and root_video(name).exists():
         return JSONResponse({"ok": False, "error": "同名视频已存在"}, status_code=409)
     now = time.time()
     with FETCH_LOCK:
@@ -1787,7 +1857,7 @@ async def fetch_url(req: Request):
         FETCH_STATE["active"] = True
     set_status(name, "排队中", 1)
     threading.Thread(target=run_fetch, args=(url, name, platform, route, step), daemon=True).start()
-    return {"ok": True, "name": name, "platform": platform, "route": route}
+    return {"ok": True, "name": name, "platform": platform, "route": route, "resolvedTitle": resolved_title}
 
 
 @app.get("/api/capabilities")
@@ -1798,12 +1868,123 @@ def capabilities():
     return {"ok": True, "omr": True, "adt": len(missing) == 0, "missingAdt": missing}
 
 
-@app.get("/api/status")
-def status(name: str):
+def _status_snapshot(name: str):
     with LOCK:
         j = dict(JOBS.get(name, {"stage": "未开始", "pct": 0, "error": None}))
     j.setdefault("paused", None)
+    pct = int(j.get("pct") or 0)
+    err = j.get("error")
+    j["running"] = bool(pct > 0 and pct < 100 and not err)
+    j["done"] = bool(pct >= 100 or err)
     return j
+
+
+@app.get("/api/status")
+async def status(name: str, wait: float = 0.0, since_stage: str = "", since_pct: int | None = None):
+    wait_sec = max(0.0, min(30.0, float(wait or 0.0)))
+    deadline = time.monotonic() + wait_sec
+    j = _status_snapshot(name)
+    while wait_sec > 0 and j["running"] and time.monotonic() < deadline:
+        stage_changed = bool(since_stage) and j.get("stage") != since_stage
+        pct_changed = since_pct is not None and int(j.get("pct") or 0) != since_pct
+        if stage_changed or pct_changed:
+            break
+        await asyncio.sleep(min(0.25, max(0.05, deadline - time.monotonic())))
+        j = _status_snapshot(name)
+    return j
+
+
+def _first_nonempty_bar_from_grid(grid, total, cpb=CPB):
+    for b in range(total):
+        if any(grid[di][b * cpb + c] for di in range(len(grid)) for c in range(cpb)):
+            return b + 1
+    return 1
+
+
+def _compute_song_section_tempo_map(name, *, grid=None, total=None, beats=None, base_bpm=None, source=None):
+    from scripts.studio.tempo_map import detect_section_bar_bpm
+
+    if beats is None:
+        bpath = song_dir(name) / "beats.json"
+        if bpath.exists():
+            try:
+                beats = json.loads(bpath.read_text(encoding="utf-8"))
+            except Exception:
+                beats = None
+        if beats is None and has_audio(name):
+            beats = detect_beats(name)
+    if not beats or not beats.get("downbeats"):
+        return {
+            "barBpm": {},
+            "segments": [],
+            "beforeMaxDriftMs": 0,
+            "beforeMedianDriftMs": 0,
+            "afterMaxDriftMs": 0,
+            "afterMedianDriftMs": 0,
+            "coveredBars": 0,
+        }
+
+    if grid is None or total is None:
+        grid, total = load_grid(name)
+    cpb = cells_per_bar(name) if (song_dir(name) / "omr_grid.json").exists() or (song_dir(name) / "annotated_grid.json").exists() else CPB
+    src = source or grid_source(name)
+    tempo = get_tempo(name)
+    bpm = float(base_bpm or tempo.get("bpm") or beats.get("bpm") or 120.0)
+    num = int(tempo.get("ts") or beats.get("time_signature_numerator") or 4)
+    if src == "adt":
+        first_bar = 1
+        anchor_sec = float(beats.get("first_downbeat_ms") or 0) / 1000.0
+    else:
+        first_bar = _first_nonempty_bar_from_grid(grid, total, cpb)
+        bar_dur = (60.0 * num) / bpm if bpm > 0 else 2.0
+        onset_ms = beats.get("drum_onset_ms")
+        downs = beats.get("downbeats") or []
+        if tempo.get("offsetMs") is not None and tempo.get("source") == "manual":
+            anchor_sec = (-int(tempo["offsetMs"]) / 1000.0) + (first_bar - 1) * bar_dur
+        elif onset_ms is not None and downs:
+            onset_s = float(onset_ms) / 1000.0
+            cand = min(downs, key=lambda d: abs(d - onset_s))
+            anchor_sec = cand if abs(cand - onset_s) <= bar_dur * 0.5 else onset_s
+        else:
+            anchor_sec = float(beats.get("first_downbeat_ms") or 0) / 1000.0 + (first_bar - 1) * bar_dur
+
+    return detect_section_bar_bpm(
+        beats.get("downbeats") or [],
+        total=total,
+        base_bpm=bpm,
+        first_bar=first_bar,
+        numerator=num,
+        anchor_sec=anchor_sec,
+    )
+
+
+@app.post("/api/auto-tempo-map")
+async def auto_tempo_map(req: Request):
+    d = await req.json()
+    name = valid_name(d.get("name"))
+    if not name:
+        return JSONResponse({"ok": False, "error": "bad name"}, status_code=400)
+    apply_changes = d.get("apply", True) is not False
+    sdir = song_dir(name)
+    ann_path = sdir / "annotated_grid.json"
+    omr_path = sdir / "omr_grid.json"
+    if not ann_path.exists() and not omr_path.exists():
+        return JSONResponse({"ok": False, "error": "song not found"}, status_code=404)
+    res = _compute_song_section_tempo_map(name)
+    bar_bpm = {str(int(k)): _round_bpm(v) for k, v in (res.get("barBpm") or {}).items()}
+    if apply_changes:
+        target = ann_path if ann_path.exists() else omr_path
+        doc = json.loads(target.read_text(encoding="utf-8"))
+        if bar_bpm:
+            doc["barBpm"] = bar_bpm
+            if target == omr_path:
+                doc["barBpmMode"] = "section-aligned"
+        else:
+            doc.pop("barBpm", None)
+            doc.pop("barBpmMode", None)
+        target.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_manifest(name)
+    return {"ok": True, "name": name, "applied": apply_changes, **res, "barBpm": bar_bpm}
 
 
 def _pipeline_bar_bpm(
@@ -1858,7 +2039,7 @@ def _bar_bpm(name):
             bb = d.get("barBpm") or {}
             if bb:
                 normalized = {str(int(k)): _round_bpm(v) for k, v in bb.items()}
-                if path.name == "annotated_grid.json":
+                if path.name == "annotated_grid.json" or d.get("barBpmMode") == "section-aligned":
                     return normalized
                 return _pipeline_bar_bpm(normalized, get_tempo(name).get("bpm"))
             if path.name == "annotated_grid.json" and "grid" in d:
@@ -1930,6 +2111,17 @@ def song(name: str):
     name = valid_name(name)
     if not name:
         return JSONResponse({"err": "bad name"}, status_code=400)
+    sdir = song_dir(name)
+    if not (sdir / "annotated_grid.json").exists() and not (sdir / "omr_grid.json").exists():
+        j = _status_snapshot(name)
+        if j.get("running"):
+            return JSONResponse(
+                {"ok": False, "err": "processing", "processing": True, "name": name, "job": j},
+                status_code=409,
+            )
+        if j.get("error"):
+            return JSONResponse({"ok": False, "err": j["error"], "name": name, "job": j}, status_code=409)
+        return JSONResponse({"ok": False, "err": "song not found", "name": name}, status_code=404)
     grid, total = load_grid(name)
     try:
         cpb = cells_per_bar(name)

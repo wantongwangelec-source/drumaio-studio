@@ -221,28 +221,96 @@ export interface WorkbenchCommand {
     | "get_workbench_state"
     | "open_song"
     | "edit_cells"
+    | "copy_bars"
     | "edit_bar_bpm"
+    | "edit_bar_meter"
     | "insert_bar"
     | "delete_bar"
     | "set_tempo"
     | "set_groove_feel"
     | "edit_tuplet"
+    | "edit_techniques"
+    | "edit_sticking"
+    | "edit_dynamics"
+    | "edit_score_layout"
     | "set_playback"
+    | "configure_practice"
+    | "configure_drum_kit"
+    | "control_workbench_view"
     | "save_current_song"
     | "undo_editor"
     | "redo_editor";
   name?: string;
   barIndex?: number;
   afterBarIndex?: number;
-  edits?: Array<{ drum: string; cell: number; state: number }>;
+  edits?: Array<Record<string, unknown>>;
+  barEdits?: Array<{ barIndex: number; edits: Array<{ drum: string; cell: number; state: number }> }>;
+  sourceStartBar?: number;
+  sourceEndBar?: number;
+  mode?: string;
+  targetBarIndex?: number;
+  repeatCount?: number;
   bpm?: number | null;
   offsetMs?: number;
+  meter?: [number, number];
+  reflow?: boolean;
   grooveFeel?: "straight" | "shuffle-8";
   start?: number;
   len?: number;
   count?: number;
   rows?: string[];
-  hits?: Array<{ slot: number; drums: Record<string, 1 | 2 | 3> }>;
-  action?: "play" | "pause" | "stop";
+  hits?: Array<{
+    slot: number;
+    drums: Record<string, 1 | 2 | 3>;
+    graceDrums?: string[];
+    sticking?: Record<string, "R" | "L" | "r" | "l"> | "R" | "L" | "r" | "l";
+  }>;
+  restoreNotes?: boolean;
+  action?: string;
+  startBar?: number;
+  startCell?: number;
+  dynamics?: Array<{ start: number; len: number; mode: "cresc" | "dim" | "crescendo" | "diminuendo"; rows?: string[] }>;
+  scoreTitle?: string;
+  subtitle?: string;
+  author?: string;
+  systemBreaks?: number[];
+  toggleSystemBreakBar?: number;
+  sourceTempo?: { bpm: number; barBpmOverrides?: Record<string, number> } | null;
+  trimToDrums?: boolean;
   cellIndex?: number;
+  auditionBar?: number | null;
+  playRate?: number;
+  drumVolume?: number;
+  backingVolume?: number;
+  loopRange?: [number, number] | null;
+  metronome?: boolean;
+  clickLevel?: number;
+  subdivisions?: 1 | 2 | 3 | 4;
+  accents?: Array<0 | 1 | 2>;
+  countIn?: number;
+  gap?: [number, number] | null;
+  speedLadder?: { step: number; every: number; target: number } | null;
+  queue?: string[];
+  repeatQueue?: boolean;
+  backingStem?: string;
+  reset?: boolean;
+  drumKit?: string;
+  resetVariants?: boolean;
+  drumVariants?: Record<string, string>;
+  drumMix?: Record<string, { volume?: number; color?: number }>;
+  previewDrum?: { drum: string; layer?: "normal" | "ghost" | "accent"; technique?: string };
+  previewKitGroove?: boolean;
+  showNotation?: boolean;
+  naturalSpacing?: boolean;
+  showSource?: boolean;
+  showDrumLabels?: boolean;
+  barsPerRow?: "auto" | "1" | "2" | "3" | "4";
+  cursorStep?: string;
+  sidebarOpen?: boolean;
+  agentDockOpen?: boolean;
+  themeName?: string;
+  lang?: string;
+  selectCell?: { bar: number; drum: number; cell: number };
+  goHome?: boolean;
+  openModal?: string | null;
 }

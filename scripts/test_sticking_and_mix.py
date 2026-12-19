@@ -52,7 +52,10 @@ def test_rhythm_packs_carry_drummer_187_sticking_and_trim_preview():
         rid for rid, p in data["patterns"].items()
         if p.get("sticking")
     ]
-    assert len(sticking_ids) >= 100
+    assert len(sticking_ids) >= 85
+    # Open timing exercises (ch01/ch02) intentionally leave sticking unforced (Drummer parity)
+    assert not data["patterns"]["rhythm-foundations:ch01-01"].get("sticking")
+    assert not data["patterns"]["rhythm-foundations:ch02-01"].get("sticking")
 
     sample_id = next(rid for rid in sticking_ids if data["patterns"][rid]["bars"] >= 1)
     full = rhythm_packs.pattern(sample_id, "en", preview=False)
@@ -131,3 +134,52 @@ def test_library_backup_preserves_drum_mix_and_note_cursor_step(tmp_path, monkey
     assert summary["preferences"]["cursorStep"] == "note"
     assert summary["preferences"]["drumMix"] == {"Kick": {"volume": 150, "color": 3}}
     assert "untrustedSecret" not in summary["preferences"]
+
+
+def test_tuplet_grace_drums_roundtrip_validation_and_rhythm_pack_sync(tmp_path, monkeypatch):
+    monkeypatch.setattr(studio, "ROOT", tmp_path)
+    monkeypatch.setattr(studio, "USER_SOUND_DIR", tmp_path / "sounds")
+    (tmp_path / "music").mkdir()
+    (tmp_path / "sounds").mkdir()
+
+    # Bundled rhythm packs include Drummer's tuplet graceDrums flams (ex03-01, ex03-05) & dynamic sticking
+    flam_accent = rhythm_packs.pattern("exam-rudiments-etudes:ex03-01", "en", preview=False)
+    assert flam_accent["barTuplets"]["0"][0]["hits"][0]["graceDrums"] == ["Snare"]
+    assert flam_accent["barTuplets"]["0"][0]["hits"][1]["sticking"] == {"Snare": "l"}
+
+    swiss = rhythm_packs.pattern("exam-rudiments-etudes:ex03-05", "en", preview=False)
+    assert swiss["barTuplets"]["0"][0]["hits"][0]["graceDrums"] == ["Snare"]
+    assert "Kit" in swiss["name"]
+
+    # Roundtrip graceDrums through Studio save/load/DMO ZIP export
+    doc = score_payload(studio, {"format": "rhythm-pack", "pattern": flam_accent}, flam_accent["name"])
+    studio._write_annotated(
+        "flam-tuplet",
+        doc["grid"],
+        len(doc["bars"]),
+        bpm=doc["bpm"],
+        offsetMs=0,
+        ts=4,
+        bars=doc["bars"],
+    )
+    loaded = studio.song("flam-tuplet")
+    assert loaded["bars"][0]["tuplets"][0]["hits"][0]["graceDrums"] == ["Snare"]
+
+    import zipfile
+    zip_path, _ = studio.build_zip("flam-tuplet", doc["grid"], len(doc["bars"]), bpm_override=doc["bpm"], offset_override=0)
+    with zipfile.ZipFile(zip_path) as zf:
+        exported = json.loads(zf.read("pattern.json"))["pattern"]
+    assert exported["barTuplets"]["0"][0]["hits"][0]["graceDrums"] == ["Snare"]
+
+    # Invalid graceDrums (drum not at state 1 or duplicate) must be rejected
+    from scripts.studio.notation_data import normalize_tuplet_beats
+    with pytest.raises(ValueError, match="graceDrums"):
+        normalize_tuplet_beats([{
+            "start": 0, "len": 4, "count": 3,
+            "hits": [{"slot": 0, "drums": {"Snare": 2}, "graceDrums": ["Snare"]}],
+        }])
+    with pytest.raises(ValueError, match="graceDrums"):
+        normalize_tuplet_beats([{
+            "start": 0, "len": 4, "count": 3,
+            "hits": [{"slot": 0, "drums": {"Snare": 1}, "graceDrums": ["Snare", "Snare"]}],
+        }])

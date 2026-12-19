@@ -30,10 +30,12 @@ import { editCellTechnique, pruneCellTechniques } from "./workbench/editor/techn
 import { resolveEditedHiHats } from "./workbench/editor/hiHatEditing";
 import { applyTheme, getThemeByName } from "./drummer-shared/styles/themes";
 import {
+  cleanTupletGrace,
   cycleDynamicsList,
   findCoveringTuplet,
   hasLossyTupletSourceStates,
   migrateRangeGridToTuplet,
+  tupletCellState,
   tupletRangeOf,
 } from "./drummer-shared/utils/specialNotes";
 import type { MarqueeRange } from "./drummer-shared/components/DrumGrid/DrumGrid";
@@ -790,6 +792,8 @@ export const App: React.FC = () => {
   }, []);
 
   // Desktop IPC bridge: AI settings, active updater, native .dmo open notifications, live UI overlay, approvals
+  const loadSongByNameRef = useRef<(name: string, force?: boolean) => Promise<void>>(async () => {});
+
   useEffect(() => {
     const bridge = getDesktopBridge();
     if (!bridge) return;
@@ -815,8 +819,27 @@ export const App: React.FC = () => {
     if (bridge.onLibraryChanged) {
       unsubLibrary = bridge.onLibraryChanged((info) => {
         void refreshLibrary();
+        if (info?.jobName) {
+          setTrackedImportName(info.jobName);
+        }
         if (info?.importedName) {
           setStatusText(`${tPair(lang, "已导入文档", "Imported")}: ${info.importedName}`);
+        }
+        if (
+          info?.reloadedSongName &&
+          songRef.current?.name === info.reloadedSongName &&
+          docRevRef.current === savedRevRef.current
+        ) {
+          void loadSongByNameRef.current(info.reloadedSongName);
+        }
+        if (
+          info?.action === "rename" &&
+          info?.oldName &&
+          info?.newName &&
+          songRef.current?.name === info.oldName &&
+          docRevRef.current === savedRevRef.current
+        ) {
+          void loadSongByNameRef.current(info.newName);
         }
       });
     }
@@ -1062,10 +1085,13 @@ export const App: React.FC = () => {
     [confirmDiscardIfDirty, lang, replaceCurrentSong, reportError, setStatusText],
   );
 
+  loadSongByNameRef.current = loadSongByName;
+
   useEffect(() => {
     if (submittingImport || !activeImportJob || activeImportJob.status !== "done") return;
     if (autoOpenedImportRef.current === activeImportJob.name) return;
     autoOpenedImportRef.current = activeImportJob.name;
+    if (songRef.current && docRevRef.current !== savedRevRef.current) return;
     void loadSongByName(activeImportJob.name);
   }, [activeImportJob, loadSongByName, submittingImport]);
 
@@ -1303,38 +1329,68 @@ export const App: React.FC = () => {
   );
 
   const handleTupletSlotChange = useCallback(
-    (barIdx: number, tupletIdx: number, slot: number, drum: string, nextKind: TupletHitKind | 0) => {
+    (
+      barIdx: number,
+      tupletIdx: number,
+      slot: number,
+      drum: string,
+      nextKind: TupletHitKind | 0,
+      options?: { grace?: boolean },
+    ) => {
       mutateSong((prev) => {
         const nextBars = prev.bars.map((b, bi) => {
           if (bi !== barIdx) return b;
           const nextTuplets = (b.tuplets || []).map((t, ti) => {
             if (ti !== tupletIdx) return t;
-            const hitsMap = new Map<number, { drums: Record<string, TupletHitKind>; sticking?: Record<string, Hand> }>();
+            const hitsMap = new Map<
+              number,
+              { drums: Record<string, TupletHitKind>; graceDrums?: string[]; sticking?: Record<string, Hand> }
+            >();
             for (const h of t.hits || []) {
               hitsMap.set(h.slot, {
                 drums: { ...h.drums },
+                ...(h.graceDrums?.length ? { graceDrums: [...h.graceDrums] } : {}),
                 ...(h.sticking ? { sticking: { ...h.sticking } } : {}),
               });
             }
             const cur = hitsMap.get(slot) || { drums: {} };
             if (nextKind === 0) {
               delete cur.drums[drum];
+              if (cur.graceDrums) {
+                const keptGrace = cur.graceDrums.filter((d) => d !== drum);
+                if (keptGrace.length) cur.graceDrums = keptGrace;
+                else delete cur.graceDrums;
+              }
               if (cur.sticking) {
                 delete cur.sticking[drum];
                 if (!Object.keys(cur.sticking).length) delete cur.sticking;
               }
             } else {
               cur.drums[drum] = nextKind;
+              if (options?.grace === true && nextKind === 1) {
+                if (!cur.graceDrums?.includes(drum)) {
+                  cur.graceDrums = [...(cur.graceDrums ?? []), drum];
+                }
+              } else if (options?.grace === false || nextKind !== 1) {
+                if (cur.graceDrums) {
+                  const keptGrace = cur.graceDrums.filter((d) => d !== drum);
+                  if (keptGrace.length) cur.graceDrums = keptGrace;
+                  else delete cur.graceDrums;
+                }
+              }
             }
             if (Object.keys(cur.drums).length === 0) hitsMap.delete(slot);
             else hitsMap.set(slot, cur);
             const hits = Array.from(hitsMap.entries())
               .sort((a, b2) => a[0] - b2[0])
-              .map(([s, entry]) => ({
-                slot: s,
-                drums: entry.drums,
-                ...(entry.sticking ? { sticking: entry.sticking } : {}),
-              }));
+              .map(([s, entry]) =>
+                cleanTupletGrace({
+                  slot: s,
+                  drums: entry.drums,
+                  ...(entry.graceDrums?.length ? { graceDrums: entry.graceDrums } : {}),
+                  ...(entry.sticking ? { sticking: entry.sticking } : {}),
+                }),
+              );
             return { ...t, hits };
           });
           return { ...b, tuplets: nextTuplets };
@@ -1346,6 +1402,96 @@ export const App: React.FC = () => {
     [mutateSong],
   );
 
+  const handleTupletSlotSticking = useCallback(
+    (barIdx: number, tupletIdx: number, slot: number, drum: string, hand: Hand | null) => {
+      if (!canHaveSticking(drum)) return;
+      mutateSong((prev) => {
+        const nextBars = prev.bars.map((b, bi) => {
+          if (bi !== barIdx) return b;
+          const nextTuplets = (b.tuplets || []).map((t, ti) => {
+            if (ti !== tupletIdx) return t;
+            const hits = (t.hits || []).map((h) => {
+              if (h.slot !== slot || !h.drums[drum]) return h;
+              const nextSticking: Record<string, Hand> = { ...(h.sticking || {}) };
+              if (hand === null || nextSticking[drum] === hand) {
+                delete nextSticking[drum];
+              } else {
+                nextSticking[drum] = hand;
+              }
+              if (Object.keys(nextSticking).length) {
+                return { ...h, sticking: nextSticking };
+              }
+              const { sticking: _dropped, ...rest } = h;
+              return rest;
+            });
+            return { ...t, hits };
+          });
+          return { ...b, tuplets: nextTuplets };
+        });
+        return { ...prev, bars: nextBars };
+      });
+    },
+    [mutateSong],
+  );
+
+  const restoreTupletsToGrid = useCallback(
+    (grid: CellState[][], drums: string[], barIdx: number, tupletsToRestore: PatternTuplet[], cpb: number) => {
+      for (const tp of tupletsToRestore) {
+        const r = tupletRangeOf(tp, cpb);
+        if (!r || tp.count < 2) continue;
+        for (const hit of tp.hits || []) {
+          const rel = Math.min(r.len - 1, Math.max(0, Math.round((hit.slot * r.len) / tp.count)));
+          for (const [drum, kind] of Object.entries(hit.drums || {})) {
+            const di = drums.indexOf(drum);
+            if (di < 0 || !kind) continue;
+            const cellIdx = barIdx * cpb + r.start + rel;
+            grid[di][cellIdx] = tupletCellState(hit, drum);
+          }
+        }
+      }
+    },
+    [],
+  );
+
+  const editTupletByIndex = useCallback(
+    (barIdx: number, tupletIdx: number, nextCount: number) => {
+      mutateSong((prev) => {
+        const existing = prev.bars[barIdx]?.tuplets || [];
+        const target = existing[tupletIdx];
+        if (!target) return prev;
+        const r = tupletRangeOf(target, prev.cellsPerBar);
+        if (!r) return prev;
+        const nextGrid = prev.grid.map((row) => [...row]);
+        const filtered = existing.filter((_, idx) => idx !== tupletIdx);
+        restoreTupletsToGrid(nextGrid, prev.drums, barIdx, [target], prev.cellsPerBar);
+
+        if (nextCount >= 2) {
+          const migrated = migrateRangeGridToTuplet(
+            nextGrid,
+            prev.drums,
+            barIdx,
+            r.start,
+            r.len,
+            nextCount,
+            target.rows,
+            prev.cellsPerBar,
+          );
+          prev.drums.forEach((drum, di) => {
+            if (target.rows?.length && !target.rows.includes(drum)) return;
+            for (let c = r.start; c < r.start + r.len; c++) {
+              nextGrid[di][barIdx * prev.cellsPerBar + c] = CELL_OFF;
+            }
+          });
+          filtered.push(migrated);
+        }
+        filtered.sort((a, b) => a.start - b.start);
+        const nextBars = prev.bars.map((b, bi) => (bi === barIdx ? { ...b, tuplets: filtered } : b));
+        return { ...prev, grid: nextGrid, bars: nextBars };
+      });
+    },
+    [mutateSong, restoreTupletsToGrid],
+  );
+
   const applyTupletSelection = useCallback(
     (requestedCount?: number) => {
       const cur = songRef.current;
@@ -1354,41 +1500,58 @@ export const App: React.FC = () => {
       const curSel = selectedCellRef.current;
       const barIdx = curMarquee ? curMarquee.barIndex : curSel ? curSel.bar : -1;
       if (barIdx < 0) return;
-      const start = curMarquee ? curMarquee.startCell : Math.floor(curSel!.cell / 4) * 4;
-      const len = curMarquee
-        ? curMarquee.endCell - curMarquee.startCell + 1
-        : Math.min(4, cur.cellsPerBar - start);
-      const rows = curMarquee ? cur.drums.slice(curMarquee.startDrum, curMarquee.endDrum + 1) : undefined;
 
       const existing = cur.bars[barIdx]?.tuplets || [];
+      const coveringSel =
+        !curMarquee && curSel
+          ? findCoveringTuplet(existing, curSel.cell, cur.drums[curSel.drum], cur.cellsPerBar)
+          : undefined;
+      const coveringRange = coveringSel ? tupletRangeOf(coveringSel, cur.cellsPerBar) : null;
+
+      const start = curMarquee
+        ? curMarquee.startCell
+        : coveringRange
+          ? coveringRange.start
+          : Math.floor(curSel!.cell / 4) * 4;
+      const len = curMarquee
+        ? curMarquee.endCell - curMarquee.startCell + 1
+        : coveringRange
+          ? coveringRange.len
+          : Math.min(4, cur.cellsPerBar - start);
+      const rows = curMarquee
+        ? cur.drums.slice(curMarquee.startDrum, curMarquee.endDrum + 1)
+        : coveringSel?.rows?.length
+          ? [...coveringSel.rows]
+          : undefined;
+
+      const rowsOverlap = (a?: string[], b?: string[]) => {
+        if (!a?.length || !b?.length) return true;
+        return a.some((d) => b.includes(d));
+      };
+      const sameRowSet = (a?: string[], b?: string[]) => {
+        const listA = a?.length ? a : cur.drums;
+        const listB = b?.length ? b : cur.drums;
+        return listA.length === listB.length && listA.every((d) => listB.includes(d));
+      };
+
       const overlapping = existing.filter((t) => {
         const r = tupletRangeOf(t, cur.cellsPerBar);
-        return Boolean(r && r.start < start + len && start < r.start + r.len);
+        return Boolean(r && r.start < start + len && start < r.start + r.len && rowsOverlap(t.rows, rows));
       });
-
-      const hasPopulatedExisting = overlapping.some((t) => (t.hits?.length || 0) > 0);
-      if (hasPopulatedExisting) {
-        const ok = window.confirm(
-          tPair(
-            lang,
-            "当前范围已有含音符的连音，移除/切换会清空其连音音符。确定继续？",
-            "This range already has a populated tuplet. Switching or removing it will clear those tuplet notes. Continue?",
-          ),
-        );
-        if (!ok) return;
-      }
 
       const exact = overlapping.find((t) => {
         const r = tupletRangeOf(t, cur.cellsPerBar);
-        return Boolean(r && r.start === start && r.len === len);
+        return Boolean(r && r.start === start && r.len === len && sameRowSet(t.rows, rows));
       });
       const cycleOrder = [3, 5, 6, 0];
       const curCount = exact ? exact.count : 0;
       const nextCount =
         typeof requestedCount === "number"
-          ? curCount === requestedCount
+          ? requestedCount === 0
             ? 0
-            : requestedCount
+            : curCount === requestedCount
+              ? 0
+              : requestedCount
           : cycleOrder[(cycleOrder.indexOf(curCount) + 1) % cycleOrder.length];
 
       if (
@@ -1399,8 +1562,8 @@ export const App: React.FC = () => {
         setStatusText(
           tPair(
             lang,
-            "范围内包含 32 分/倚音/滚奏，无法无损转为连音，请先清理后再创建",
-            "Range contains 32nd/flam/roll notes that cannot losslessly convert to a tuplet; clear them first",
+            "范围内包含 32 分/滚奏，无法无损转为连音，请先清理后再创建",
+            "Range contains 32nd/roll notes that cannot losslessly convert to a tuplet; clear them first",
           ),
         );
         return;
@@ -1415,14 +1578,20 @@ export const App: React.FC = () => {
       }
       mutateSong((prev) => {
         const nextGrid = prev.grid.map((r) => [...r]);
-        const filtered = (prev.bars[barIdx]?.tuplets || []).filter((t) => {
+        const prevTuplets = prev.bars[barIdx]?.tuplets || [];
+        const removed: PatternTuplet[] = [];
+        const filtered = prevTuplets.filter((t) => {
           const r = tupletRangeOf(t, prev.cellsPerBar);
-          return !(r && r.start < start + len && start < r.start + r.len);
+          const overlaps = Boolean(r && r.start < start + len && start < r.start + r.len && rowsOverlap(t.rows, rows));
+          if (overlaps) removed.push(t);
+          return !overlaps;
         });
+
+        restoreTupletsToGrid(nextGrid, prev.drums, barIdx, removed, prev.cellsPerBar);
 
         if (nextCount > 0) {
           const migrated = migrateRangeGridToTuplet(
-            prev.grid,
+            nextGrid,
             prev.drums,
             barIdx,
             start,
@@ -1444,7 +1613,7 @@ export const App: React.FC = () => {
         return { ...prev, grid: nextGrid, bars: nextBars };
       });
     },
-    [lang, mutateSong, setStatusText],
+    [lang, mutateSong, restoreTupletsToGrid, setStatusText],
   );
 
   const handleCycleTuplet = useCallback(() => applyTupletSelection(), [applyTupletSelection]);
@@ -1592,22 +1761,207 @@ export const App: React.FC = () => {
     [followPlayback, loadSongByName, practice, reportError],
   );
 
-  const buildCommandContext = useCallback((): WorkbenchCommandContext => ({
-    getSong: () => songRef.current,
-    getDirty: () => docRevRef.current !== savedRevRef.current,
-    getSelectedCell: () => selectedCellRef.current,
-    getMarquee: () => marqueeRef.current,
-    getPlayback: () => playbackRef.current,
-    getLang: () => langRef.current,
-    getThemeName: () => themeNameRef.current,
-    getNaturalSpacing: () => naturalSpacingRef.current,
-    loadSongByName,
-    mutateSong,
+  const buildCommandContext = useCallback((): WorkbenchCommandContext => {
+    const activeModal =
+      modal ??
+      (settingsTab ? (settingsTab === "ai" ? "aiSettings" : settingsTab) : null) ??
+      (lanShare ? (lanShare.kind === "receive" ? "lanReceive" : "lanSend") : null) ??
+      (shortcutsOpen ? "shortcuts" : null);
+
+    return {
+      getSong: () => songRef.current,
+      getDirty: () => docRevRef.current !== savedRevRef.current,
+      getSelectedCell: () => selectedCellRef.current,
+      getMarquee: () => marqueeRef.current,
+      getPlayback: () => playbackRef.current,
+      getLang: () => langRef.current,
+      getThemeName: () => themeNameRef.current,
+      getNaturalSpacing: () => naturalSpacingRef.current,
+      getPlaybackSettings: () => ({
+        playRate,
+        drumVolume: drumVol,
+        backingVolume: bgmVol,
+      }),
+      getPractice: () => practice,
+      getSoundSettings: () => ({
+        drumKit,
+        drumVariants,
+        drumMix,
+      }),
+      getViewState: () => ({
+        lang: langRef.current,
+        themeName: themeNameRef.current,
+        naturalSpacing: naturalSpacingRef.current,
+        showNotation,
+        showSource,
+        showDrumLabels,
+        barsPerRow,
+        cursorStep,
+        sidebarOpen,
+        agentDockOpen,
+        activeModal,
+      }),
+      loadSongByName,
+      mutateSong,
+      controlPlayback,
+      auditionBar: async (barIndex) => {
+        const cur = songRef.current;
+        if (!cur) return;
+        await audioRef.current?.start(cur, barIndex, 0, setPlayback, barIndex);
+      },
+      setPlaybackSettings: (patch) => {
+        if (typeof patch.playRate === "number") setPlayRate(patch.playRate);
+        if (typeof patch.drumVolume === "number") setDrumVol(patch.drumVolume);
+        if (typeof patch.backingVolume === "number") setBgmVol(patch.backingVolume);
+      },
+      updatePractice: (patch, reset) => {
+        setPractice((prev) => (reset ? { ...patch } : { ...prev, ...patch }));
+      },
+      configureDrumKit: async (patch) => {
+        if (patch.drumKit) {
+          handleSelectDrumKit(patch.drumKit);
+        } else if (patch.resetVariants) {
+          handleResetKitVariants();
+        }
+        if (patch.drumVariants && typeof patch.drumVariants === "object") {
+          for (const [drum, variant] of Object.entries(patch.drumVariants)) {
+            handleSelectDrumVariant(drum, String(variant ?? ""));
+          }
+        }
+        if (patch.drumMix && typeof patch.drumMix === "object") {
+          handleChangeDrumMix({ ...drumMix, ...patch.drumMix });
+        }
+        if (patch.previewDrum) {
+          audioRef.current?.previewDrum(
+            patch.previewDrum.drum,
+            1,
+            patch.previewDrum.layer ?? "normal",
+            patch.previewDrum.technique,
+          );
+        }
+        if (patch.previewKitGroove) {
+          await audioRef.current?.previewKitGroove();
+        }
+      },
+      controlView: (patch) => {
+        if (typeof patch.showNotation === "boolean") setShowNotation(patch.showNotation);
+        if (typeof patch.naturalSpacing === "boolean") {
+          setNaturalSpacing(patch.naturalSpacing);
+          persistDesktopPreferences({ naturalSpacing: patch.naturalSpacing });
+        }
+        if (typeof patch.showSource === "boolean") {
+          setShowSource(patch.showSource);
+          if (patch.showSource) setNaturalSpacing(false);
+        }
+        if (typeof patch.showDrumLabels === "boolean") handleChangeShowDrumLabels(patch.showDrumLabels);
+        if (patch.barsPerRow) handleChangeBarsPerRow(patch.barsPerRow);
+        if (patch.cursorStep) {
+          const mapped =
+            patch.cursorStep === "1"
+              ? "sixteenth"
+              : patch.cursorStep === "2"
+                ? "eighth"
+                : patch.cursorStep === "4"
+                  ? "quarter"
+                  : patch.cursorStep;
+          if (isCursorStepMode(mapped)) handleChangeCursorStep(mapped);
+        }
+        if (typeof patch.sidebarOpen === "boolean") setSidebarOpen(patch.sidebarOpen);
+        if (typeof patch.agentDockOpen === "boolean") setAgentDockOpen(patch.agentDockOpen);
+        if (typeof patch.themeName === "string" && getThemeByName(patch.themeName)) {
+          handleChangeTheme(patch.themeName);
+        }
+        if (typeof patch.lang === "string" && isValidLanguagePreference(patch.lang)) {
+          handleChangeLanguagePref(patch.lang);
+        }
+        if (patch.selectCell) {
+          const cur = songRef.current;
+          const bar = cur ? Math.max(0, Math.min(cur.total - 1, patch.selectCell.bar)) : patch.selectCell.bar;
+          const drum = cur ? Math.max(0, Math.min(cur.drums.length - 1, patch.selectCell.drum)) : patch.selectCell.drum;
+          const cell = Math.max(0, patch.selectCell.cell);
+          setSelectedCell({ bar, drum, cell });
+          setCursorPos({ bar, cell });
+          document.querySelector(`.wb-bar-card[data-bar="${bar + 1}"]`)?.scrollIntoView?.({ block: "center" });
+        }
+        if (patch.goHome) {
+          goHomeRef.current();
+        }
+        if (patch.openModal !== undefined) {
+          const m = patch.openModal;
+          if (m === null) {
+            setModal(null);
+            setSettingsTab(null);
+            setLanShare(null);
+            setShortcutsOpen(false);
+          } else if (m === "aiSettings") {
+            setModal(null);
+            setSettingsTab("ai");
+          } else if (m === "updates" || m === "sounds") {
+            setModal(null);
+            setSettingsTab(m);
+          } else if (m === "shortcuts") {
+            setShortcutsOpen(true);
+          } else if (m === "lanReceive") {
+            setModal(null);
+            setLanShare({ kind: "receive" });
+          } else if (m === "lanSend" && songRef.current) {
+            setModal(null);
+            setLanShare({ kind: "send", songName: songRef.current.name });
+          } else if (
+            m === "performance" ||
+            m === "offset" ||
+            m === "practice" ||
+            m === "scoreInfo" ||
+            m === "fullScore" ||
+            m === "aiImport" ||
+            m === "draft" ||
+            m === "libraryBackup"
+          ) {
+            setSettingsTab(null);
+            setLanShare(null);
+            setModal(m);
+          }
+        }
+      },
+      persistCurrentSong,
+      undo: handleUndo,
+      redo: handleRedo,
+    };
+  }, [
+    agentDockOpen,
+    barsPerRow,
+    bgmVol,
     controlPlayback,
+    cursorStep,
+    drumKit,
+    drumMix,
+    drumVariants,
+    drumVol,
+    handleChangeBarsPerRow,
+    handleChangeCursorStep,
+    handleChangeDrumMix,
+    handleChangeLanguagePref,
+    handleChangeShowDrumLabels,
+    handleChangeTheme,
+    handleRedo,
+    handleResetKitVariants,
+    handleSelectDrumKit,
+    handleSelectDrumVariant,
+    handleUndo,
+    lanShare,
+    loadSongByName,
+    modal,
+    mutateSong,
     persistCurrentSong,
-    undo: handleUndo,
-    redo: handleRedo,
-  }), [controlPlayback, handleRedo, handleUndo, loadSongByName, mutateSong, persistCurrentSong]);
+    playRate,
+    practice,
+    settingsTab,
+    shortcutsOpen,
+    showDrumLabels,
+    showNotation,
+    showSource,
+    sidebarOpen,
+  ]);
 
   // Subscribe to Workbench Command Bus from Main Process (MCP tools & Chat Agent)
   useEffect(() => {
@@ -2736,6 +3090,14 @@ export const App: React.FC = () => {
             ...p,
             grid: applyBatchStateToMarquee(p.grid, activeMarquee, p.cellsPerBar, fn),
           }));
+        const marqueeRows = cur.drums.slice(activeMarquee.startDrum, activeMarquee.endDrum + 1);
+        const hasOverlappingTuplet = (cur.bars[bi]?.tuplets || []).some((t) => {
+          const r = tupletRangeOf(t, cur.cellsPerBar);
+          if (!r) return false;
+          const overlapsTime = r.start <= activeMarquee.endCell && activeMarquee.startCell < r.start + r.len;
+          const overlapsRow = !t.rows?.length || t.rows.some((d) => marqueeRows.includes(d));
+          return overlapsTime && overlapsRow;
+        });
 
         setContextMenu({
           x: e.clientX,
@@ -2748,6 +3110,9 @@ export const App: React.FC = () => {
             { id: "m-32", label: tPair(lang, "框选设为双 32 分", "Selection -> Double 32nd"), shortcut: "4", onSelect: () => runBatch(() => CELL_DOUBLE_32) },
             { id: "m-div1", label: "", divider: true },
             { id: "m-tup", label: tr(lang, "tupletAction"), shortcut: "T", onSelect: handleCycleTuplet },
+            ...(hasOverlappingTuplet
+              ? [{ id: "m-tup-remove", label: tPair(lang, "取消连音", "Remove Tuplet"), danger: true, onSelect: () => applyTupletSelection(0) }]
+              : []),
             { id: "m-dyn", label: tr(lang, "dynamicsAction"), shortcut: "D", onSelect: handleCycleDynamics },
             { id: "m-div2", label: "", divider: true },
             { id: "m-clear", label: tPair(lang, "清空框选区域", "Clear Marquee"), shortcut: "Del", danger: true, onSelect: () => runBatch(() => CELL_OFF) },
@@ -2776,7 +3141,129 @@ export const App: React.FC = () => {
       ];
       setContextMenu({ x: e.clientX, y: e.clientY, items });
     },
-    [handleCellChange, handleCycleDynamics, handleCycleTuplet, lang, mutateSong, stickingActions, techniqueActions],
+    [applyTupletSelection, handleCellChange, handleCycleDynamics, handleCycleTuplet, lang, mutateSong, stickingActions, techniqueActions],
+  );
+
+  const openTupletSlotContextMenu = useCallback(
+    (bi: number, ti: number, slot: number, di: number, drum: string, ci: number, e: React.MouseEvent) => {
+      const cur = songRef.current;
+      if (!cur) return;
+      const tuplet = cur.bars[bi]?.tuplets?.[ti];
+      if (!tuplet) return;
+      const range = tupletRangeOf(tuplet, cur.cellsPerBar);
+      if (!range) return;
+
+      setSelectedCell({ bar: bi, drum: di, cell: ci });
+
+      const activeMarquee = marqueeRef.current;
+      const inMarquee =
+        activeMarquee &&
+        activeMarquee.barIndex === bi &&
+        di >= activeMarquee.startDrum &&
+        di <= activeMarquee.endDrum &&
+        ci >= activeMarquee.startCell &&
+        ci <= activeMarquee.endCell;
+
+      if (inMarquee && activeMarquee) {
+        openCellContextMenu(bi, di, ci, e);
+        return;
+      }
+
+      const hit = tuplet.hits?.find((h) => h.slot === slot);
+      const kind = (hit?.drums?.[drum] ?? 0) as TupletHitKind | 0;
+      const isGrace = kind === 1 && Boolean(hit?.graceDrums?.includes(drum));
+      const curHand = kind !== 0 ? hit?.sticking?.[drum] : undefined;
+
+      const scopedRowIndices = tuplet.rows?.length
+        ? tuplet.rows.map((d) => cur.drums.indexOf(d)).filter((idx) => idx >= 0)
+        : cur.drums.map((_, idx) => idx);
+      const startDrum = scopedRowIndices.length ? Math.min(...scopedRowIndices) : di;
+      const endDrum = scopedRowIndices.length ? Math.max(...scopedRowIndices) : di;
+
+      const items: ContextMenuItem[] = [
+        {
+          id: "tp-norm",
+          label: tPair(lang, "普通击打", "Normal Hit"),
+          checked: kind === 1 && !isGrace,
+          onSelect: () => handleTupletSlotChange(bi, ti, slot, drum, 1, { grace: false }),
+        },
+        {
+          id: "tp-ghost",
+          label: tPair(lang, "鬼音 (Ghost)", "Ghost Note"),
+          checked: kind === 2,
+          onSelect: () => handleTupletSlotChange(bi, ti, slot, drum, 2, { grace: false }),
+        },
+        {
+          id: "tp-grace",
+          label: tPair(lang, "倚音 / 装饰音 (Flam)", "Grace / Flam"),
+          checked: isGrace,
+          onSelect: () => handleTupletSlotChange(bi, ti, slot, drum, 1, { grace: true }),
+        },
+        {
+          id: "tp-accent",
+          label: tPair(lang, "重音 (Accent)", "Accent Note"),
+          checked: kind === 3,
+          onSelect: () => handleTupletSlotChange(bi, ti, slot, drum, 3, { grace: false }),
+        },
+        {
+          id: "tp-clear",
+          label: tPair(lang, "清除此格", "Clear Slot"),
+          disabled: kind === 0,
+          onSelect: () => handleTupletSlotChange(bi, ti, slot, drum, 0),
+        },
+      ];
+
+      if (kind !== 0 && canHaveSticking(drum)) {
+        items.push({ id: "tp-div-sticking", label: "", divider: true });
+        for (const hand of VALID_HANDS) {
+          items.push({
+            id: `tp-sticking-${hand}`,
+            label: `${tPair(lang, "手序", "Sticking")}: ${hand}`,
+            checked: curHand === hand,
+            onSelect: () => handleTupletSlotSticking(bi, ti, slot, drum, hand),
+          });
+        }
+        if (curHand) {
+          items.push({
+            id: "tp-sticking-clear",
+            label: tPair(lang, "清除手序", "Clear sticking"),
+            onSelect: () => handleTupletSlotSticking(bi, ti, slot, drum, null),
+          });
+        }
+      }
+
+      items.push({ id: "tp-div-group", label: "", divider: true });
+      items.push({
+        id: "tp-select-range",
+        label: tPair(lang, "选中此连音区域", "Select Tuplet Range"),
+        onSelect: () =>
+          setMarquee({
+            barIndex: bi,
+            startCell: range.start,
+            endCell: range.start + range.len - 1,
+            startDrum,
+            endDrum,
+          }),
+      });
+      for (const n of [3, 5, 6, 7]) {
+        items.push({
+          id: `tp-count-${n}`,
+          label: tPair(lang, `${n} 连音`, `${n}-Tuplet`),
+          checked: tuplet.count === n,
+          onSelect: () => editTupletByIndex(bi, ti, tuplet.count === n ? 0 : n),
+        });
+      }
+      items.push({
+        id: "tp-remove",
+        label: tPair(lang, "取消连音", "Remove Tuplet"),
+        shortcut: "T",
+        danger: true,
+        onSelect: () => editTupletByIndex(bi, ti, 0),
+      });
+
+      setContextMenu({ x: e.clientX, y: e.clientY, items });
+    },
+    [editTupletByIndex, handleTupletSlotChange, handleTupletSlotSticking, lang, openCellContextMenu],
   );
 
   const openDrumLabelContextMenu = useCallback(
@@ -3767,6 +4254,7 @@ export const App: React.FC = () => {
                     onSeekCell={handleSeekCell}
                     onBarContextMenu={openBarContextMenu}
                     onCellContextMenu={openCellContextMenu}
+                    onTupletSlotContextMenu={openTupletSlotContextMenu}
                     onDrumLabelContextMenu={openDrumLabelContextMenu}
                     onFocusBar={handleFocusBar}
                   />
@@ -3992,7 +4480,17 @@ export const App: React.FC = () => {
       {modal === "offset" && song && songBarTiming && (() => {
         const bar = Math.max(0, Math.min(song.total - 1, selectedCell?.bar ?? cursorPos?.bar ?? 0));
         return <BackingOffsetModal lang={lang} song={song} bar={bar} starts={songBarTiming.starts} cells={songBarTiming.cells}
-          loadAudio={loadBackingWaveform} onApply={(offsetMs, sourceTempo) => mutateSong((current) => (
+          loadAudio={loadBackingWaveform}
+          onAutoAlignTempo={async () => {
+            const res = await studioApi.autoTempoMap(song.name, false);
+            mutateSong((current) => ({ ...current, barBpm: res.barBpm }));
+            return {
+              segmentsCount: res.segments.length,
+              beforeMaxDriftMs: res.beforeMaxDriftMs,
+              afterMaxDriftMs: res.afterMaxDriftMs,
+            };
+          }}
+          onApply={(offsetMs, sourceTempo) => mutateSong((current) => (
             current.offsetMs === offsetMs && JSON.stringify(current.sourceTempo) === JSON.stringify(sourceTempo)
               ? current : { ...current, offsetMs, sourceTempo }
           ))} onClose={() => setModal(null)} />;
