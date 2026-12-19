@@ -1,4 +1,4 @@
-import React, { useRef } from "react";
+import React, { useEffect, useRef } from "react";
 import {
   AlignHorizontalSpaceAround,
   AudioLines,
@@ -214,6 +214,8 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
   const canSave = hasSong && dirty && !saving;
   const audioInputRef = useRef<HTMLInputElement>(null);
   const scoreInputRef = useRef<HTMLInputElement>(null);
+  const bpmInputRef = useRef<HTMLInputElement>(null);
+  const bpmWheelTravel = useRef<{ pixels: number; dir: number; time: number } | null>(null);
   const rateMin = 0.25;
   const rateMax = 2.0;
   const ratePresets = [1, 0.75, 0.5];
@@ -231,6 +233,36 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
     const next = idx < 0 ? ratePresets[1] : ratePresets[(idx + 1) % ratePresets.length];
     onPlayRateChange(next);
   };
+
+  useEffect(() => {
+    const input = bpmInputRef.current;
+    if (!input) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!hasSong || e.ctrlKey) return;
+      const amount = Math.abs(e.deltaY);
+      if (amount < 1 || Math.abs(e.deltaX) > amount) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const dir: 1 | -1 = e.deltaY < 0 ? 1 : -1;
+      const prev = bpmWheelTravel.current;
+      const sameGesture = prev && prev.dir === dir && e.timeStamp - prev.time < 180;
+      let pixels = sameGesture ? prev.pixels : 0;
+      const fine = e.deltaMode === 0 && amount < 24;
+      pixels = fine ? pixels + amount : 24;
+      const stepped = pixels >= 24;
+      bpmWheelTravel.current = { pixels: stepped ? pixels - 24 : pixels, dir, time: e.timeStamp };
+      if (!stepped) return;
+      if (rateActive) {
+        const nextRate = Math.max(rateMin, Math.min(rateMax, Math.round((playRate + dir * 0.05) * 100) / 100));
+        if (Math.abs(nextRate - playRate) > 1e-6) onPlayRateChange(nextRate);
+        return;
+      }
+      const step = e.shiftKey ? 5 : 1;
+      onBpmChange(Math.max(20, Math.min(360, Math.round(bpm) + dir * step)));
+    };
+    input.addEventListener("wheel", onWheel, { passive: false });
+    return () => input.removeEventListener("wheel", onWheel);
+  }, [bpm, hasSong, onBpmChange, onPlayRateChange, playRate, rateActive]);
 
   return (
     <div className="wb-editor-toolbar">
@@ -298,11 +330,12 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
               }
             >
               <input
+                ref={bpmInputRef}
                 id="bpmIn"
                 type="number"
                 min={20}
                 max={360}
-                step={0.5}
+                step={1}
                 readOnly={rateActive}
                 disabled={!hasSong}
                 value={displayBpm}
@@ -313,18 +346,6 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
                 onChange={(e) => {
                   if (rateActive) return;
                   onBpmChange(Math.max(20, Number(e.target.value) || 120));
-                }}
-                onWheel={(e) => {
-                  if (!hasSong) return;
-                  e.preventDefault();
-                  if (Math.abs(e.deltaY) < 1) return;
-                  if (rateActive) {
-                    stepPlayRate(e.deltaY < 0 ? 1 : -1);
-                    return;
-                  }
-                  const step = e.shiftKey ? 5 : 1;
-                  const dir = e.deltaY < 0 ? 1 : -1;
-                  onBpmChange(Math.max(20, Math.min(360, Math.round(bpm) + dir * step)));
                 }}
               />
               <button

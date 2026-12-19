@@ -185,6 +185,131 @@ function normalizeFormat(rawFormat) {
   return FORMAT_ALIASES[cleaned] || null;
 }
 
+const LARGE_SONG_BAR_THRESHOLD = 24;
+const MAX_DENSE_SLICE_BARS = 32;
+const MAX_SPARSE_PAYLOAD_BYTES = 48 * 1024;
+
+function buildSparseBarEntry(song, barIndex, cellsPerBar) {
+  const drums = Array.isArray(song.drums) ? song.drums : [];
+  const grid = Array.isArray(song.grid) ? song.grid : [];
+  const bar = Array.isArray(song.bars) ? song.bars[barIndex] : undefined;
+  const barBpm = song.barBpm && typeof song.barBpm === 'object' ? song.barBpm : {};
+  const bpmOverride = barBpm[String(barIndex + 1)];
+  const hits = {};
+  const baseCol = barIndex * cellsPerBar;
+
+  for (let di = 0; di < drums.length; di++) {
+    const lane = grid[di];
+    if (!Array.isArray(lane)) continue;
+    const drumHits = [];
+    for (let c = 0; c < cellsPerBar; c++) {
+      const state = lane[baseCol + c] ?? 0;
+      if (state !== 0) {
+        drumHits.push([c, state]);
+      }
+    }
+    if (drumHits.length > 0) {
+      hits[drums[di]] = drumHits;
+    }
+  }
+
+  const entry = { barIndex };
+  if (bpmOverride !== undefined && bpmOverride !== null) entry.bpm = bpmOverride;
+  if (bar && Array.isArray(bar.meter)) entry.meter = bar.meter;
+  if (Object.keys(hits).length > 0) entry.hits = hits;
+  if (bar && Array.isArray(bar.tuplets) && bar.tuplets.length > 0) entry.tuplets = bar.tuplets;
+  if (bar && bar.cellTechniques && typeof bar.cellTechniques === 'object' && Object.keys(bar.cellTechniques).length > 0) {
+    entry.cellTechniques = bar.cellTechniques;
+  }
+  if (bar && bar.sticking && typeof bar.sticking === 'object' && Object.keys(bar.sticking).length > 0) {
+    entry.sticking = bar.sticking;
+  }
+  return entry;
+}
+
+function formatSongForAgent(song, args = {}) {
+  if (!song || typeof song !== 'object' || !Array.isArray(song.grid) || !Array.isArray(song.drums)) {
+    return song;
+  }
+  const total = Number.isInteger(song.total)
+    ? song.total
+    : Array.isArray(song.bars)
+      ? song.bars.length
+      : 0;
+  if (total <= 0) {
+    return song;
+  }
+  const cellsPerBar = Number.isInteger(song.cellsPerBar) && song.cellsPerBar > 0 ? song.cellsPerBar : 16;
+  const hasStart = args.startBar !== undefined && args.startBar !== null;
+  const hasEnd = args.endBar !== undefined && args.endBar !== null;
+  if (hasStart && (!Number.isInteger(args.startBar) || args.startBar < 0)) {
+    throw new Error('startBar must be a non-negative integer');
+  }
+  if (hasEnd && (!Number.isInteger(args.endBar) || args.endBar < 0)) {
+    throw new Error('endBar must be a non-negative integer');
+  }
+  if (hasStart && hasEnd && args.endBar < args.startBar) {
+    throw new Error('endBar must be >= startBar');
+  }
+
+  const hasRange = hasStart || hasEnd;
+  const from = hasRange ? Math.max(0, Math.min(total - 1, hasStart ? args.startBar : 0)) : 0;
+  const to = hasRange ? Math.max(from, Math.min(total - 1, hasEnd ? args.endBar : total - 1)) : total - 1;
+  const span = to - from + 1;
+
+  if (hasRange) {
+    const wantsDense =
+      args.includeGrid === true || (args.includeGrid !== false && span <= MAX_DENSE_SLICE_BARS);
+    if (wantsDense) {
+      const slicedBars = Array.isArray(song.bars) ? song.bars.slice(from, to + 1) : [];
+      const slicedGrid = song.grid.map((lane) =>
+        Array.isArray(lane) ? lane.slice(from * cellsPerBar, (to + 1) * cellsPerBar) : [],
+      );
+      return {
+        ...song,
+        range: { startBar: from, endBar: to, total },
+        bars: slicedBars,
+        grid: slicedGrid,
+      };
+    }
+  } else if (
+    args.includeGrid === true ||
+    (args.includeGrid !== false && total <= LARGE_SONG_BAR_THRESHOLD)
+  ) {
+    return song;
+  }
+
+  const { grid: _omittedGrid, bars: _omittedBars, ...meta } = song;
+  const sparseBars = [];
+  let approxBytes = JSON.stringify(meta).length + 512;
+  let truncated = false;
+  let nextStartBar;
+
+  for (let barIndex = from; barIndex <= to; barIndex++) {
+    const entry = buildSparseBarEntry(song, barIndex, cellsPerBar);
+    const entrySize = JSON.stringify(entry).length + 1;
+    if (sparseBars.length > 0 && approxBytes + entrySize > MAX_SPARSE_PAYLOAD_BYTES) {
+      truncated = true;
+      nextStartBar = barIndex;
+      break;
+    }
+    sparseBars.push(entry);
+    approxBytes += entrySize;
+  }
+
+  return {
+    ...meta,
+    gridOmitted: true,
+    format: 'sparse-bars',
+    ...(hasRange ? { range: { startBar: from, endBar: to, total } } : {}),
+    ...(truncated ? { truncated: true, nextStartBar } : {}),
+    sparseBars,
+    hint: truncated
+      ? `Sparse output capped to stay within MCP limits; call get_song({ name, startBar: ${nextStartBar}, endBar: ${Math.min(to, nextStartBar + 31)} }) to read remaining bars.`
+      : 'Dense 2D grid omitted to fit MCP context limits. Every non-zero hit ([cell, state]), tuplet, technique, sticking, meter, and BPM override is preserved losslessly in sparseBars. Pass startBar/endBar (0-based) to inspect dense grid slices.',
+  };
+}
+
 function createToolRegistry({
   policy,
   requestApproval,
@@ -205,18 +330,22 @@ function createToolRegistry({
     },
     {
       name: 'get_song',
-      description: 'Read a song score (grid, bars, tuplets, tempo, review metadata) from the library.',
+      description: 'Read a song score (grid, bars, tuplets, tempo, review metadata) from the library. For songs > 24 bars, returns lossless compact sparseBars by default so large scores fit MCP context; pass 0-based startBar/endBar to read a dense grid slice.',
       category: 'read.library',
       inputSchema: {
         type: 'object',
         properties: {
           name: { type: 'string', description: 'Song name in the library' },
+          startBar: { type: 'integer', minimum: 0, description: 'Optional 0-based inclusive start bar index for slicing large scores' },
+          endBar: { type: 'integer', minimum: 0, description: 'Optional 0-based inclusive end bar index for slicing large scores' },
+          includeGrid: { type: 'boolean', description: 'Set true to force dense 2D grid output; defaults to false for >24-bar full reads' },
         },
         required: ['name'],
       },
       async handler(args) {
         const name = requireNonEmptyString(args.name, 'name');
-        return requireService(callBackend, 'callBackend')('/api/song?name=' + encodeURIComponent(name));
+        const song = await requireService(callBackend, 'callBackend')('/api/song?name=' + encodeURIComponent(name));
+        return formatSongForAgent(song, args);
       },
     },
     {
@@ -385,13 +514,13 @@ function createToolRegistry({
     },
     {
       name: 'edit_cells',
-      description: 'Edit drum grid cells in a bar through the workbench undoable command bus (respecting tuplet coverage).',
+      description: 'Directly edit drum grid cells in a bar of the active score through the undoable workbench command bus (respecting tuplet coverage; batch <= 25 edits per call).',
       category: 'editor.mutate',
       opCount: (args) => (Array.isArray(args?.edits) ? Math.max(1, args.edits.length) : 1),
       inputSchema: {
         type: 'object',
         properties: {
-          barIndex: { type: 'integer', minimum: 0 },
+          barIndex: { type: 'integer', minimum: 0, description: '0-based bar index' },
           edits: {
             type: 'array',
             minItems: 1,
@@ -400,7 +529,12 @@ function createToolRegistry({
               properties: {
                 drum: { type: 'string' },
                 cell: { type: 'integer', minimum: 0 },
-                state: { type: 'integer', minimum: 0, maximum: 14 },
+                state: {
+                  type: 'integer',
+                  minimum: 0,
+                  maximum: 14,
+                  description: '0=off, 1=normal, 2=ghost, 3=flam/grace, 4=double-32nd, 5=first-32nd, 6=second-32nd, 7-9=ghost-32nd, 10=accent, 11-13=accent-32nd, 14=roll',
+                },
               },
               required: ['drum', 'cell', 'state'],
             },

@@ -298,6 +298,10 @@ export const App: React.FC = () => {
     const raw = typeof localStorage !== "undefined" ? Number(localStorage.getItem("drumaio.sidebarWidth")) : NaN;
     return Number.isFinite(raw) && raw >= 200 && raw <= 440 ? raw : 248;
   });
+  const [rightPaneWidth, setRightPaneWidth] = useState<number>(() => {
+    const raw = typeof localStorage !== "undefined" ? Number(localStorage.getItem("drumaio.agentDockWidth")) : NaN;
+    return Number.isFinite(raw) && raw >= 300 && raw <= 720 ? raw : 390;
+  });
   const [importStep, setImportStep] = useState(8);
   const [drumKit, setDrumKit] = useState<DrumKitId>(() => {
     const raw = typeof localStorage !== "undefined" ? localStorage.getItem("drumaio.drumKit") : null;
@@ -570,23 +574,14 @@ export const App: React.FC = () => {
 
   const handleSelectDrumKit = useCallback((nextKit: DrumKitId) => {
     setDrumKit(nextKit);
+    setDrumVariants({});
     try {
       localStorage.setItem("drumaio.drumKit", nextKit);
+      localStorage.removeItem("drumaio.drumVariants");
     } catch {
       // ignore storage quota errors
     }
-    setDrumVariants((prev) => {
-      const cleaned: Record<string, string> = {};
-      for (const [k, v] of Object.entries(prev)) {
-        if (v && !v.startsWith("kit:")) cleaned[k] = v;
-      }
-      try {
-        localStorage.setItem("drumaio.drumVariants", JSON.stringify(cleaned));
-      } catch {
-        // ignore
-      }
-      return cleaned;
-    });
+    audioRef.current?.setVariants({});
     audioRef.current?.setDrumKit(nextKit, true);
   }, []);
 
@@ -637,6 +632,30 @@ export const App: React.FC = () => {
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
   }, [sidebarWidth]);
+
+  const startRightPaneResize = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = rightPaneWidth;
+    const dirSign = typeof document !== "undefined" && document.documentElement.dir === "rtl" ? 1 : -1;
+    const maxW = Math.min(720, Math.max(360, Math.round((window.innerWidth || 1280) * 0.6)));
+    let latestW = startW;
+    const onMove = (ev: PointerEvent) => {
+      latestW = Math.max(300, Math.min(maxW, Math.round(startW + dirSign * (ev.clientX - startX))));
+      setRightPaneWidth(latestW);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      try {
+        localStorage.setItem("drumaio.agentDockWidth", String(latestW));
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }, [rightPaneWidth]);
 
   const handleChangeTheme = useCallback((nextTheme: string) => {
     setThemeName(nextTheme);
@@ -3758,30 +3777,39 @@ export const App: React.FC = () => {
         </section>
 
         {(agentDockOpen || hasRightWidgets) && (
-          <aside className="wb-right-pane">
-            {hasRightWidgets && (
-              <OverlaySlot
-                slot="rightDock.widgets"
-                spec={activeSpec}
-                scope={overlayScope}
-                lang={lang}
-                onDispatchAction={dispatchOverlayAction}
-                onRunMacro={runOverlayMacro}
-                onUpdateState={updateOverlayState}
-                onRollbackLast={handleRollbackLastOverlay}
-                onResetSafe={handleResetSafeOverlay}
-              />
-            )}
-            {agentDockOpen && (
-              <AgentDock
-                lang={lang}
-                open={agentDockOpen}
-                onToggleOpen={() => setAgentDockOpen(false)}
-                uiState={uiState}
-                onUIStateChanged={setUIState}
-              />
-            )}
-          </aside>
+          <>
+            <div
+              className="wb-sidebar-resizer wb-right-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={tPair(lang, "调节 Agent 面板宽度", "Resize Agent dock")}
+              onPointerDown={startRightPaneResize}
+            />
+            <aside className="wb-right-pane" style={{ width: rightPaneWidth }}>
+              {hasRightWidgets && (
+                <OverlaySlot
+                  slot="rightDock.widgets"
+                  spec={activeSpec}
+                  scope={overlayScope}
+                  lang={lang}
+                  onDispatchAction={dispatchOverlayAction}
+                  onRunMacro={runOverlayMacro}
+                  onUpdateState={updateOverlayState}
+                  onRollbackLast={handleRollbackLastOverlay}
+                  onResetSafe={handleResetSafeOverlay}
+                />
+              )}
+              {agentDockOpen && (
+                <AgentDock
+                  lang={lang}
+                  open={agentDockOpen}
+                  onToggleOpen={() => setAgentDockOpen(false)}
+                  uiState={uiState}
+                  onUIStateChanged={setUIState}
+                />
+              )}
+            </aside>
+          </>
         )}
           </main>
         </div>

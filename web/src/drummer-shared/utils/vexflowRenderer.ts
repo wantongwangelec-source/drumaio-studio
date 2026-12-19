@@ -261,15 +261,33 @@ function collectStickingEntries(
       if (!key) continue;
       const idx = noteKeys.indexOf(key);
       const head = idx >= 0 ? note.noteHeads[idx] : undefined;
-      const glyph = head && heads.get("vf-" + head.getAttribute("id"));
-      if (!glyph) continue;
-      const code = (glyph.textContent ?? "").charCodeAt(0);
-      const width = HEAD_WIDTH[code] ?? 11.4;
-      const gx = Number(glyph.getAttribute("x"));
-      const gy = Number(glyph.getAttribute("y"));
-      if (!Number.isFinite(gx) || !Number.isFinite(gy)) continue;
+      const headId = head ? "vf-" + head.getAttribute("id") : null;
+      const glyph = headId ? heads.get(headId) : undefined;
+      let cx: number | undefined;
+      let gy: number | undefined;
+      if (glyph) {
+        const code = (glyph.textContent ?? "").charCodeAt(0);
+        const width = HEAD_WIDTH[code] ?? 11.4;
+        const gx = Number(glyph.getAttribute("x"));
+        const rawY = Number(glyph.getAttribute("y"));
+        if (Number.isFinite(gx) && Number.isFinite(rawY)) {
+          cx = gx + width / 2;
+          gy = rawY;
+        }
+      } else if (headId) {
+        const bell = svg.querySelector(`#${headId} .vf-technique-ride-bell`);
+        if (bell) {
+          const bx = Number(bell.getAttribute("data-x"));
+          const by = Number(bell.getAttribute("data-y"));
+          if (Number.isFinite(bx) && Number.isFinite(by)) {
+            cx = bx;
+            gy = by;
+          }
+        }
+      }
+      if (cx === undefined || gy === undefined) continue;
       const grace = Boolean(event.graceDrums?.some((g) => g.drum === d.drum));
-      items.push({ y: gy, hand, grace, cx: gx + width / 2 });
+      items.push({ y: gy, hand, grace, cx });
     }
     if (!items.length) continue;
     items.sort((a, b) => a.y - b.y);
@@ -328,10 +346,19 @@ function drawStickingEntries(
     bounds.bottom = Math.max(bounds.bottom, Math.ceil(maxBottom));
   }
 }
-const ABOVE_STAFF_TECHNIQUES: Partial<Record<DrumTechnique, string>> = {
-  "ride-bell": "M0 -3.5L4 0L0 3.5L-4 0Z",
-  "cymbal-choke": "M-3.2 0H3.2M0 -3.2V3.2",
-  "hihat-half": "M-3 0A3 3 0 1 1 3 0A3 3 0 1 1 -3 0M-4.2 3.8L4.2 -3.8",
+const ABOVE_STAFF_TECHNIQUES: Partial<
+  Record<DrumTechnique, { d: string; filled?: boolean; strokeWidth?: string }>
+> = {
+  // Drummer-aligned filled vertical apostrophe/comma choke mark (not '+').
+  "cymbal-choke": {
+    d: "M-1.35 -2.0C-1.35 -3.85 1.35 -3.85 1.35 -2.0L0.3 3.4L-0.3 3.4Z",
+    filled: true,
+  },
+  // Half-open hi-hat: open circle + diagonal slash (ø) matching open hi-hat stroke weight.
+  "hihat-half": {
+    d: "M-3 0A3 3 0 1 1 3 0A3 3 0 1 1 -3 0M-4 3.5L4 -3.5",
+    strokeWidth: "1.2",
+  },
 };
 
 function drawTechniqueMarks(
@@ -349,6 +376,7 @@ function drawTechniqueMarks(
     if (!map) continue;
     const box = getNoteVisualBox(note, heads, stems);
     for (const [key, technique] of map) {
+      if (technique === "ride-bell") continue;
       const index = note.getKeys().indexOf(key);
       const head = note.noteHeads[index];
       const glyph = head && heads.get("vf-" + head.getAttribute("id"));
@@ -362,18 +390,18 @@ function drawTechniqueMarks(
         marker.setAttribute("class", "vf-technique-snare-rimshot");
         marker.setAttribute("data-x", String(cx));
         marker.setAttribute("data-y", String(headY));
-        marker.setAttribute("d", "M-9 7L9 -7");
+        marker.setAttribute("d", "M-6.8 4.8L6.8 -4.8");
         marker.setAttribute("transform", `translate(${cx} ${headY})`);
         marker.setAttribute("fill", "none");
         marker.setAttribute("stroke", ink);
         marker.setAttribute("stroke-linecap", "round");
-        marker.setAttribute("stroke-width", "1.8");
+        marker.setAttribute("stroke-width", "1.45");
         marker.setAttribute("pointer-events", "none");
         svg.appendChild(marker);
         continue;
       }
-      const d = ABOVE_STAFF_TECHNIQUES[technique];
-      if (!d) continue;
+      const spec = ABOVE_STAFF_TECHNIQUES[technique];
+      if (!spec) continue;
       const anchorTop = Math.min(aboveTopByNote?.get(note) ?? Infinity, box?.topY ?? headY - 6);
       const cy = anchorTop - 7;
       aboveTopByNote?.set(note, cy - 4);
@@ -382,15 +410,119 @@ function drawTechniqueMarks(
       marker.setAttribute("class", `vf-technique-${technique}`);
       marker.setAttribute("data-x", String(cx));
       marker.setAttribute("data-y", String(cy));
-      marker.setAttribute("d", d);
+      marker.setAttribute("d", spec.d);
       marker.setAttribute("transform", `translate(${cx} ${cy})`);
-      marker.setAttribute("fill", "none");
-      marker.setAttribute("stroke", ink);
-      marker.setAttribute("stroke-linecap", "round");
-      marker.setAttribute("stroke-linejoin", "round");
-      marker.setAttribute("stroke-width", "1.4");
+      if (spec.filled) {
+        marker.setAttribute("fill", ink);
+        marker.setAttribute("stroke", "none");
+      } else {
+        marker.setAttribute("fill", "none");
+        marker.setAttribute("stroke", ink);
+        marker.setAttribute("stroke-linecap", "round");
+        marker.setAttribute("stroke-linejoin", "round");
+        marker.setAttribute("stroke-width", spec.strokeWidth ?? "1.4");
+      }
       marker.setAttribute("pointer-events", "none");
       svg.appendChild(marker);
+    }
+  }
+}
+
+/** Drummer-aligned Ride Bell: replace the Ride 'x' notehead directly with a filled parallelogram. */
+function replaceRideBellNoteHeads(
+  svg: SVGElement | null,
+  notes: StaveNote[],
+  ink: string,
+  ghostKeysByNote: Map<StaveNote, Set<string>>,
+) {
+  if (!svg || !notes.some((note) => techniqueMarksByNote.has(note))) return;
+  const headGroups = new Map(
+    Array.from(svg.querySelectorAll(".vf-notehead")).map((group) => [
+      group.getAttribute("id"),
+      group,
+    ]),
+  );
+  const stems = renderedStemsMap(svg);
+  for (const note of notes) {
+    const map = techniqueMarksByNote.get(note);
+    if (!map) continue;
+    const ghostSet = ghostKeysByNote.get(note);
+    const stemObj = (note as unknown as {
+      getStem?: () => { getAttribute?: (k: string) => string } | null;
+      getStemX?: () => number;
+    });
+    const stemId = stemObj.getStem?.()?.getAttribute?.("id");
+    const stemPath = stemId ? stems.get("vf-" + stemId) : null;
+    const stemX = stemObj.getStemX?.();
+
+    for (const [key, technique] of map) {
+      if (technique !== "ride-bell") continue;
+      const index = note.getKeys().indexOf(key);
+      const head = note.noteHeads[index];
+      const groupId = head ? "vf-" + head.getAttribute("id") : null;
+      const group = groupId ? headGroups.get(groupId) : undefined;
+      const glyph = group?.querySelector("text") ?? null;
+      if (!glyph) continue;
+      const code = (glyph.textContent ?? "").charCodeAt(0);
+      const width = HEAD_WIDTH[code] ?? 11.6;
+      const gx = Number(glyph.getAttribute("x"));
+      const gy = Number(glyph.getAttribute("y"));
+      if (!Number.isFinite(gx) || !Number.isFinite(gy)) continue;
+      const cx = gx + width / 2;
+      const cy = gy;
+      const isGhost = Boolean(ghostSet?.has(key));
+      const scale = isGhost ? GHOST_HEAD_SCALE : 1;
+      const pivotX =
+        isGhost &&
+        stemX !== undefined &&
+        Number.isFinite(stemX) &&
+        stemX >= cx - 7 &&
+        stemX <= cx + 7
+          ? stemX
+          : cx;
+      const raw: Array<[number, number]> = [
+        [cx - 3.6, cy - 4.0],
+        [cx + 6.0, cy - 4.0],
+        [cx + 3.6, cy + 4.0],
+        [cx - 6.0, cy + 4.0],
+      ];
+      const pts = raw
+        .map(([px, py]) => {
+          const sx = pivotX + (px - pivotX) * scale;
+          const sy = cy + (py - cy) * scale;
+          return `${Math.round(sx * 100) / 100},${Math.round(sy * 100) / 100}`;
+        })
+        .join(" ");
+      const poly = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+      poly.setAttribute("class", "vf-technique-ride-bell");
+      poly.setAttribute("data-x", cx.toFixed(2));
+      poly.setAttribute("data-y", cy.toFixed(2));
+      poly.setAttribute("points", pts);
+      poly.setAttribute("fill", isGhost ? GHOST_COLOR : ink);
+      poly.setAttribute("stroke", "none");
+      poly.setAttribute("pointer-events", "none");
+      if (group) {
+        group.removeChild(glyph);
+        group.appendChild(poly);
+      } else {
+        svg.appendChild(poly);
+      }
+
+      // Join upward stem cleanly into the parallelogram upper-right ink.
+      const stemMatch = stemPath?.getAttribute("d")?.match(STEM_PATH);
+      if (stemPath && stemMatch) {
+        const y1 = Number(stemMatch[2]);
+        const y2 = Number(stemMatch[4]);
+        if (
+          Number.isFinite(y1) &&
+          Number.isFinite(y2) &&
+          y2 < y1 &&
+          Math.abs(y1 - (cy - 4.2 * scale)) < 1.5
+        ) {
+          const joinedY = Number((cy - 2.6 * scale).toFixed(3));
+          stemPath.setAttribute("d", `M${stemMatch[1]} ${joinedY}L${stemMatch[3]} ${stemMatch[4]}`);
+        }
+      }
     }
   }
 }
@@ -587,7 +719,7 @@ function drawGraceNotes(
       const headY = Number(head.getAttribute("y"));
       if (!Number.isFinite(headX) || !Number.isFinite(headY)) continue;
 
-      // Pure SVG vector acciaccatura (tilted small notehead + stem + flag + slash + subtle slur)
+      // Pure SVG vector acciaccatura (tilted small notehead + stem + flag + stem slash, no slur)
       // rendered strictly in `ink` on the exact parent drum pitch line (never U+266A emoji fallback).
       const gx = Math.max(left + 3.1, headX - 8.2);
       const sx = gx + 2.5;
@@ -641,23 +773,10 @@ function drawGraceNotes(
       slash.setAttribute("stroke-width", "1.15");
       slash.setAttribute("stroke-linecap", "round");
 
-      const slurTargetX = Math.max(gx + 3.2, headX + 1.6);
-      const slur = document.createElementNS("http://www.w3.org/2000/svg", "path");
-      slur.setAttribute("class", "vf-grace-slur");
-      slur.setAttribute(
-        "d",
-        `M${(gx + 0.8).toFixed(2)} ${(headY + 3.1).toFixed(2)}Q${((gx + 0.8 + slurTargetX) / 2).toFixed(2)} ${(headY + 5.7).toFixed(2)} ${slurTargetX.toFixed(2)} ${(headY + 2.8).toFixed(2)}`,
-      );
-      slur.setAttribute("fill", "none");
-      slur.setAttribute("stroke", ink);
-      slur.setAttribute("stroke-width", "0.95");
-      slur.setAttribute("stroke-linecap", "round");
-
       group.appendChild(ellipse);
       group.appendChild(stem);
       group.appendChild(flag);
       group.appendChild(slash);
-      group.appendChild(slur);
       svg.appendChild(group);
     }
   }
@@ -910,12 +1029,20 @@ export function renderBarNotation(
   return metrics;
 }
 
-function fitNotationHeight(svg: SVGSVGElement | null, width: number, height: number, bounds: VerticalBounds) {
+function fitNotationHeight(
+  svg: SVGSVGElement | null,
+  width: number,
+  height: number,
+  bounds: VerticalBounds,
+  lockInlineAspectRatio = true,
+) {
   if (!svg || (bounds.top === 0 && bounds.bottom === height)) return;
   svg.setAttribute("viewBox", `0 ${bounds.top} ${width} ${bounds.bottom - bounds.top}`);
-  // Keep the card height and the grid's horizontal note alignment while fitting annotations.
+  // Keep horizontal note/measure alignment exact while fitting annotations vertically.
   svg.setAttribute("preserveAspectRatio", "none");
-  svg.style.aspectRatio = `${width} / ${height}`;
+  if (lockInlineAspectRatio) {
+    svg.style.aspectRatio = `${width} / ${height}`;
+  }
 }
 
 function createNotationSurface(container: HTMLElement, width: number, height: number) {
@@ -997,6 +1124,10 @@ export function renderScoreSystem(
 ): BarNotationMetrics[] {
   container.replaceChildren();
   const { ctx, svg } = createNotationSurface(container, options.width, options.height);
+  // Always map 0..options.width to 100% of the system box so centered staves and measure hitboxes align 1:1.
+  if (svg) {
+    svg.setAttribute("preserveAspectRatio", "none");
+  }
   const bounds: VerticalBounds = { top: 0, bottom: options.height };
   let x = SCORE_SYSTEM_INSET;
   let maxStaffBottom = 0;
@@ -1051,7 +1182,7 @@ export function renderScoreSystem(
       drawStickingEntries(group, columns, rowTopY, "#1f1e1b", bounds);
     }
   }
-  fitNotationHeight(svg, options.width, options.height, bounds);
+  fitNotationHeight(svg, options.width, options.height, bounds, false);
   return metrics;
 }
 
@@ -1159,6 +1290,7 @@ export function renderScoreLegend(container: HTMLElement, entries: ScoreLegendEn
   drawOpenHiHats(svg, openHiHats, "#302f2b", bounds, aboveTopByNote);
   drawAccents(svg, accentNotes, "#302f2b", bounds, aboveTopByNote, belowBottomByNote);
   drawGraceNotes(svg, notes, "#302f2b", 1, bounds);
+  replaceRideBellNoteHeads(svg, notes, "#302f2b", ghosts);
   fitNotationHeight(svg, width, height, bounds);
 }
 
@@ -1532,6 +1664,7 @@ function drawBarNotation(
   }
 
   drawGraceNotes(svgGroup, renderedNotes, inkColor, stave.getX() + 1, bounds);
+  replaceRideBellNoteHeads(svgGroup, renderedNotes, inkColor, ghostKeysByNote);
   if (renderedNotesOut) renderedNotesOut.push(...renderedNotes);
 
   const anchors: BarNotationAnchor[] = opticalPositions.size ? Array.from(opticalPositions, ([cell, x]) => ({ cell, x })) : Array.from(anchorBuckets.entries())

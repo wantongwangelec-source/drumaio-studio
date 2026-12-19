@@ -965,3 +965,62 @@ process.exit(1);
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('local-cli system prompt tells external CLIs they can directly edit scores via Drumaio MCP without file/shell tools', async () => {
+  const { createAgentSettings } = require('../desktop/agent-settings.cjs');
+  const { createAgentRuntime } = require('../desktop/agent-runtime.cjs');
+  const root = await mkdtemp(join(tmpdir(), 'drumaio-agent-sysprompt-'));
+  const dataRoot = join(root, 'data');
+  const codeRoot = join(root, 'code');
+  await mkdir(dataRoot, { recursive: true });
+  await mkdir(join(codeRoot, 'desktop'), { recursive: true });
+  await writeFile(join(codeRoot, 'desktop', 'mcp-stdio.cjs'), '// stub');
+
+  const capturePath = join(root, 'sysprompt.json');
+  const fakeClaude = await writeFakeCli(
+    root,
+    'fake-claude-sysprompt',
+    `const fs = require('node:fs');
+fs.writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify({ argv: process.argv.slice(2) }));
+process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok' }) + '\\n');
+`,
+  );
+
+  try {
+    const agentSettings = createAgentSettings({ dataRoot, safeStorage: createMockSafeStorage() });
+    await agentSettings.write({
+      provider: 'local-cli',
+      cliPreset: 'claude',
+      cliCommand: fakeClaude,
+      cliArgs: '',
+      activeSkills: [],
+    });
+
+    const runtime = createAgentRuntime({
+      agentSettings,
+      toolRegistry: { listTools: () => [], callTool: async () => ({}) },
+      skillsManager: { readSkill: async () => null },
+      mcpServer: {
+        getStatus: () => ({ running: true, url: 'http://127.0.0.1:43223/mcp', token: 'tok' }),
+        start: async () => {},
+      },
+      codeRoot,
+      dataRoot,
+    });
+
+    await runtime.sendMessage({ runId: 'sysprompt-1', text: 'Edit bar 1' });
+    const captured = JSON.parse(await readFile(capturePath, 'utf8'));
+    const sysIdx = captured.argv.indexOf('--append-system-prompt');
+    assert.ok(sysIdx >= 0);
+    const sysPrompt = captured.argv[sysIdx + 1];
+    assert.match(sysPrompt, /edit_cells/);
+    assert.match(sysPrompt, /edit_tuplet/);
+    assert.match(sysPrompt, /save_current_song/);
+    assert.match(sysPrompt, /startBar/);
+    assert.match(sysPrompt, /patch_ui_spec/);
+    assert.doesNotMatch(sysPrompt, /preview_ui_patch|apply_ui_patch/);
+    assert.match(sysPrompt, /no filesystem|shell tools are not needed/i);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

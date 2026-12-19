@@ -768,6 +768,9 @@ function formatVariantLabel(
   return `${entry.id}${entry.origin === "user" ? " ★" : ""}`;
 }
 
+const EMPTY_DRUM_VARIANTS: Record<string, string> = {};
+const EMPTY_DRUM_MIX: DrumMixMap = {};
+
 export const DrumSoundsPanel: React.FC<{
   lang: Lang;
   drums?: string[];
@@ -784,8 +787,8 @@ export const DrumSoundsPanel: React.FC<{
   lang,
   drums = ALL_DRUMS,
   drumKit = "rock",
-  drumVariants = {},
-  drumMix = {},
+  drumVariants = EMPTY_DRUM_VARIANTS,
+  drumMix = EMPTY_DRUM_MIX,
   onSelectDrumKit,
   onResetKitVariants,
   onSelectVariant,
@@ -808,8 +811,17 @@ export const DrumSoundsPanel: React.FC<{
     });
   }, []);
 
+  const drumVariantsKey = Object.entries(drumVariants)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join("|");
+
+  useEffect(() => {
+    setLocalSelected((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+  }, [drumKit, drumVariantsKey]);
+
   const hasMixedOverrides = drums.some((d) => {
-    const v = drumVariants[d];
+    const v = localSelected[d] ?? drumVariants[d];
     return Boolean(v && v !== `kit:${drumKit}`);
   });
   const hasMixOverrides = Object.keys(drumMix).length > 0;
@@ -850,7 +862,10 @@ export const DrumSoundsPanel: React.FC<{
               label: localizedDrumKit(lang, kitId, DRUM_KIT_LABELS[kitId]),
             }))}
             onChange={(next) => {
-              if (isDrumKitId(next)) onSelectDrumKit?.(next);
+              if (isDrumKitId(next)) {
+                setLocalSelected({});
+                onSelectDrumKit?.(next);
+              }
             }}
           />
           {onPreviewKitGroove && (
@@ -860,7 +875,14 @@ export const DrumSoundsPanel: React.FC<{
             </Button>
           )}
           {hasMixedOverrides && onResetKitVariants && (
-            <Button size="md" variant="ghost" onClick={onResetKitVariants}>
+            <Button
+              size="md"
+              variant="ghost"
+              onClick={() => {
+                setLocalSelected({});
+                onResetKitVariants();
+              }}
+            >
               {tPair(lang, "恢复整套", "Reset to Kit")}
             </Button>
           )}

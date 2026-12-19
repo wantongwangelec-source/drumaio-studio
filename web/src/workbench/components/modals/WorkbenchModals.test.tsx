@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { studioApi } from "../../api/client";
@@ -620,4 +621,118 @@ it("exposes per-drum volume & color mix in DrumSoundsPanel, played-note cursor o
   expect(document.querySelector("#updateRestart")?.textContent).toBe("重启更新");
   expect(document.querySelector("#updateCheck")?.textContent).toBe("检测更新");
   settingsView.unmount();
+});
+
+it("keeps performance score SVGs full-width with preserveAspectRatio=none, aligns grid cursor to noteheads, and clicks the nearest bar/cell accurately", () => {
+  const song = performanceSong(4);
+  song.drums = ["Hi-Hat Open", "Snare", "Kick"];
+  song.grid = [Array(64).fill(0), Array(64).fill(0), Array(64).fill(0)];
+  song.grid[0][4] = 1; // bar 1 beat 2 open hi-hat
+  song.grid[1][16 + 4] = 1; // bar 2 beat 2 snare
+  song.grid[2][48 + 0] = 1; // bar 4 beat 1 kick
+  song.barBpm = { "2": 132 }; // triggers fitNotationHeight on this system
+  const onPlayback = vi.fn();
+
+  render(
+    <PerformanceModal
+      lang="en"
+      song={song}
+      naturalSpacing={false}
+      initialBar={0}
+      initialCell={0}
+      onPlayback={onPlayback}
+      onSystemBreakChange={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+
+  const svg = document.querySelector(".wb-print-system svg") as SVGSVGElement;
+  expect(svg).toBeInTheDocument();
+  expect(svg.getAttribute("preserveAspectRatio")).toBe("none");
+  // Must not inline-override aspectRatio so CSS --score-system-aspect stays uniform across all rows.
+  expect(svg.style.aspectRatio).toBe("");
+
+  // Clicking bar 4 near beat 1 selects bar 4 (index 3) and updates the active bar indicator.
+  const bar4Btn = document.querySelector('[data-performance-bar="3"]') as HTMLButtonElement;
+  expect(bar4Btn).toBeInTheDocument();
+  const hostDiv = svg.parentElement!;
+  vi.spyOn(hostDiv, "getBoundingClientRect").mockReturnValue({
+    left: 100,
+    top: 0,
+    right: 1180,
+    bottom: 104,
+    width: 1080,
+    height: 104,
+    x: 100,
+    y: 0,
+    toJSON: () => ({}),
+  });
+  // Bar 4 starts at x = 904 (noteStartX = 916, cell 0 center ≈ 924.06 -> clientX ≈ 940; cell 1 center ≈ 940.19 -> clientX ≈ 955).
+  fireEvent.click(bar4Btn, { detail: 1, clientX: 940 });
+  expect(bar4Btn).toHaveAttribute("aria-pressed", "true");
+  expect((document.querySelector("#performanceBarIndex") as HTMLInputElement).value).toBe("4");
+
+  const cursor = document.querySelector(".wb-performance-cursor") as HTMLSpanElement;
+  const cell0LeftPct = Number.parseFloat(cursor.style.left);
+  expect(cell0LeftPct).toBeCloseTo((924.0625 * 100) / SCORE_SYSTEM_WIDTH, 1);
+
+  // Clicking cell 1's center advances cursor precisely to cell 1's notehead center.
+  fireEvent.click(bar4Btn, { detail: 1, clientX: 955 });
+  const cell1LeftPct = Number.parseFloat(cursor.style.left);
+  expect(cell1LeftPct).toBeGreaterThan(cell0LeftPct + 1);
+  expect(cell1LeftPct).toBeCloseTo((940.1875 * 100) / SCORE_SYSTEM_WIDTH, 1);
+});
+
+it("syncs every individual drum row (including prior kit and custom overrides) when switching the full drum kit", async () => {
+  vi.spyOn(studioApi, "listSoundCatalog").mockResolvedValue({
+    kits: ["rock", "jazz", "funk"],
+    sounds: {
+      Kick: [
+        { id: "kit:rock", origin: "builtin" },
+        { id: "kit:jazz", origin: "builtin" },
+        { id: "kit:funk", origin: "builtin" },
+        { id: "custom-kick.wav", origin: "user" },
+      ],
+      Snare: [
+        { id: "kit:rock", origin: "builtin" },
+        { id: "kit:jazz", origin: "builtin" },
+        { id: "kit:funk", origin: "builtin" },
+      ],
+    },
+  });
+
+  function Harness() {
+    const [kit, setKit] = useState<"rock" | "jazz" | "funk">("rock");
+    const [variants, setVariants] = useState<Record<string, string>>({ Kick: "custom-kick.wav" });
+    return (
+      <DrumSoundsPanel
+        lang="en"
+        drums={["Kick", "Snare"]}
+        drumKit={kit}
+        drumVariants={variants}
+        onSelectDrumKit={(next) => {
+          setKit(next as "rock" | "jazz" | "funk");
+          setVariants({});
+        }}
+        onResetKitVariants={() => setVariants({})}
+        onSelectVariant={(drum, v) => setVariants((prev) => ({ ...prev, [drum]: v }))}
+        onPreviewDrum={vi.fn()}
+      />
+    );
+  }
+
+  render(<Harness />);
+  await act(async () => {});
+
+  // Override Snare individually to Jazz while Kick already has custom-kick.wav
+  fireEvent.change(document.querySelector("#drumVariant_Snare")!, { target: { value: "kit:jazz" } });
+  expect((document.querySelector("#drumVariant_Snare") as HTMLSelectElement).value).toBe("kit:jazz");
+  expect((document.querySelector("#drumVariant_Kick") as HTMLSelectElement).value).toBe("custom-kick.wav");
+  expect(screen.getByText("Mixed")).toBeVisible();
+
+  // Switch the full drum kit preset to Funk -> BOTH Kick (custom) and Snare (localSelected kit:jazz) sync to kit:funk
+  fireEvent.change(document.querySelector("#drumKitSelect")!, { target: { value: "funk" } });
+  expect((document.querySelector("#drumVariant_Kick") as HTMLSelectElement).value).toBe("kit:funk");
+  expect((document.querySelector("#drumVariant_Snare") as HTMLSelectElement).value).toBe("kit:funk");
+  expect(screen.queryByText("Mixed")).not.toBeInTheDocument();
 });

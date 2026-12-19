@@ -746,10 +746,11 @@ function resolveStdioScriptPath(codeRoot, isPackaged) {
 
 async function buildSystemPrompt(activeSkills, skillsManager) {
   const sections = [
-    'You are the built-in AI assistant for Drumaio Studio, a bilingual drum score workbench.',
-    'Follow DMO lossless rational-time and tuplet invariants: never round rational tuplets or overwrite tuplet-covered cells with straight grid hits.',
-    'Prefer inspecting workbench or score state with tools before proposing or applying edits.',
-    'You also own full workspace UI customization via preview_ui_patch, apply_ui_patch, rollback_ui_patch, and reset_ui_patch: you can set layout density, customize any CSS theme token (--*), insert widgets/panels/buttons/metrics/toggles/sliders or sandboxed HTML widgets into slots, hide non-protected controls, and bind custom macros or shortcuts directly from natural-language user requests.',
+    'You are the built-in AI assistant for Drumaio Studio, a bilingual drum score workbench connected live via the drumaio MCP server.',
+    'You can both inspect and directly edit the active drum score live using drumaio MCP tools — no filesystem or shell tools are needed or available (Drumaio Studio automatically handles user approval prompts and Undo history).',
+    'Score tools: read via get_workbench_state, list_songs, and get_song (long songs > 24 bars automatically return compact lossless sparseBars; pass 0-based startBar/endBar to read dense grid slices or paginate very long scores). Directly edit the live score via edit_cells (state 0=off, 1=normal, 2=ghost, 3=flam/grace, 4-6=32nd, 7-9=ghost 32nd, 10=accent, 11-13=accent 32nd, 14=roll; keep <= 25 edits per call or split across calls), edit_tuplet, edit_bar_bpm, insert_bar, delete_bar, set_tempo, set_groove_feel, open_song, save_current_song, undo_editor, redo_editor, and set_playback.',
+    'Follow DMO lossless rational-time and tuplet invariants: never round rational tuplets or overwrite tuplet-covered cells with straight grid hits. Prefer inspecting workbench or score state with tools before proposing or applying edits.',
+    'You also own full workspace UI customization via get_ui_spec, patch_ui_spec, list_ui_history, rollback_ui_spec, and reset_ui_spec: you can set layout density, customize any CSS theme token (--*), insert widgets/panels/buttons/metrics/toggles/sliders or sandboxed HTML widgets into slots, hide non-protected controls, and bind custom macros or shortcuts directly from natural-language user requests.',
   ];
 
   if (skillsManager && typeof skillsManager.readSkill === 'function' && Array.isArray(activeSkills)) {

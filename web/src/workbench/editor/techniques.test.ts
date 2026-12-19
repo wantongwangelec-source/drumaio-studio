@@ -62,8 +62,8 @@ it("draws technique marks and dynamics in the shared SVG", () => {
   );
   const rimshot = host.querySelector(".vf-technique-snare-rimshot");
   expect(rimshot).not.toBeNull();
-  expect(rimshot?.getAttribute("d")).toBe("M-9 7L9 -7");
+  expect(rimshot?.getAttribute("d")).toBe("M-6.8 4.8L6.8 -4.8");
   expect(rimshot?.getAttribute("stroke-linecap")).toBe("round");
-  expect(rimshot?.getAttribute("stroke-width")).toBe("1.8");
+  expect(rimshot?.getAttribute("stroke-width")).toBe("1.45");
   expect(host.querySelector(".vf-dynamics-cresc")).not.toBeNull();
 });

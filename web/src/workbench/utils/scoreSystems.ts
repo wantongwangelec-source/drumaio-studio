@@ -73,10 +73,15 @@ export function paginateScore(systems: ScoreMeasure[][], orientation: PrintOrien
 }
 
 export function scoreCursorX(bar: ScoreMeasure, metrics: BarNotationMetrics, barIndex: number, cell: number): number {
-  const progress = ((barIndex - bar.startBar) * metrics.cellsPerBar + cell) / (bar.endBar - bar.startBar + 1);
+  const measureCount = bar.endBar - bar.startBar + 1;
+  const progress = ((barIndex - bar.startBar) * metrics.cellsPerBar + cell) / measureCount;
   const anchors = metrics.anchors;
   if (metrics.spacingMode === "grid" || anchors.length === 0) {
-    return metrics.noteStartX + (metrics.noteEndX - metrics.noteStartX) * progress / metrics.cellsPerBar;
+    // In grid mode, single-bar noteheads are centered at (subdivision + 0.5) * cellW.
+    const centered = measureCount === 1 && metrics.spacingMode === "grid"
+      ? Math.min(metrics.cellsPerBar, progress + 0.5)
+      : progress;
+    return metrics.noteStartX + (metrics.noteEndX - metrics.noteStartX) * centered / metrics.cellsPerBar;
   }
   let previous = { cell: 0, x: metrics.noteStartX };
   for (const current of [...anchors, { cell: metrics.cellsPerBar, x: metrics.noteEndX }]) {

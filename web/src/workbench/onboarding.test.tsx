@@ -186,14 +186,15 @@ describe("Interactive Step-by-Step Onboarding Tutorial", () => {
     await waitFor(() => expect(container.querySelector("#shortcutsBtn")).toBeInTheDocument());
     expect(container.querySelector("#onboardingTour")).toBeNull();
 
-    // Manually open Help menu -> click Guided Tour
+    // Manually click Help -> opens Shortcuts modal directly (no dropdown submenu) -> click Guided Tour
     fireEvent.click(container.querySelector("#shortcutsBtn")!);
-    const tourMenuItem = await waitFor(() => {
-      const el = document.querySelector("#helpGuidedTour");
+    expect(document.querySelector("#helpMenu")).toBeNull();
+    const tourStartBtn = await waitFor(() => {
+      const el = document.querySelector("#shortcutsStartTourBtn");
       expect(el).not.toBeNull();
       return el as HTMLElement;
     });
-    fireEvent.click(tourMenuItem);
+    fireEvent.click(tourStartBtn);
 
     // Step 1: Import & Create on Home screen (no bar cards yet)
     await waitFor(() => expect(container.querySelector("#onboardingTour")).toBeInTheDocument());

@@ -272,12 +272,10 @@ export class WorkbenchAudioEngine {
     return override && (!technique || override.startsWith("kit:")) ? override : `kit:${this.drumKit}`;
   }
 
-  setDrumKit(kit: DrumKitId, clearKitOverrides = true): void {
+  setDrumKit(kit: DrumKitId, clearOverrides = true): void {
     this.drumKit = kit;
-    if (clearKitOverrides) {
-      for (const [drum, v] of Object.entries(this.variants)) {
-        if (!v || v.startsWith("kit:")) delete this.variants[drum];
-      }
+    if (clearOverrides) {
+      this.variants = {};
     }
     this.sampleBuffers.clear();
   }

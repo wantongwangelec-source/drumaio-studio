@@ -146,6 +146,9 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
     [dynamics, barIndex, cellsPerBar, timeSignature],
   );
   const isPlayingBar = playingCell !== null;
+  const hasBpmOverride = typeof barBpm === "number" && Number.isFinite(barBpm);
+  const bpmInputRef = useRef<HTMLInputElement>(null);
+  const bpmWheelTravel = useRef<{ pixels: number; dir: number; time: number } | null>(null);
   const showMeterSign = barIndex === 0 || (prevTimeSignature != null && !sameMeter(timeSignature, prevTimeSignature));
   const isLastBar = typeof totalBars === "number" ? barIndex === totalBars - 1 : false;
   const displayBarNum = barMeta.bar ?? barIndex + 1;
@@ -184,6 +187,32 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
       playbackRate: video?.playbackRate ?? playRate,
     });
   }
+
+  useEffect(() => {
+    const input = bpmInputRef.current;
+    if (!input) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey) return;
+      const amount = Math.abs(e.deltaY);
+      if (amount < 1 || Math.abs(e.deltaX) > amount) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const dir = e.deltaY < 0 ? 1 : -1;
+      const prev = bpmWheelTravel.current;
+      const sameGesture = prev && prev.dir === dir && e.timeStamp - prev.time < 180;
+      let pixels = sameGesture ? prev.pixels : 0;
+      const fine = e.deltaMode === 0 && amount < 24;
+      pixels = fine ? pixels + amount : 24;
+      const stepped = pixels >= 24;
+      bpmWheelTravel.current = { pixels: stepped ? pixels - 24 : pixels, dir, time: e.timeStamp };
+      if (!stepped) return;
+      const base = typeof barBpm === "number" && Number.isFinite(barBpm) ? barBpm : globalBpm;
+      const next = Math.max(20, Math.min(360, Math.round(base) + dir));
+      onBarBpmChange(barIndex, next);
+    };
+    input.addEventListener("wheel", onWheel, { passive: false });
+    return () => input.removeEventListener("wheel", onWheel);
+  }, [barBpm, barIndex, globalBpm, onBarBpmChange]);
 
   const handleGridCellChange = useCallback(
     (di: number, ci: number, st: CellState) => onCellChange(barIndex, di, ci, st),
@@ -250,6 +279,7 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
                   lang={lang}
                   meter={timeSignature}
                   hasOverride={hasMeterOverride}
+                  className={hasMeterOverride ? "is-override" : ""}
                   triggerClassName={`wb-bar-meter-btn ${hasMeterOverride ? "is-override" : ""}`.trim()}
                   ariaLabel={tPair(
                     lang,
@@ -263,14 +293,18 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
                   {meterLabel(timeSignature)}
                 </MeterPopover>
               )}
-              <label className="wb-field" title={tPair(lang, "小节 BPM", "Bar BPM")}>
+              <label
+                className={`wb-field wb-bar-bpm-field ${hasBpmOverride ? "is-override" : ""}`.trim()}
+                title={tPair(lang, "小节 BPM（滚轮 ±1 BPM）", "Bar BPM (wheel ±1 BPM)")}
+              >
                 <input
+                  ref={bpmInputRef}
                   type="number"
-                  className="wb-bar-bpm-input"
+                  className={`wb-bar-bpm-input ${hasBpmOverride ? "is-override" : ""}`.trim()}
                   aria-label={tPair(lang, `第 ${barIndex + 1} 小节 BPM`, `Bar ${barIndex + 1} BPM`)}
                   min={20}
                   max={360}
-                  step={0.5}
+                  step={1}
                   placeholder={String(globalBpm)}
                   value={barBpm ?? ""}
                   onChange={(e) => {

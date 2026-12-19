@@ -203,7 +203,9 @@ describe("Owned UI Primitives (Shadcn pattern + @base-ui/react)", () => {
     expect(checkedCheck?.querySelector("svg")).toBeInTheDocument();
   });
 
-  it("TopBar Help menu uses styled wb-context-item / wb-context-label classes matching ContextMenu", async () => {
+  it("TopBar Help button opens ShortcutsModal directly without a dropdown submenu", () => {
+    const onOpenShortcuts = vi.fn();
+    const onStartTour = vi.fn();
     render(
       <TooltipProvider delay={0}>
         <TopBar
@@ -212,21 +214,17 @@ describe("Owned UI Primitives (Shadcn pattern + @base-ui/react)", () => {
           updateState={{ status: "idle", currentVersion: "0.3.2", canInstall: false }}
           onToggleSidebar={vi.fn()}
           onOpenSettings={vi.fn()}
-          onOpenShortcuts={vi.fn()}
-          onStartTour={vi.fn()}
+          onOpenShortcuts={onOpenShortcuts}
+          onStartTour={onStartTour}
         />
       </TooltipProvider>,
     );
 
-    fireEvent.click(document.getElementById("shortcutsBtn")!);
-    const menu = await screen.findByRole("menu");
-    const items = [...menu.querySelectorAll('[role="menuitem"]')];
-    expect(items.length).toBe(2);
-    for (const item of items) {
-      expect(item).toHaveClass("wb-context-item");
-      expect(item).not.toHaveClass("wb-ctx-item");
-      expect(item.querySelector(".wb-context-label")).toBeInTheDocument();
-    }
+    const helpBtn = document.getElementById("shortcutsBtn")!;
+    expect(helpBtn).not.toHaveAttribute("aria-haspopup", "menu");
+    fireEvent.click(helpBtn);
+    expect(onOpenShortcuts).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("ui.css and workbench.css prevent white-on-white hover states and keep dropdown chevrons padded from right edges", () => {

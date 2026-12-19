@@ -145,7 +145,12 @@ export const PerformanceScoreSystem = memo(function PerformanceScoreSystem({
                   if (!event.detail || !rect?.width || !render) return onSelectBar(bar, 0);
                   const px = (event.clientX - rect.left) * SCORE_SYSTEM_WIDTH / rect.width;
                   let cell = 0;
-                  while (cell + 1 < render.cellsPerBar && scoreCursorX(measure, render, bar, cell + 1) <= px) cell++;
+                  while (
+                    cell + 1 < render.cellsPerBar &&
+                    (scoreCursorX(measure, render, bar, cell) + scoreCursorX(measure, render, bar, cell + 1)) / 2 <= px
+                  ) {
+                    cell++;
+                  }
                   onSelectBar(bar, cell);
                 }}
               />;

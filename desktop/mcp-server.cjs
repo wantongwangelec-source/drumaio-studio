@@ -188,7 +188,7 @@ function createMcpServer({
         }
         try {
           const result = await toolRegistry.callTool(name, params?.arguments || {}, { source: 'mcp' });
-          const text = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
+          const text = typeof result === 'string' ? result : JSON.stringify(result);
           return {
             content: [{ type: 'text', text: text ?? 'null' }],
           };

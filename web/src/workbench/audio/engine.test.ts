@@ -132,10 +132,15 @@ it("falls back to a sample once, caches the decoded buffer, and invalidates the 
   expect(audio.clock.decodeAudioData).toHaveBeenCalledTimes(1);
 
   engine.setVariants({ Kick: "custom.wav", Snare: "kit:rock" });
+  // Switching the full drum kit with clearOverrides=false preserves saved overrides (startup hydration)
+  engine.setDrumKit("jazz", false);
+  await engine.loadSample("Kick");
+  expect(fetch).toHaveBeenCalledWith("/api/sound?drum=Kick&variant=custom.wav");
+  // Switching the full drum kit with clearOverrides=true syncs EVERY drum (including custom overrides) to the new kit
   engine.setDrumKit("rock-studio", true);
   await engine.loadSample("Kick");
   await engine.loadSample("Snare");
-  expect(fetch).toHaveBeenCalledWith("/api/sound?drum=Kick&variant=custom.wav");
+  expect(fetch).toHaveBeenCalledWith("/api/sound?drum=Kick&variant=kit%3Arock-studio&layer=normal");
   expect(fetch).toHaveBeenCalledWith("/api/sound?drum=Snare&variant=kit%3Arock-studio&layer=normal");
   engine.setSoundVariant("Kick", "");
   expect(fetch).toHaveBeenLastCalledWith("/api/sound?drum=Kick&variant=kit%3Arock-studio&layer=normal");

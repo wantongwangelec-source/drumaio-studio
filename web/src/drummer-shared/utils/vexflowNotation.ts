@@ -45,6 +45,8 @@ const NOTE_TOKENS: VexflowDurationToken[] = [
   { base: 2, dots: 0, units32: 16 },
   { base: 4, dots: 1, units32: 12 },
   { base: 4, dots: 0, units32: 8 },
+  // Matches Drummer: a solo second-32nd hit on a beat fills the remaining 7 units cleanly without a stray 32nd rest.
+  { base: 8, dots: 2, units32: 7 },
   { base: 8, dots: 1, units32: 6 },
   { base: 8, dots: 0, units32: 4 },
   { base: 16, dots: 1, units32: 3 },

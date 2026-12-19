@@ -1,9 +1,8 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { Bot, Compass, HelpCircle, Keyboard, PanelLeftOpen, Settings } from "lucide-react";
+import React from "react";
+import { Bot, HelpCircle, PanelLeftOpen, Settings } from "lucide-react";
 import type { UpdateState } from "../api/desktopBridge";
 import { tPair, tr, type Lang } from "../i18n";
-import { Button, Kbd, Separator, UiTooltip, usePortalContainer } from "../ui";
+import { Button, Separator, UiTooltip } from "../ui";
 
 export interface TopBarProps {
   lang: Lang;
@@ -26,7 +25,6 @@ export const TopBar: React.FC<TopBarProps> = React.memo(function TopBar({
   sidebarOpen,
   agentOpen = false,
   updateState,
-  hiddenControls = [],
   extraSlot,
   onToggleSidebar,
   onToggleAgent,
@@ -35,102 +33,12 @@ export const TopBar: React.FC<TopBarProps> = React.memo(function TopBar({
   onOpenShortcuts,
   onStartTour,
 }) {
-  const [helpOpen, setHelpOpen] = useState(false);
-  const [menuPos, setMenuPos] = useState<{ top: number; right: number }>({ top: 44, right: 16 });
-  const helpBtnRef = useRef<HTMLButtonElement>(null);
-  const helpMenuRef = useRef<HTMLDivElement>(null);
-  const portalContainer = usePortalContainer();
-
   const hasUpdateDot =
     updateState.status === "available" ||
     updateState.status === "ready" ||
     updateState.status === "downloading";
 
-  const isHidden = (id: string) =>
-    hiddenControls.includes(id) || hiddenControls.includes(`#${id}`);
-
   const brandTitle = tr(lang, "brandTitle");
-  const hasHelpMenu = Boolean(onStartTour);
-
-  useLayoutEffect(() => {
-    if (!helpOpen || !helpBtnRef.current) return;
-    const rect = helpBtnRef.current.getBoundingClientRect();
-    const vw = window.innerWidth || 1280;
-    setMenuPos({
-      top: Math.round(rect.bottom + 6),
-      right: Math.max(8, Math.round(vw - rect.right)),
-    });
-  }, [helpOpen]);
-
-  useEffect(() => {
-    if (!helpOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      const target = e.target as Node | null;
-      if (helpBtnRef.current?.contains(target) || helpMenuRef.current?.contains(target)) return;
-      setHelpOpen(false);
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        setHelpOpen(false);
-      }
-    };
-    const onBlur = () => setHelpOpen(false);
-    window.addEventListener("mousedown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("blur", onBlur);
-    return () => {
-      window.removeEventListener("mousedown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("blur", onBlur);
-    };
-  }, [helpOpen]);
-
-  const helpMenu =
-    helpOpen && hasHelpMenu ? (
-      <div
-        ref={helpMenuRef}
-        id="helpMenu"
-        role="menu"
-        aria-label={tr(lang, "help")}
-        className="wb-context-menu wb-help-menu"
-        style={{ top: menuPos.top, right: menuPos.right, left: "auto" }}
-      >
-        <button
-          id="helpGuidedTour"
-          type="button"
-          role="menuitem"
-          className="wb-context-item"
-          onClick={() => {
-            setHelpOpen(false);
-            onStartTour?.();
-          }}
-        >
-          <span className="wb-context-label">
-            <Compass size={13} aria-hidden="true" />
-            <span>{tr(lang, "guidedTour")}</span>
-          </span>
-        </button>
-        {onOpenShortcuts && (
-          <button
-            id="helpShortcuts"
-            type="button"
-            role="menuitem"
-            className="wb-context-item"
-            onClick={() => {
-              setHelpOpen(false);
-              onOpenShortcuts();
-            }}
-          >
-            <span className="wb-context-label">
-              <Keyboard size={13} aria-hidden="true" />
-              <span>{tr(lang, "shortcutsTitle")}</span>
-            </span>
-            <Kbd>?</Kbd>
-          </button>
-        )}
-      </div>
-    ) : null;
 
   return (
     <header className="wb-topbar">
@@ -189,24 +97,16 @@ export const TopBar: React.FC<TopBarProps> = React.memo(function TopBar({
         <div className="wb-topbar-group">
           {(onOpenShortcuts || onStartTour) && (
             <Button
-              ref={helpBtnRef}
               id="shortcutsBtn"
-              variant={helpOpen ? "toggle" : "ghost"}
-              active={helpOpen}
+              variant="ghost"
               size="md"
-              title={
-                hasHelpMenu
-                  ? tPair(lang, "帮助：新手引导与快捷键", "Help: Guided Tour & Shortcuts")
-                  : `${tr(lang, "shortcutsTitle")} (?)`
-              }
-              aria-label={hasHelpMenu ? tr(lang, "help") : tr(lang, "shortcutsTitle")}
-              aria-haspopup={hasHelpMenu ? "menu" : undefined}
-              aria-expanded={hasHelpMenu ? helpOpen : undefined}
+              title={`${tr(lang, "shortcutsTitle")} (?)`}
+              aria-label={tr(lang, "shortcutsTitle")}
               onClick={() => {
-                if (hasHelpMenu) {
-                  setHelpOpen((v) => !v);
+                if (onOpenShortcuts) {
+                  onOpenShortcuts();
                 } else {
-                  onOpenShortcuts?.();
+                  onStartTour?.();
                 }
               }}
             >
@@ -231,7 +131,6 @@ export const TopBar: React.FC<TopBarProps> = React.memo(function TopBar({
           </Button>
         </div>
       </div>
-      {helpMenu ? (portalContainer ? createPortal(helpMenu, portalContainer) : helpMenu) : null}
     </header>
   );
 });

@@ -376,7 +376,11 @@ describe("drummer-shared vexflowNotation & renderer", () => {
     // Never emit U+266A "♪" text (missing from Bravura; triggers colored OS emoji fallback on macOS).
     expect(grace?.textContent ?? "").not.toContain("♪");
     expect(grace?.querySelector(".vf-grace-head")).not.toBeNull();
+    expect(grace?.querySelector(".vf-grace-stem")).not.toBeNull();
+    expect(grace?.querySelector(".vf-grace-flag")).not.toBeNull();
     expect(grace?.querySelector(".vf-grace-slash")).not.toBeNull();
+    // No extra slur arc under grace notes (keep the acciaccatura stem slash only).
+    expect(grace?.querySelector(".vf-grace-slur")).toBeNull();
     expect(grace?.querySelector(".vf-grace-head")?.getAttribute("fill")).toBe("#1f1e1b");
     expect(heads(host).map((head) => head.textContent)).toEqual(heads(reference).map((head) => head.textContent));
     expect(metrics.anchors.map(({ cell }) => cell)).toEqual(plainMetrics.anchors.map(({ cell }) => cell));
@@ -536,8 +540,8 @@ describe("drummer-shared vexflowNotation & renderer", () => {
       expect(Number(pairedAccent!.getAttribute("data-y"))).toBeLessThan(ry - 5);
     }
 
-    // 2. Above-staff techniques (hihat-half, ride-bell, cymbal-choke) sit ABOVE their stem top, below their paired accent.
-    for (const tech of ["hihat-half", "ride-bell", "cymbal-choke"] as const) {
+    // 2. Above-staff techniques (hihat-half, cymbal-choke) sit ABOVE their stem top, below their paired accent.
+    for (const tech of ["hihat-half", "cymbal-choke"] as const) {
       const el = svg.querySelector(`.vf-technique-${tech}`)!;
       expect(el).not.toBeNull();
       const tx = Number(el.getAttribute("data-x"));
@@ -548,6 +552,25 @@ describe("drummer-shared vexflowNotation & renderer", () => {
       expect(pairedAccent).toBeTruthy();
       expect(Number(pairedAccent!.getAttribute("data-y"))).toBeLessThan(ty - 4);
     }
+    // cymbal-choke matches Drummer's filled vertical apostrophe/comma (not a '+' cross).
+    const choke = svg.querySelector(".vf-technique-cymbal-choke")!;
+    expect(choke.getAttribute("fill")).toBe("#1f1e1b");
+    expect(choke.getAttribute("stroke")).toBe("none");
+
+    // ride-bell replaces the Ride 'x' notehead directly on the Ride line with a filled parallelogram (Drummer parity)
+    // while keeping its paired accent centered above the stem.
+    const rideBell = svg.querySelector(".vf-technique-ride-bell")!;
+    expect(rideBell).not.toBeNull();
+    expect(rideBell.tagName.toLowerCase()).toBe("polygon");
+    expect(rideBell.getAttribute("fill")).toBe("#1f1e1b");
+    const rideBellX = Number(rideBell.getAttribute("data-x"));
+    const rideBellY = Number(rideBell.getAttribute("data-y"));
+    expect(rideBellY).toBeGreaterThan(45);
+    expect(rideBell.closest(".vf-notehead")?.querySelector("text")).toBeNull();
+    const rideBellAccent = accents.find((a) => Math.abs(Number(a.getAttribute("data-x")) - rideBellX) < 4);
+    expect(rideBellAccent).toBeTruthy();
+    expect(Number(rideBellAccent!.getAttribute("data-y"))).toBeLessThan(40);
+
     // snare-rimshot stays centered on the Snare notehead (y ~ 84).
     const rimshot = svg.querySelector(".vf-technique-snare-rimshot")!;
     expect(Number(rimshot.getAttribute("data-y"))).toBeGreaterThan(75);
@@ -1198,6 +1221,47 @@ describe("drummer-shared GridCell & DrumGrid", () => {
         />,
       );
       expect(container.querySelector(".drum-grid-playhead")).toHaveStyle({ transform: "translateX(0%)" });
+    });
+
+    it("uses a double-dotted 8th (units32: 7) for a solo second-32nd hit and renders ghost Ride Bell with sticking and BPM clearance", () => {
+      const drums = ["Ride"];
+      const grid: CellState[][] = [Array(16).fill(CELL_OFF)];
+      grid[0][0] = CELL_SECOND_32;
+      const { upper } = gridToVexflowEvents(grid, drums);
+      const timeline = buildVoiceTimeline(upper, 16);
+      const beat1Note = timeline.find((item) => item.type === "note")!;
+      expect(beat1Note.duration).toEqual({ base: 8, dots: 2, units32: 7 });
+      // No artificial 32nd rest after the solo second-32nd hit on beat 1
+      expect(timeline.filter((item) => item.startUnits32 > 1 && item.startUnits32 < 8)).toHaveLength(0);
+
+      // Ghost Ride Bell renders scaled gray parallelogram head, keeps sticking below, and keeps BPM label clear above
+      const bellGrid: CellState[][] = [Array(16).fill(CELL_OFF)];
+      bellGrid[0][0] = CELL_GHOST;
+      const host = document.createElement("div");
+      renderScoreSystem(
+        host,
+        [
+          {
+            startBar: 0,
+            endBar: 0,
+            grid: bellGrid,
+            meter: [4, 4],
+            cellTechniques: { "Ride:0": "ride-bell" },
+            sticking: { "Ride:0": "R" },
+            bpmChange: 136,
+            width: 360,
+            showTimeSignature: true,
+            isLastBar: true,
+          },
+        ],
+        drums,
+        { width: 420, height: 130, spacingMode: "grid" },
+      );
+      const poly = host.querySelector("polygon.vf-technique-ride-bell");
+      expect(poly).not.toBeNull();
+      expect(poly?.getAttribute("fill")).toBe("#7d808a");
+      expect(host.querySelectorAll(".vf-sticking-mark")).toHaveLength(1);
+      expect(host.querySelector(".vf-bpm-change")).not.toBeNull();
     });
   });
 });

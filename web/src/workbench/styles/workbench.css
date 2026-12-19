@@ -1506,18 +1506,24 @@ button.wb-brand-title:hover:not(:disabled) {
   gap: 4px;
 }
 
-.wb-bar-timing-controls {
+.wb-bar-timing-controls > * {
   opacity: 0;
   pointer-events: none;
 }
 
-.wb-bar-timing:is(:hover, :focus-within, :has(.wb-bar-meter-btn[aria-expanded="true"])) .wb-bar-timing-controls {
+.wb-bar-timing-controls > .is-override {
+  opacity: 1;
+  pointer-events: auto;
+  order: -1;
+}
+
+.wb-bar-timing:is(:hover, :focus-within, :has(.wb-bar-meter-btn[aria-expanded="true"])) .wb-bar-timing-controls > * {
   opacity: 1;
   pointer-events: auto;
 }
 
 @media (hover: none) {
-  .wb-bar-timing-controls {
+  .wb-bar-timing-controls > * {
     opacity: 1;
     pointer-events: auto;
   }
@@ -1619,6 +1625,13 @@ button.wb-brand-title:hover:not(:disabled) {
   text-align: center;
   appearance: textfield;
   -moz-appearance: textfield;
+}
+
+.wb-bar-bpm-input.is-override {
+  border-color: color-mix(in srgb, var(--color-primary) 42%, transparent);
+  background: color-mix(in srgb, var(--color-primary) 10%, var(--ui-surface-elevated));
+  color: var(--color-primary);
+  font-weight: 700;
 }
 
 .wb-bar-card.compact .wb-bar-bpm-input {
@@ -2025,6 +2038,7 @@ button.wb-brand-title:hover:not(:disabled) {
 }
 
 .wb-performance-stage {
+  --score-system-aspect: 1188 / 114;
   padding: clamp(8px, 1.4vh, 14px) clamp(18px, 4vw, 56px);
 }
 
@@ -2035,10 +2049,6 @@ button.wb-brand-title:hover:not(:disabled) {
 
 .wb-performance-stage .wb-print-system {
   margin-bottom: 0;
-}
-
-.wb-performance-stage .wb-print-system svg {
-  aspect-ratio: 1188 / 114;
 }
 
 .wb-performance-stage .wb-score-header {
@@ -2162,6 +2172,10 @@ button.wb-brand-title:hover:not(:disabled) {
   height: auto;
 }
 
+.wb-print-system svg {
+  aspect-ratio: var(--score-system-aspect, 1188 / 130);
+}
+
 .wb-performance-cursor {
   position: absolute;
   inset-block: 0;
@@ -2181,14 +2195,25 @@ button.wb-brand-title:hover:not(:disabled) {
 .wb-print-measures button {
   position: absolute;
   inset-block: 14% 18%;
+  padding: 0;
   border: 0;
+  border-radius: 0;
   background: transparent;
   cursor: crosshair;
   pointer-events: auto;
 }
 
+.wb-print-measures button:active:not(:disabled) {
+  transform: none;
+}
+
+.wb-print-measures button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--color-primary) 6%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-primary) 26%, transparent);
+}
+
 .wb-print-measures button:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--color-primary) 7%, transparent);
+  background: color-mix(in srgb, var(--color-primary) 9%, transparent);
   border-color: transparent;
 }
 
@@ -2267,7 +2292,9 @@ button.wb-brand-title:hover:not(:disabled) {
   .wb-shell:has(.wb-performance-modal .wb-print-sheet) > :not(.wb-performance-modal, :has(.wb-performance-modal)),
   .wb-topbar,
   .wb-sidebar,
+  .wb-sidebar-resizer,
   .wb-right-pane,
+  .wb-right-resizer,
   .wb-editor-toolbar,
   .wb-offset-ruler,
   .wb-notices,
@@ -2467,8 +2494,8 @@ button.wb-brand-title:hover:not(:disabled) {
 /* Right Pane & Agent Dock */
 .wb-right-pane {
   width: 390px;
-  min-width: 320px;
-  max-width: 460px;
+  min-width: 300px;
+  max-width: min(720px, 60vw);
   background: var(--ui-surface-elevated);
   border-left: 1px solid var(--ui-border-subtle);
   display: flex;

@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import React, { useState } from "react";
 import { act, render, fireEvent, waitFor, within } from "@testing-library/react";
 import { App } from "../App";
+import { BarCard } from "./components/BarCard";
 import { BarSourceVideo } from "./components/BarSourceVideo";
 import {
   CELL_ACCENT,
@@ -3264,5 +3265,164 @@ describe("Marquee & selection blank-area dismiss", () => {
     expect(btn).not.toBeDisabled();
     fireEvent.click(btn);
     expect(onToggleSource).toHaveBeenCalledOnce();
+  });
+
+  it("centers performance score system rows via CSS aspect variable and keeps measure hitboxes flush without click shrink", () => {
+    const printSvgRule = cssRule(".wb-print-system svg");
+    expect(printSvgRule).toMatch(/aspect-ratio:\s*var\(--score-system-aspect,\s*1188\s*\/\s*130\)/);
+    const stageRule = cssRule(".wb-performance-stage");
+    expect(stageRule).toMatch(/--score-system-aspect:\s*1188\s*\/\s*114/);
+    const measureBtnRule = cssRule(".wb-print-measures button");
+    expect(measureBtnRule).toMatch(/padding:\s*0/);
+    expect(measureBtnRule).toMatch(/border-radius:\s*0/);
+    const measureActiveRule = cssRule(".wb-print-measures button:active:not(:disabled)");
+    expect(measureActiveRule).toMatch(/transform:\s*none/);
+    const measureSelectedRule = cssRule('.wb-print-measures button[aria-pressed="true"]');
+    expect(measureSelectedRule).toMatch(/background:/);
+  });
+
+  it("keeps customized per-bar BPM and meter always visible and steps per-bar BPM by 1 on mouse wheel", () => {
+    const onBarBpmChange = vi.fn();
+    const { container, rerender } = render(
+      <BarCard
+        lang="zh"
+        songName="Demo"
+        barIndex={2}
+        barMeta={{ bar: 3, imgBar: 0, img: false, mr: 0, ins: false, tuplets: [] }}
+        drums={["Kick"]}
+        barGrid={[Array(16).fill(0)]}
+        cellsPerBar={16}
+        timeSignature={[7, 8]}
+        hasMeterOverride
+        globalBpm={120}
+        barBpm={undefined}
+        dynamics={[]}
+        showNotation={false}
+        showSource={false}
+        playingCell={null}
+        auditioning={false}
+        selectedCell={null}
+        marquee={null}
+        onBarBpmChange={onBarBpmChange}
+        onBarMeterChange={vi.fn()}
+        onAuditionBar={vi.fn()}
+        onCellChange={vi.fn()}
+        onTupletSlotChange={vi.fn()}
+        onSelectCell={vi.fn()}
+        onMarqueeChange={vi.fn()}
+        onPreviewDrum={vi.fn()}
+        onSeekCell={vi.fn()}
+      />,
+    );
+
+    const meterWrap = container.querySelector(".wb-bar-timing-controls .wb-meter-picker")!;
+    const bpmField = container.querySelector(".wb-bar-timing-controls .wb-bar-bpm-field")!;
+    const bpmInput = container.querySelector(".wb-bar-bpm-input") as HTMLInputElement;
+    expect(meterWrap).toHaveClass("is-override");
+    expect(bpmField).not.toHaveClass("is-override");
+    expect(bpmInput.getAttribute("step")).toBe("1");
+
+    // Mouse wheel up from default globalBpm (120) steps by +1 BPM -> 121
+    fireEvent.wheel(bpmInput, { deltaY: -100 });
+    expect(onBarBpmChange).toHaveBeenLastCalledWith(2, 121);
+
+    // When custom barBpm is set, BPM field gains is-override so it stays permanently visible, and wheel down steps by -1 -> 137
+    rerender(
+      <BarCard
+        lang="zh"
+        songName="Demo"
+        barIndex={2}
+        barMeta={{ bar: 3, imgBar: 0, img: false, mr: 0, ins: false, tuplets: [] }}
+        drums={["Kick"]}
+        barGrid={[Array(16).fill(0)]}
+        cellsPerBar={16}
+        timeSignature={[4, 4]}
+        hasMeterOverride={false}
+        globalBpm={120}
+        barBpm={138}
+        dynamics={[]}
+        showNotation={false}
+        showSource={false}
+        playingCell={null}
+        auditioning={false}
+        selectedCell={null}
+        marquee={null}
+        onBarBpmChange={onBarBpmChange}
+        onBarMeterChange={vi.fn()}
+        onAuditionBar={vi.fn()}
+        onCellChange={vi.fn()}
+        onTupletSlotChange={vi.fn()}
+        onSelectCell={vi.fn()}
+        onMarqueeChange={vi.fn()}
+        onPreviewDrum={vi.fn()}
+        onSeekCell={vi.fn()}
+      />,
+    );
+    expect(container.querySelector(".wb-bar-timing-controls .wb-meter-picker")).not.toHaveClass("is-override");
+    expect(container.querySelector(".wb-bar-timing-controls .wb-bar-bpm-field")).toHaveClass("is-override");
+    expect(container.querySelector(".wb-bar-bpm-input")).toHaveClass("is-override");
+    fireEvent.wheel(container.querySelector(".wb-bar-bpm-input")!, { deltaY: 100 });
+    expect(onBarBpmChange).toHaveBeenLastCalledWith(2, 137);
+
+    // CSS contract: non-override items hide until hover, while .is-override items stay permanently visible & ordered first
+    expect(cssRule(".wb-bar-timing-controls > *")).toMatch(/opacity:\s*0/);
+    const overrideRule = cssRule(".wb-bar-timing-controls > .is-override");
+    expect(overrideRule).toMatch(/opacity:\s*1/);
+    expect(overrideRule).toMatch(/pointer-events:\s*auto/);
+    expect(overrideRule).toMatch(/order:\s*-1/);
+  });
+
+  it("allows dragging the Agent dock left edge to resize width and persists drumaio.agentDockWidth", async () => {
+    localStorage.clear();
+    localStorage.setItem("drumaio.onboardingCompleted", "1");
+    localStorage.setItem("drumaio.agentDockWidth", "440");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("/api/videos")) {
+          return new Response(JSON.stringify({ videos: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+
+    const { container } = render(<App />);
+    await waitFor(() => expect(container.querySelector("#agentToggle")).toBeInTheDocument());
+    fireEvent.click(container.querySelector("#agentToggle")!);
+
+    const rightPane = await waitFor(() => {
+      const pane = container.querySelector<HTMLElement>(".wb-right-pane");
+      expect(pane).not.toBeNull();
+      return pane!;
+    });
+    expect(rightPane.style.width).toBe("440px");
+
+    const resizer = container.querySelector<HTMLElement>(".wb-right-resizer")!;
+    expect(resizer).toBeInTheDocument();
+    expect(resizer).toHaveAttribute("role", "separator");
+
+    // Drag left by 80px -> widens right pane from 440px to 520px and persists on pointerup
+    fireEvent.pointerDown(resizer, { clientX: 800 });
+    fireEvent.pointerMove(window, { clientX: 720 });
+    expect(rightPane.style.width).toBe("520px");
+    fireEvent.pointerUp(window, { clientX: 720 });
+    expect(localStorage.getItem("drumaio.agentDockWidth")).toBe("520");
+
+    // Drag far right -> clamps to minimum 300px
+    fireEvent.pointerDown(resizer, { clientX: 720 });
+    fireEvent.pointerMove(window, { clientX: 1100 });
+    expect(rightPane.style.width).toBe("300px");
+    fireEvent.pointerUp(window, { clientX: 1100 });
+    expect(localStorage.getItem("drumaio.agentDockWidth")).toBe("300");
+
+    // CSS allows right pane to widen beyond the old 460px cap
+    expect(cssRule(".wb-right-pane")).toMatch(/max-width:\s*min\(720px,\s*60vw\)/);
   });
 });

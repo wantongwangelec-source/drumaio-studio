@@ -747,3 +747,105 @@ test('mcp-stdio.cjs end-to-end bridges NDJSON stdin/stdout to live McpServer and
     await rm(dataRoot, { recursive: true, force: true });
   }
 });
+
+test('get_song returns compact lossless sparseBars for 125-bar songs, supports startBar/endBar slicing, and MCP serializes compact JSON', async () => {
+  const drums = [
+    'China', 'Crash 1', 'Crash 2', 'Hi-Hat Open', 'Hi-Hat Closed',
+    'Ride', 'Tom 1', 'Tom 2', 'Snare', 'Tom 3', 'Kick',
+  ];
+  const total = 125;
+  const cellsPerBar = 16;
+  const grid = drums.map((_, di) =>
+    Array.from({ length: total * cellsPerBar }, (__, col) => {
+      const c = col % cellsPerBar;
+      if (di === 4 && c % 2 === 0) return 1; // Hi-Hat Closed 8ths
+      if (di === 8 && (c === 4 || c === 12)) return 1; // Snare 2 & 4
+      if (di === 10 && (c === 0 || c === 8)) return 1; // Kick 1 & 3
+      return 0;
+    }),
+  );
+  const bars = Array.from({ length: total }, (_, i) => ({
+    bar: i + 1,
+    imgBar: i + 1,
+    img: true,
+    mr: 0,
+    ins: false,
+    tuplets: i === 10 ? [{ start: 12, len: 4, count: 3, rows: ['Snare'], hits: [{ slot: 0, drums: { Snare: 1 } }] }] : [],
+  }));
+  const largeSong = {
+    name: 'Long Rock Epic',
+    total,
+    drums,
+    cellsPerBar,
+    bpm: 128,
+    ts: 4,
+    meter: [4, 4],
+    offsetMs: -120,
+    barBpm: { '65': 140 },
+    grid,
+    bars,
+    dynamics: [],
+    systemBreaks: [],
+    hasAudio: true,
+    hasVideo: false,
+  };
+
+  const h = createHarness({
+    callBackend: async (path) => {
+      if (path.startsWith('/api/song?name=')) return largeSong;
+      return { ok: true };
+    },
+  });
+
+  // 1. Default get_song on a 125-bar song omits redundant dense 2D grid and returns compact lossless sparseBars
+  const sparse = await h.registry.callTool('get_song', { name: 'Long Rock Epic' });
+  assert.equal(sparse.name, 'Long Rock Epic');
+  assert.equal(sparse.total, 125);
+  assert.equal(sparse.gridOmitted, true);
+  assert.equal(sparse.format, 'sparse-bars');
+  assert.equal(sparse.grid, undefined);
+  assert.equal(sparse.sparseBars.length, 125);
+  assert.deepEqual(sparse.sparseBars[0].hits.Kick, [[0, 1], [8, 1]]);
+  assert.deepEqual(sparse.sparseBars[0].hits.Snare, [[4, 1], [12, 1]]);
+  assert.equal(sparse.sparseBars[10].tuplets.length, 1);
+  assert.equal(sparse.sparseBars[64].bpm, 140);
+
+  // Serialized size must easily stay well below external CLI spill thresholds (~48 KB)
+  const serialized = JSON.stringify(sparse);
+  assert.ok(serialized.length < 40_000, `Expected compact sparse song < 40KB, got ${serialized.length}`);
+
+  // 2. Explicit startBar/endBar slice returns dense grid for the requested window
+  const slice = await h.registry.callTool('get_song', { name: 'Long Rock Epic', startBar: 10, endBar: 11 });
+  assert.deepEqual(slice.range, { startBar: 10, endBar: 11, total: 125 });
+  assert.equal(slice.bars.length, 2);
+  assert.equal(slice.grid.length, drums.length);
+  assert.equal(slice.grid[0].length, 2 * cellsPerBar);
+  assert.equal(slice.grid[10][0], 1);
+
+  // 3. MCP HTTP tools/call serializes compact JSON without pretty-print newline bloat
+  const dataRoot = await mkdtemp(join(tmpdir(), 'drumaio-mcp-compact-'));
+  const server = createMcpServer({
+    dataRoot,
+    toolRegistry: h.registry,
+    workspaceUI: h.workspaceUI,
+    skillsManager: h.skillsManager,
+  });
+  try {
+    const { url, token } = await server.start();
+    const port = Number(new URL(url).port);
+    const res = await sendHttp({
+      port,
+      hostHeader: `127.0.0.1:${port}`,
+      token,
+      body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_song', arguments: { name: 'Long Rock Epic' } } },
+    });
+    assert.equal(res.status, 200);
+    const text = res.json.result.content[0].text;
+    assert.equal(text.includes('\n  '), false, 'tools/call should use compact JSON');
+    assert.ok(text.length < 40_000, `MCP tools/call payload should stay < 40KB, got ${text.length}`);
+    assert.equal(JSON.parse(text).sparseBars.length, 125);
+  } finally {
+    await server.stop().catch(() => {});
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
