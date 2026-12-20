@@ -151,6 +151,36 @@ export type AgentCliPreset =
   | "qodercli"
   | "custom";
 
+export type AgentCliEffort =
+  | ""
+  | "none"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max"
+  | "ultra"
+  | "persistent";
+
+export interface CliModelOption {
+  id: string;
+  label: string;
+  efforts?: string[];
+  defaultEffort?: string;
+}
+
+export interface CliModelDiscoveryResult {
+  preset: string;
+  source: "command" | "cache" | "config" | "preset" | "none";
+  models: CliModelOption[];
+  defaultModel: string;
+  efforts: string[];
+  supportsEffort: boolean;
+  cached?: boolean;
+  error?: string;
+}
+
 export interface AgentPublicSettings {
   provider: "openai-compatible" | "local-cli" | "external-mcp";
   endpoint: string;
@@ -159,6 +189,8 @@ export interface AgentPublicSettings {
   cliPreset: AgentCliPreset;
   cliCommand: string;
   cliArgs: string;
+  cliModel: string;
+  cliEffort: string;
   mcpEnabled: boolean;
   activeSkills: string[];
 }
@@ -172,6 +204,8 @@ export interface AgentSettingsPatch {
   cliPreset?: AgentCliPreset;
   cliCommand?: string;
   cliArgs?: string;
+  cliModel?: string;
+  cliEffort?: string;
   mcpEnabled?: boolean;
   activeSkills?: string[];
 }

@@ -33,6 +33,44 @@ DETECTED_CLI_IDS: tuple[str, ...] = (
     'qodercli',
 )
 CLI_PRESETS: tuple[str, ...] = DETECTED_CLI_IDS + ('custom',)
+CLI_EFFORT_LEVELS: tuple[str, ...] = (
+    '',
+    'none',
+    'minimal',
+    'low',
+    'medium',
+    'high',
+    'xhigh',
+    'max',
+    'ultra',
+    'persistent',
+)
+CLI_EFFORT_SUPPORT: dict[str, tuple[str, ...]] = {
+    'claude': ('low', 'medium', 'high', 'xhigh', 'max'),
+    'codex': ('minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'),
+    'agy': ('none', 'low', 'medium', 'high', 'xhigh', 'max'),
+    'opencode': ('minimal', 'low', 'medium', 'high', 'max'),
+    'custom': ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
+    'gemini': (),
+    'qwen': (),
+    'kimi': (),
+    'codebuddy': (),
+    'iflow': (),
+    'qodercli': (),
+}
+_CLAUDE_MODEL_ALIASES: tuple[dict[str, str], ...] = (
+    {'id': 'sonnet', 'label': 'Claude Sonnet (alias)'},
+    {'id': 'opus', 'label': 'Claude Opus (alias)'},
+    {'id': 'haiku', 'label': 'Claude Haiku (alias)'},
+)
+_GEMINI_CURATED_MODELS: tuple[dict[str, str], ...] = (
+    {'id': 'gemini-2.5-pro', 'label': 'Gemini 2.5 Pro'},
+    {'id': 'gemini-2.5-flash', 'label': 'Gemini 2.5 Flash'},
+)
+_ANSI_ESCAPE_RE = re.compile(r'\x1b\[[0-9;]*[a-zA-Z]')
+_MODEL_DISCOVERY_TTL_SEC = 60.0
+_MODEL_DISCOVERY_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_MODEL_DISCOVERY_LOCK = threading.Lock()
 VALID_PROVIDERS: tuple[str, ...] = ('openai-compatible', 'local-cli', 'external-mcp')
 
 _WIN_CMD_META_RE = re.compile(r'([()\[\]%!^"`<>&|;, *?])')
@@ -297,6 +335,8 @@ def _normalize_agent_settings(raw: Any) -> dict[str, Any]:
     model = src.get('model')
     cli_command = src.get('cliCommand')
     cli_args = src.get('cliArgs')
+    cli_model = src.get('cliModel')
+    cli_effort = src.get('cliEffort')
     encrypted_key = src.get('encryptedKey')
     mcp_enabled = src.get('mcpEnabled')
     active_skills = src.get('activeSkills')
@@ -309,6 +349,16 @@ def _normalize_agent_settings(raw: Any) -> dict[str, Any]:
     normalized['cliPreset'] = cli_preset if cli_preset in CLI_PRESETS else 'claude'
     normalized['cliCommand'] = cli_command if isinstance(cli_command, str) else ''
     normalized['cliArgs'] = cli_args if isinstance(cli_args, str) else ''
+    normalized['cliModel'] = (
+        cli_model.strip()[:200]
+        if isinstance(cli_model, str) and not _CONTROL_CHAR_RE.search(cli_model)
+        else ''
+    )
+    normalized['cliEffort'] = (
+        cli_effort.strip().lower()
+        if isinstance(cli_effort, str) and cli_effort.strip().lower() in CLI_EFFORT_LEVELS
+        else ''
+    )
     normalized['mcpEnabled'] = mcp_enabled if isinstance(mcp_enabled, bool) else True
     normalized['activeSkills'] = (
         [s.strip() for s in active_skills if isinstance(s, str) and s.strip()]
@@ -324,9 +374,13 @@ def _to_public_cli_config(settings: dict[str, Any]) -> dict[str, Any]:
         'cliPreset': settings['cliPreset'],
         'cliCommand': settings['cliCommand'],
         'cliArgs': settings['cliArgs'],
+        'cliModel': settings['cliModel'],
+        'cliEffort': settings['cliEffort'],
         'endpoint': settings['endpoint'],
         'model': settings['model'],
         'hasKey': bool(settings.get('encryptedKey')),
+        'mcpEnabled': bool(settings.get('mcpEnabled', True)),
+        'activeSkills': list(settings.get('activeSkills') or []),
     }
 
 
@@ -380,6 +434,21 @@ def write_agent_cli_config(root: Path, patch: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(args, str) or _CONTROL_CHAR_RE.search(args) or len(args) > 2000:
             raise ValueError('Invalid cliArgs')
         next_settings['cliArgs'] = args
+
+    if 'cliModel' in patch and patch['cliModel'] is not None:
+        cli_model = patch['cliModel']
+        if not isinstance(cli_model, str) or _CONTROL_CHAR_RE.search(cli_model) or len(cli_model) > 200:
+            raise ValueError('Invalid cliModel')
+        next_settings['cliModel'] = cli_model.strip()
+
+    if 'cliEffort' in patch and patch['cliEffort'] is not None:
+        cli_effort = patch['cliEffort']
+        if not isinstance(cli_effort, str):
+            raise ValueError('Invalid cliEffort')
+        effort = cli_effort.strip().lower()
+        if effort not in CLI_EFFORT_LEVELS:
+            raise ValueError(f'Unsupported cliEffort: {effort}')
+        next_settings['cliEffort'] = effort
 
     pending_path = settings_path.with_name(f'.agent-settings-{os.getpid()}-{threading.get_ident()}.pending')
     payload = json.dumps(next_settings, ensure_ascii=False, indent=2)
@@ -469,6 +538,44 @@ def escape_win_cmd_arg(raw_arg: str, double_escape_meta_chars: bool = True) -> s
     return arg
 
 
+def _unwrap_windows_cmd_shim(executable: str, env: dict[str, str]) -> list[str] | None:
+    if not executable or not executable.lower().endswith('.cmd'):
+        return None
+    shim_path = Path(executable)
+    try:
+        if not shim_path.is_file() or shim_path.stat().st_size > 4096:
+            return None
+        content = shim_path.read_text(encoding='utf-8', errors='ignore')
+    except OSError:
+        return None
+    shim_dir = shim_path.parent
+
+    exe_match = re.search(r'"(?:%~?dp0%?|%dp0%)[\\/]?([^"\r\n]+\.exe)"\s+%\*', content, flags=re.IGNORECASE)
+    if exe_match:
+        rel = exe_match.group(1).replace('\\', os.sep).replace('/', os.sep)
+        target_exe = (shim_dir / rel).resolve()
+        if target_exe.exists():
+            return [str(target_exe)]
+
+    js_match = re.search(
+        r'"%_prog%"\s+((?:--[^\s"]+\s+)*)"(?:%~?dp0%?|%dp0%)[\\/]?([^"\r\n]+\.(?:js|cjs|mjs))"\s+%\*',
+        content,
+        flags=re.IGNORECASE,
+    )
+    if js_match:
+        node_flags = [tok for tok in js_match.group(1).split() if tok]
+        rel = js_match.group(2).replace('\\', os.sep).replace('/', os.sep)
+        script_path = (shim_dir / rel).resolve()
+        if script_path.exists():
+            local_node = shim_dir / 'node.exe'
+            if local_node.exists():
+                node_exec = str(local_node)
+            else:
+                node_exec = _find_cli_in_dirs('node', build_cli_search_dirs(platform='win32', env=env), platform='win32') or 'node'
+            return [node_exec, *node_flags, str(script_path)]
+    return None
+
+
 def build_cli_spawn_spec(
     executable: str,
     args: list[str],
@@ -481,11 +588,291 @@ def build_cli_spawn_spec(
     if not is_win_batch:
         return [executable, *args], {}
 
+    unwrapped = _unwrap_windows_cmd_shim(executable, active_env)
+    if unwrapped:
+        return [*unwrapped, *args], {}
+
     escaped_cmd = escape_win_cmd_command(executable)
     escaped_args = [escape_win_cmd_arg(a, True) for a in args]
     shell_command = ' '.join([escaped_cmd, *escaped_args])
     comspec = active_env.get('ComSpec') or active_env.get('COMSPEC') or 'cmd.exe'
     return f'"{comspec}" /d /s /c "{shell_command}"', {}
+
+
+def build_cli_model_effort_args(preset: str, cli_model: str = '', cli_effort: str = '') -> list[str]:
+    model = str(cli_model or '').strip()
+    effort = str(cli_effort or '').strip().lower()
+    supported = CLI_EFFORT_SUPPORT.get(preset, ())
+    valid_effort = effort if effort and effort in supported else ''
+    args: list[str] = []
+    if model:
+        if preset in {'codex', 'opencode'}:
+            args.extend(['-m', model])
+        else:
+            args.extend(['--model', model])
+    if valid_effort:
+        if preset in {'claude', 'agy'}:
+            args.extend(['--effort', valid_effort])
+        elif preset == 'codex':
+            args.extend(['-c', f'model_reasoning_effort={valid_effort}'])
+        elif preset == 'opencode':
+            args.extend(['--variant', valid_effort])
+    return args
+
+
+def _inject_args_before_prompt(base_args: list[str], extra_args: list[str], lead_tokens: int = 0) -> list[str]:
+    if not extra_args:
+        return base_args
+    idx = max(lead_tokens, len(base_args) - 1)
+    return [*base_args[:idx], *extra_args, *base_args[idx:]]
+
+
+def _read_json_file_safe(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _read_toml_top_level_model(path: Path) -> str:
+    try:
+        content = path.read_text(encoding='utf-8')
+    except OSError:
+        return ''
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith('#'):
+            continue
+        if line.startswith('['):
+            break
+        match = re.match(r'''^model\s*=\s*["']([^"']+)["']''', line)
+        if match:
+            return match.group(1).strip()
+    return ''
+
+
+def _run_probe_command(
+    executable: str,
+    args: list[str],
+    *,
+    timeout: float = 4.0,
+    platform: str | None = None,
+    env: dict[str, str] | None = None,
+) -> tuple[bool, str, str]:
+    spawn_cmd, spawn_opts = build_cli_spawn_spec(executable, args, platform=platform, env=env)
+    popen_kwargs: dict[str, Any] = {
+        'stdin': subprocess.DEVNULL,
+        'stdout': subprocess.PIPE,
+        'stderr': subprocess.PIPE,
+        'env': env,
+        **spawn_opts,
+    }
+    if os.name == 'nt':
+        popen_kwargs['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    else:
+        popen_kwargs['start_new_session'] = True
+
+    try:
+        proc = subprocess.Popen(spawn_cmd, **popen_kwargs)
+    except OSError as exc:
+        return False, '', str(exc)
+
+    stdout_chunks: list[bytes] = []
+    stderr_chunks: list[bytes] = []
+    t_out = threading.Thread(target=_drain_stream, args=(proc.stdout, stdout_chunks), daemon=True)
+    t_err = threading.Thread(target=_drain_stream, args=(proc.stderr, stderr_chunks), daemon=True)
+    t_out.start()
+    t_err.start()
+    deadline = time.monotonic() + timeout
+    timed_out = False
+    try:
+        while proc.poll() is None:
+            if time.monotonic() >= deadline:
+                timed_out = True
+                _kill_process_tree(proc)
+                break
+            time.sleep(0.05)
+    finally:
+        if proc.poll() is None:
+            _kill_process_tree(proc)
+        t_out.join(timeout=0.5)
+        t_err.join(timeout=0.5)
+
+    out_text = b''.join(stdout_chunks).decode('utf-8', errors='replace')
+    err_text = b''.join(stderr_chunks).decode('utf-8', errors='replace')
+    if timed_out:
+        return False, out_text, f'Timed out after {int(timeout * 1000)}ms'
+    if proc.returncode != 0:
+        return False, out_text, err_text.strip() or f'exit code {proc.returncode}'
+    return True, out_text, err_text
+
+
+def discover_cli_models(
+    preset: str,
+    command: str = '',
+    *,
+    force_refresh: bool = False,
+    platform: str | None = None,
+    env: dict[str, str] | None = None,
+    home_dir: str | Path | None = None,
+    timeout: float | None = None,
+) -> dict[str, Any]:
+    active_preset = str(preset or 'claude').strip() or 'claude'
+    explicit_cmd = str(command or '').strip()
+    active_platform = sys.platform if platform is None else platform
+    active_env = dict(os.environ) if env is None else dict(env)
+    home = Path(home_dir) if home_dir is not None else Path.home()
+    use_cache = not force_refresh and env is None and home_dir is None
+    cache_key = f'{active_preset}|{explicit_cmd}'
+    agy_timeout = float(timeout) if timeout is not None else 10.0
+    default_timeout = float(timeout) if timeout is not None else 4.0
+
+    if use_cache:
+        with _MODEL_DISCOVERY_LOCK:
+            entry = _MODEL_DISCOVERY_CACHE.get(cache_key)
+            if entry and time.monotonic() - entry[0] < _MODEL_DISCOVERY_TTL_SEC:
+                return {**entry[1], 'cached': True}
+
+    preset_efforts = list(CLI_EFFORT_SUPPORT.get(active_preset, ()))
+    result: dict[str, Any] = {
+        'preset': active_preset,
+        'source': 'none',
+        'models': [],
+        'defaultModel': '',
+        'efforts': preset_efforts,
+        'supportsEffort': bool(preset_efforts),
+        'cached': False,
+    }
+
+    if active_preset == 'codex':
+        codex_home = Path(active_env['CODEX_HOME']) if active_env.get('CODEX_HOME') else home / '.codex'
+        cache_json = _read_json_file_safe(codex_home / 'models_cache.json')
+        default_model = _read_toml_top_level_model(codex_home / 'config.toml')
+        raw_models = cache_json.get('models') if isinstance(cache_json, dict) and isinstance(cache_json.get('models'), list) else []
+        models: list[dict[str, Any]] = []
+        union_efforts: list[str] = []
+        for item in raw_models:
+            if not isinstance(item, dict) or item.get('visibility') == 'hide':
+                continue
+            slug = str(item.get('slug') or '').strip()
+            if not slug:
+                continue
+            label = str(item.get('display_name') or slug).strip() or slug
+            efforts: list[str] = []
+            raw_levels = item.get('supported_reasoning_levels')
+            if isinstance(raw_levels, list):
+                for lvl in raw_levels:
+                    eff = lvl if isinstance(lvl, str) else (lvl.get('effort') if isinstance(lvl, dict) else '')
+                    if isinstance(eff, str) and eff.strip():
+                        e_clean = eff.strip()
+                        efforts.append(e_clean)
+                        if e_clean not in union_efforts:
+                            union_efforts.append(e_clean)
+            model_entry: dict[str, Any] = {'id': slug, 'label': label, 'efforts': efforts}
+            def_eff = item.get('default_reasoning_level')
+            if isinstance(def_eff, str) and def_eff.strip():
+                model_entry['defaultEffort'] = def_eff.strip()
+            models.append(model_entry)
+        result = {
+            'preset': active_preset,
+            'source': 'cache' if models else ('config' if default_model else 'none'),
+            'models': models if models else ([{'id': default_model, 'label': default_model}] if default_model else []),
+            'defaultModel': default_model,
+            'efforts': union_efforts or preset_efforts,
+            'supportsEffort': True,
+            'cached': False,
+        }
+    elif active_preset == 'agy':
+        requested = explicit_cmd or 'agy'
+        exe = resolve_cli_executable(requested, platform=active_platform, env=active_env, home_dir=home) or requested
+        ok, stdout, err = _run_probe_command(exe, ['models'], timeout=agy_timeout, platform=active_platform, env=active_env)
+        if ok:
+            seen: set[str] = set()
+            models = []
+            for raw_line in _ANSI_ESCAPE_RE.sub('', stdout).splitlines():
+                line = raw_line.strip()
+                if not line or re.match(r'^(INFO|WARN|DEBUG|ERROR|Fetching\b)', line, re.IGNORECASE):
+                    continue
+                if '\t' in line:
+                    mid, label = line.split('\t', 1)
+                else:
+                    mid = line.split()[0]
+                    label = mid
+                mid = mid.strip()
+                label = label.strip() or mid
+                if not mid or mid in seen or ' ' in mid:
+                    continue
+                if re.match(r'^(usage|available|models|id|name)$', mid, re.IGNORECASE):
+                    continue
+                seen.add(mid)
+                models.append({'id': mid, 'label': label})
+            result = {**result, 'source': 'command' if models else 'none', 'models': models}
+        else:
+            result = {**result, 'error': err or 'Failed to list agy models'}
+    elif active_preset == 'opencode':
+        requested = explicit_cmd or 'opencode'
+        exe = resolve_cli_executable(requested, platform=active_platform, env=active_env, home_dir=home) or requested
+        ok, stdout, err = _run_probe_command(exe, ['models'], timeout=default_timeout, platform=active_platform, env=active_env)
+        if ok:
+            seen = set()
+            models = []
+            for raw_line in _ANSI_ESCAPE_RE.sub('', stdout).splitlines():
+                line = raw_line.strip()
+                if not line or re.match(r'^(INFO|WARN|DEBUG|ERROR|service=)', line, re.IGNORECASE):
+                    continue
+                if not re.match(r'^[a-zA-Z0-9._-]+/[a-zA-Z0-9._:/-]+$', line):
+                    continue
+                if line in seen:
+                    continue
+                seen.add(line)
+                models.append({'id': line, 'label': line})
+                if len(models) >= 200:
+                    break
+            result = {**result, 'source': 'command' if models else 'none', 'models': models}
+        else:
+            result = {**result, 'error': err or 'Failed to list opencode models'}
+    elif active_preset == 'claude':
+        cfg = _read_json_file_safe(home / '.claude' / 'settings.json')
+        default_model = cfg.get('model').strip() if isinstance(cfg, dict) and isinstance(cfg.get('model'), str) else ''
+        models = []
+        seen = set()
+        if default_model:
+            seen.add(default_model)
+            models.append({'id': default_model, 'label': f'{default_model} (configured)'})
+        for item in _CLAUDE_MODEL_ALIASES:
+            if item['id'] not in seen:
+                seen.add(item['id'])
+                models.append(dict(item))
+        result = {**result, 'source': 'preset', 'models': models, 'defaultModel': default_model}
+    elif active_preset == 'gemini':
+        cfg = _read_json_file_safe(home / '.gemini' / 'settings.json')
+        raw_model = cfg.get('model') if isinstance(cfg, dict) else None
+        if isinstance(raw_model, str):
+            default_model = raw_model.strip()
+        elif isinstance(raw_model, dict) and isinstance(raw_model.get('name'), str):
+            default_model = raw_model['name'].strip()
+        else:
+            default_model = ''
+        models = []
+        seen = set()
+        if default_model:
+            seen.add(default_model)
+            models.append({'id': default_model, 'label': f'{default_model} (configured)'})
+        for item in _GEMINI_CURATED_MODELS:
+            if item['id'] not in seen:
+                seen.add(item['id'])
+                models.append(dict(item))
+        result = {
+            **result,
+            'source': 'config' if default_model else 'preset',
+            'models': models,
+            'defaultModel': default_model,
+        }
+
+    if use_cache and not result.get('error'):
+        with _MODEL_DISCOVERY_LOCK:
+            _MODEL_DISCOVERY_CACHE[cache_key] = (time.monotonic(), result)
+    return result
 
 
 def build_cli_vision_command(
@@ -495,6 +882,9 @@ def build_cli_vision_command(
     prompt: str,
     image_paths: list[Path],
     work_dir: Path,
+    *,
+    cli_model: str = '',
+    cli_effort: str = '',
 ) -> tuple[str, list[str]]:
     active_preset = preset if preset in CLI_PRESETS else 'custom'
     requested = str(command or '').strip() or ('' if active_preset == 'custom' else active_preset)
@@ -509,8 +899,11 @@ def build_cli_vision_command(
 
     img_strs = [str(p) for p in image_paths]
     raw_args = str(cli_args or '').strip()
-    use_custom_args = bool(raw_args) and (active_preset == 'custom' or '{{mcpConfig}}' not in raw_args)
-    if use_custom_args:
+    is_template = bool(raw_args) and (
+        active_preset == 'custom'
+        or ('{{mcpConfig}}' not in raw_args and bool(re.search(r'\{\{(prompt|images|imageDir|model|effort)\}\}', raw_args)))
+    )
+    if is_template:
         expanded: list[str] = []
         used_prompt = False
         for token in split_cli_args(raw_args):
@@ -524,14 +917,19 @@ def build_cli_vision_command(
                 .replace('{{prompt}}', prompt)
                 .replace('{{imageDir}}', str(work_dir))
                 .replace('{{images}}', ' '.join(img_strs))
+                .replace('{{model}}', str(cli_model or '').strip())
+                .replace('{{effort}}', str(cli_effort or '').strip().lower())
             )
             expanded.append(token)
         if not used_prompt:
             expanded.append(prompt)
         return executable, expanded
 
+    extra_tokens = split_cli_args(raw_args) if raw_args and '{{mcpConfig}}' not in raw_args else []
+    model_effort_args = build_cli_model_effort_args(active_preset, cli_model, cli_effort)
+
     if active_preset == 'codex':
-        args = ['exec', '--skip-git-repo-check', '--ephemeral', '--json', '-s', 'read-only']
+        args = ['exec', '--skip-git-repo-check', '--ephemeral', '--json', '-s', 'read-only', *model_effort_args, *extra_tokens]
         for p in img_strs:
             args.extend(['-i', p])
         args.append(prompt)
@@ -547,6 +945,8 @@ def build_cli_vision_command(
             '--no-session-persistence',
             '--output-format', 'stream-json',
             '--verbose',
+            *model_effort_args,
+            *extra_tokens,
         ]
 
     if active_preset == 'agy':
@@ -555,30 +955,32 @@ def build_cli_vision_command(
             '--output-format', 'stream-json',
             '--dangerously-skip-permissions',
             '--disable-slash-commands',
+            *model_effort_args,
+            *extra_tokens,
         ]
 
     if active_preset == 'gemini':
-        return executable, ['-p', prompt, '-o', 'stream-json', '--skip-trust']
+        return executable, ['-p', prompt, '-o', 'stream-json', '--skip-trust', *model_effort_args, *extra_tokens]
 
     if active_preset == 'opencode':
-        return executable, ['run', '--format', 'json', prompt]
+        return executable, _inject_args_before_prompt(['run', '--format', 'json', prompt], [*model_effort_args, *extra_tokens], 1)
 
     if active_preset == 'qwen':
-        return executable, ['-p', prompt, '--output-format', 'stream-json', '--yolo']
+        return executable, ['-p', prompt, '--output-format', 'stream-json', '--yolo', *model_effort_args, *extra_tokens]
 
     if active_preset == 'kimi':
-        return executable, ['--print', '--output-format', 'stream-json', '-p', prompt]
+        return executable, ['--print', '--output-format', 'stream-json', '-p', prompt, *model_effort_args, *extra_tokens]
 
     if active_preset == 'codebuddy':
-        return executable, ['-p', prompt, '--permission-mode', 'dontAsk', '--output-format', 'stream-json', '--verbose']
+        return executable, ['-p', prompt, '--permission-mode', 'dontAsk', '--output-format', 'stream-json', '--verbose', *model_effort_args, *extra_tokens]
 
     if active_preset == 'iflow':
-        return executable, ['-p', prompt, '--yolo']
+        return executable, ['-p', prompt, '--yolo', *model_effort_args, *extra_tokens]
 
     if active_preset == 'qodercli':
-        return executable, ['-p', prompt, '--output-format', 'stream-json', '--yolo']
+        return executable, ['-p', prompt, '--output-format', 'stream-json', '--yolo', *model_effort_args, *extra_tokens]
 
-    return executable, [prompt]
+    return executable, [*model_effort_args, *extra_tokens, prompt]
 
 
 def _extract_content_text(content: Any) -> str:
@@ -886,6 +1288,8 @@ def run_cli_vision_json(
     prompt: str,
     images: list[tuple[str, str]],
     *,
+    cli_model: str = '',
+    cli_effort: str = '',
     cancel_event: threading.Event | None = None,
     timeout: float = 300.0,
 ) -> dict[str, Any]:
@@ -904,7 +1308,14 @@ def run_cli_vision_json(
 
         full_prompt = _build_image_manifest_prompt(prompt, image_entries)
         executable, args = build_cli_vision_command(
-            preset, command, cli_args, full_prompt, image_paths, work_dir,
+            preset,
+            command,
+            cli_args,
+            full_prompt,
+            image_paths,
+            work_dir,
+            cli_model=cli_model,
+            cli_effort=cli_effort,
         )
         spawn_cmd, spawn_opts = build_cli_spawn_spec(executable, args)
 
@@ -970,3 +1381,315 @@ def run_cli_vision_json(
 
         text = extract_cli_text(stdout_text, stderr_text, preset=preset)
         return extract_json_object(text)
+
+
+def build_cli_agent_command(
+    preset: str,
+    command: str,
+    cli_args: str,
+    prompt: str,
+    preview_paths: list[Path],
+    work_dir: Path,
+    *,
+    cli_model: str = '',
+    cli_effort: str = '',
+) -> tuple[str, list[str]]:
+    active_preset = preset if preset in CLI_PRESETS else 'custom'
+    requested = str(command or '').strip() or ('' if active_preset == 'custom' else active_preset)
+    if not requested:
+        raise ValueError('Local CLI command is not configured / 未配置本地 CLI 命令')
+
+    executable = resolve_cli_executable(requested)
+    if not executable:
+        raise ValueError(
+            f'Local CLI "{requested}" not found on PATH / 未找到本地 CLI「{requested}」，请在 AI 设置中检查或重新检测'
+        )
+
+    img_strs = [str(p) for p in preview_paths]
+    raw_args = str(cli_args or '').strip()
+    is_template = bool(raw_args) and (
+        active_preset == 'custom'
+        or ('{{mcpConfig}}' not in raw_args and bool(re.search(r'\{\{(prompt|images|imageDir|model|effort)\}\}', raw_args)))
+    )
+    if is_template:
+        expanded: list[str] = []
+        used_prompt = False
+        for token in split_cli_args(raw_args):
+            if token == '{{images}}':
+                expanded.extend(img_strs)
+                continue
+            if '{{prompt}}' in token:
+                used_prompt = True
+            token = (
+                token
+                .replace('{{prompt}}', prompt)
+                .replace('{{imageDir}}', str(work_dir))
+                .replace('{{images}}', ' '.join(img_strs))
+                .replace('{{model}}', str(cli_model or '').strip())
+                .replace('{{effort}}', str(cli_effort or '').strip().lower())
+            )
+            expanded.append(token)
+        if not used_prompt:
+            expanded.append(prompt)
+        return executable, expanded
+
+    extra_tokens = split_cli_args(raw_args) if raw_args and '{{mcpConfig}}' not in raw_args else []
+    model_effort_args = build_cli_model_effort_args(active_preset, cli_model, cli_effort)
+
+    if active_preset == 'codex':
+        args = ['exec', '--skip-git-repo-check', '--ephemeral', '--json', '-s', 'workspace-write', *model_effort_args, *extra_tokens]
+        for p in img_strs:
+            args.extend(['-i', p])
+        args.append(prompt)
+        return executable, args
+
+    if active_preset == 'claude':
+        return executable, [
+            '-p', prompt,
+            '--permission-mode', 'dontAsk',
+            '--tools', 'Read,Bash',
+            '--allowedTools', 'Read,Bash',
+            '--add-dir', str(work_dir),
+            '--no-session-persistence',
+            '--output-format', 'stream-json',
+            '--verbose',
+            *model_effort_args,
+            *extra_tokens,
+        ]
+
+    if active_preset == 'agy':
+        return executable, [
+            '-p', prompt,
+            '--output-format', 'stream-json',
+            '--dangerously-skip-permissions',
+            '--disable-slash-commands',
+            '--add-dir', str(work_dir),
+            *model_effort_args,
+            *extra_tokens,
+        ]
+
+    if active_preset == 'gemini':
+        return executable, ['-p', prompt, '-o', 'stream-json', '--skip-trust', *model_effort_args, *extra_tokens]
+
+    if active_preset == 'opencode':
+        return executable, _inject_args_before_prompt(['run', '--format', 'json', prompt], [*model_effort_args, *extra_tokens], 1)
+
+    if active_preset == 'qwen':
+        return executable, ['-p', prompt, '--output-format', 'stream-json', '--yolo', *model_effort_args, *extra_tokens]
+
+    if active_preset == 'kimi':
+        return executable, ['--print', '--output-format', 'stream-json', '-p', prompt, *model_effort_args, *extra_tokens]
+
+    if active_preset == 'codebuddy':
+        return executable, ['-p', prompt, '--permission-mode', 'dontAsk', '--output-format', 'stream-json', '--verbose', *model_effort_args, *extra_tokens]
+
+    if active_preset == 'iflow':
+        return executable, ['-p', prompt, '--yolo', *model_effort_args, *extra_tokens]
+
+    if active_preset == 'qodercli':
+        return executable, ['-p', prompt, '--output-format', 'stream-json', '--yolo', *model_effort_args, *extra_tokens]
+
+    return executable, [*model_effort_args, *extra_tokens, prompt]
+
+
+def _build_agent_workspace_prompt(
+    base_prompt: str,
+    *,
+    source_path: Path,
+    source_meta: dict[str, Any],
+    preview_entries: list[tuple[str, Path]],
+    work_dir: Path,
+    helper_script: Path,
+) -> str:
+    py_exe = sys.executable
+    helper_prefix = f'"{py_exe}" "{helper_script}" --work-dir "{work_dir}"'
+    lines = [
+        base_prompt,
+        '',
+        '## Workspace & Confined Files',
+        f'- Working directory: {work_dir}',
+        f'- Source file: {source_path} (original filename: {source_meta.get("filename", source_path.name)})',
+        f'- Source metadata: {json.dumps(source_meta, ensure_ascii=False)}',
+    ]
+    if preview_entries:
+        lines.append('- Initial preview images:')
+        for label, p in preview_entries:
+            lines.append(f'  - {label}: {p.name} ({p})')
+    lines.extend([
+        '',
+        '## Available Helper Commands (confined to working directory)',
+        f'- Probe metadata: {helper_prefix} probe',
+        f'- Extract video frames (supports >24 frames or targeted windows):',
+        f'  - {helper_prefix} extract-frames --smart --max 36',
+        f'  - {helper_prefix} extract-frames --start 0 --end 30 --count 12',
+        f'  - {helper_prefix} extract-frames --times 1.0,2.5,5.0',
+        f'- Render PDF pages on demand: {helper_prefix} render-pdf --pages 1-8 --max-dim 2400',
+        f'- Extract audio MP3 from video/audio: {helper_prefix} extract-audio',
+        f'- Deterministically parse MusicXML/MIDI/GP/DMO/JSON losslessly: {helper_prefix} parse-score',
+        f'- Attempt local ADT drum transcription draft (if sidecar available): {helper_prefix} run-adt',
+        f'- Validate candidate JSON before returning: {helper_prefix} validate-candidate candidate.json',
+        '',
+        '## Output Contract',
+        'Decide the BEST strategy for this exact file. Do NOT modify files outside the working directory.',
+        'Return ONLY ONE JSON object (or write it to result.json inside the working directory and return {"resultFile":"result.json"}):',
+        '1. Adopt exact parsed score (preferred for valid MusicXML/MIDI/GP/DMO/JSON):',
+        '   {"action":"adopt_parsed","reason":"..."} (after running parse-score)',
+        '2. Recommend offline rule-based OMR (crisp computer-engraved PDF or scrolling sheet video):',
+        '   {"action":"delegate_local_omr","reason":"..."}',
+        '3. Recommend offline neural ADT (pure audio or live performance/MV video with no readable notation):',
+        '   {"action":"delegate_local_adt","reason":"..."}',
+        '4. Return a transcribed candidate awaiting review (validated with validate-candidate first):',
+        '   {"action":"candidate","reason":"...","pattern":{...},"events":[...],"warnings":[...],"complete":true|false}',
+    ])
+    return '\n'.join(lines)
+
+
+def run_cli_agent_json(
+    preset: str,
+    command: str,
+    cli_args: str,
+    prompt: str,
+    *,
+    raw_bytes: bytes,
+    filename: str,
+    source_meta: dict[str, Any],
+    preview_images: list[tuple[str, str]],
+    code_root: Path,
+    cli_model: str = '',
+    cli_effort: str = '',
+    cancel_event: threading.Event | None = None,
+    timeout: float = 420.0,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    suffix = Path(filename).suffix.lower() or '.bin'
+    helper_script = Path(code_root) / 'scripts' / 'ai_transcribe_tools.py'
+
+    with tempfile.TemporaryDirectory(prefix='drumaio_ai_agent_') as tmp_name:
+        work_dir = Path(tmp_name)
+        source_path = work_dir / f'source{suffix}'
+        source_path.write_bytes(raw_bytes)
+        (work_dir / 'source_meta.json').write_text(
+            json.dumps(source_meta, ensure_ascii=False, indent=2),
+            encoding='utf-8',
+        )
+        preview_entries: list[tuple[str, Path]] = []
+        preview_paths: list[Path] = []
+        for idx, (label, b64_jpeg) in enumerate(preview_images, start=1):
+            p = work_dir / f'preview_{idx:02d}.jpg'
+            p.write_bytes(base64.b64decode(b64_jpeg))
+            preview_entries.append((label, p))
+            preview_paths.append(p)
+
+        full_prompt = _build_agent_workspace_prompt(
+            prompt,
+            source_path=source_path,
+            source_meta=source_meta,
+            preview_entries=preview_entries,
+            work_dir=work_dir,
+            helper_script=helper_script,
+        )
+        executable, args = build_cli_agent_command(
+            preset,
+            command,
+            cli_args,
+            full_prompt,
+            preview_paths,
+            work_dir,
+            cli_model=cli_model,
+            cli_effort=cli_effort,
+        )
+        spawn_cmd, spawn_opts = build_cli_spawn_spec(executable, args)
+        popen_kwargs: dict[str, Any] = {
+            'cwd': str(work_dir),
+            'stdin': subprocess.DEVNULL,
+            'stdout': subprocess.PIPE,
+            'stderr': subprocess.PIPE,
+            **spawn_opts,
+        }
+        if os.name == 'nt':
+            popen_kwargs['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+        else:
+            popen_kwargs['start_new_session'] = True
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise CLIAnalysisCancelled('AI analysis cancelled / 已取消 AI 识谱分析')
+
+        try:
+            proc = subprocess.Popen(spawn_cmd, **popen_kwargs)
+        except OSError as exc:
+            raise ValueError(f'Failed to start local CLI "{executable}": {exc} / 启动本地 CLI 失败') from exc
+
+        stdout_chunks: list[bytes] = []
+        stderr_chunks: list[bytes] = []
+        t_out = threading.Thread(target=_drain_stream, args=(proc.stdout, stdout_chunks), daemon=True)
+        t_err = threading.Thread(target=_drain_stream, args=(proc.stderr, stderr_chunks), daemon=True)
+        t_out.start()
+        t_err.start()
+
+        deadline = time.monotonic() + timeout
+        did_kill = False
+        try:
+            while True:
+                rc = proc.poll()
+                if rc is not None:
+                    break
+                if cancel_event is not None and cancel_event.is_set():
+                    did_kill = True
+                    _kill_process_tree(proc)
+                    raise CLIAnalysisCancelled('AI analysis cancelled / 已取消 AI 识谱分析')
+                if time.monotonic() >= deadline:
+                    did_kill = True
+                    _kill_process_tree(proc)
+                    raise ValueError(f'Local CLI timed out after {int(timeout)}s / 本地 CLI 执行超时')
+                time.sleep(0.15)
+        finally:
+            if not did_kill and proc.poll() is None:
+                _kill_process_tree(proc)
+            t_out.join(timeout=1.0)
+            t_err.join(timeout=1.0)
+
+        stdout_text = b''.join(stdout_chunks).decode('utf-8', errors='replace')
+        stderr_text = b''.join(stderr_chunks).decode('utf-8', errors='replace')
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise CLIAnalysisCancelled('AI analysis cancelled / 已取消 AI 识谱分析')
+
+        if proc.returncode not in (0, None):
+            filtered = _filter_benign_stderr(stderr_text)
+            detail = filtered[:400] if filtered else f'exit code {proc.returncode}'
+            raise ValueError(f'Local CLI ({preset}) failed: {detail} / 本地 CLI 执行失败')
+
+        result_obj: dict[str, Any] | None = None
+        result_file_path = work_dir / 'result.json'
+        try:
+            text = extract_cli_text(stdout_text, stderr_text, preset=preset)
+            parsed = extract_json_object(text)
+            if isinstance(parsed, dict) and isinstance(parsed.get('resultFile'), str):
+                candidate_file = (work_dir / parsed['resultFile']).resolve()
+                candidate_file.relative_to(work_dir.resolve())
+                loaded = json.loads(candidate_file.read_text(encoding='utf-8'))
+                if isinstance(loaded, dict):
+                    result_obj = loaded
+            else:
+                result_obj = parsed
+        except (ValueError, json.JSONDecodeError, OSError):
+            if result_file_path.is_file():
+                loaded = json.loads(result_file_path.read_text(encoding='utf-8'))
+                if isinstance(loaded, dict):
+                    result_obj = loaded
+            else:
+                raise
+
+        if not isinstance(result_obj, dict):
+            raise ValueError('Local CLI agent did not return a JSON object / 本地 CLI Agent 未返回有效 JSON 对象')
+
+        parsed_score_obj: dict[str, Any] | None = None
+        parsed_score_path = work_dir / 'parsed_score.json'
+        if parsed_score_path.is_file():
+            try:
+                loaded_score = json.loads(parsed_score_path.read_text(encoding='utf-8'))
+                if isinstance(loaded_score, dict):
+                    parsed_score_obj = loaded_score
+            except (OSError, json.JSONDecodeError):
+                parsed_score_obj = None
+
+        return result_obj, parsed_score_obj

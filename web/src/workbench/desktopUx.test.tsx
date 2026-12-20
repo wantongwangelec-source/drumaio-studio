@@ -1037,7 +1037,9 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     expect(hubRender.container.querySelector(".wb-omr-step-row")).toBeNull();
     expect(hubRender.container.querySelector("#fetchUrl")).toBeInTheDocument();
     expect(hubRender.container.querySelector("#fetchName")).toBeInTheDocument();
-    expect(hubRender.container.querySelector("#fetchBtn")).toBeInTheDocument();
+    expect(hubRender.container.querySelector("#fetchRoute")).toBeInTheDocument();
+    expect(hubRender.container.querySelector("#aiImportBtn")).toBeInTheDocument();
+    expect(hubRender.container.querySelector("#fetchBtn")).toBeNull();
     expect(hubRender.container.querySelector("#fileIn")).toBeInTheDocument();
     expect(hubRender.container.querySelector("details")).toBeNull();
     expect(hubRender.container.querySelector(".wb-ingest-hint")).toBeNull();
@@ -1607,8 +1609,9 @@ describe("Narrow-viewport chrome alignment with Drummer header & transport", () 
     const actions = container.querySelector(".wb-import-actions") as HTMLElement;
     const aiBtn = container.querySelector("#aiImportBtn") as HTMLElement;
     expect(actions).toContainElement(aiBtn);
-    expect(actions.lastElementChild).toBe(aiBtn);
-    expect(aiBtn).toHaveTextContent(/AI Transcribe/);
+    expect(actions.lastElementChild).toHaveClass("wb-import-analyze-group");
+    expect(actions.lastElementChild?.lastElementChild).toBe(aiBtn);
+    expect(aiBtn).toHaveTextContent(/Start Analysis/);
     expect(container.querySelector(".wb-route-row")).toBeNull();
     expect(container.querySelector(".wb-omr-step-row")).toBeNull();
     expect(container.querySelector(".wb-lan-listen-hint")).toBeNull();
@@ -1719,7 +1722,7 @@ describe("Home hub, header trimming & export split button", () => {
     expect(container.querySelector("#fileIn")?.getAttribute("accept")).toContain(".pdf");
 
     fireEvent.change(container.querySelector("#fetchUrl")!, { target: { value: "https://example.com/v" } });
-    fireEvent.click(container.querySelector("#fetchBtn")!);
+    fireEvent.click(container.querySelector("#aiImportBtn")!);
     await waitFor(() => expect(onFetchUrl).toHaveBeenCalledWith("https://example.com/v", "", "auto", 8));
 
     const file = new File(["audio"], "beat.mp3", { type: "audio/mpeg" });
@@ -2028,7 +2031,7 @@ describe("Home hub, header trimming & export split button", () => {
         }),
       );
 
-      fireEvent.click(baseElement.querySelector("#fetchBtn")!);
+      fireEvent.click(baseElement.querySelector("#aiImportBtn")!);
       const status = baseElement.querySelector('#workbenchStatusBar [role="status"]') as HTMLElement;
       await waitFor(() => expect(baseElement.querySelector("#importErrorBanner")).toBeInTheDocument());
       expect(baseElement.querySelector("#importErrorBanner")).toHaveTextContent(/Unsupported URL/);
@@ -2289,12 +2292,12 @@ describe("Home hub, header trimming & export split button", () => {
     const { container, baseElement } = render(<App />);
     const urlInput = baseElement.querySelector("#fetchUrl") as HTMLInputElement;
     const nameInput = baseElement.querySelector("#fetchName") as HTMLInputElement;
-    const fetchBtn = baseElement.querySelector("#fetchBtn") as HTMLButtonElement;
+    const analyzeBtn = baseElement.querySelector("#aiImportBtn") as HTMLButtonElement;
     const uploadBtn = baseElement.querySelector("#uploadBtn") as HTMLButtonElement;
 
     fireEvent.change(urlInput, { target: { value: "https://www.bilibili.com/video/BV1test" } });
     fireEvent.change(nameInput, { target: { value: "Lemon" } });
-    fireEvent.click(fetchBtn);
+    fireEvent.click(analyzeBtn);
 
     await waitFor(() => expect(baseElement.querySelector("#importProgress")).toBeInTheDocument());
     const progressEl = baseElement.querySelector("#importProgress") as HTMLElement;
@@ -2305,9 +2308,8 @@ describe("Home hub, header trimming & export split button", () => {
     // Other import actions are disabled while an import job is running
     expect(urlInput).toBeDisabled();
     expect(nameInput).toBeDisabled();
-    expect(fetchBtn).toBeDisabled();
+    expect(analyzeBtn).toBeDisabled();
     expect(uploadBtn).toBeDisabled();
-    expect(baseElement.querySelector("#aiImportBtn")).toBeDisabled();
 
     // Polling sees running job -> sidebar does NOT show inline process progress bars
     expect(container.querySelector("#songList .wb-job-progress")).toBeNull();
@@ -2379,7 +2381,7 @@ describe("Home hub, header trimming & export split button", () => {
 
       fireEvent.change(urlInput, { target: { value: "https://example.com/bad" } });
       fireEvent.change(nameInput, { target: { value: "Lemon" } });
-      fireEvent.click(baseElement.querySelector("#fetchBtn")!);
+      fireEvent.click(baseElement.querySelector("#aiImportBtn")!);
 
       await waitFor(() => expect(baseElement.querySelector("#importErrorBanner")).toBeInTheDocument());
       expect(baseElement.querySelector("#importErrorBanner")).toHaveTextContent(/Unsupported URL/);
@@ -2390,7 +2392,7 @@ describe("Home hub, header trimming & export split button", () => {
 
       mode = "failJob";
       fireEvent.change(urlInput, { target: { value: "https://www.bilibili.com/video/BV1test" } });
-      fireEvent.click(baseElement.querySelector("#fetchBtn")!);
+      fireEvent.click(baseElement.querySelector("#aiImportBtn")!);
 
       await waitFor(() =>
         expect(baseElement.querySelector("#importProgress")).toHaveAttribute("data-status", "error"),
@@ -3600,7 +3602,7 @@ describe("Marquee & selection blank-area dismiss", () => {
       }),
     );
 
-    const { container, getByRole, findByText } = render(<App />);
+    const { container, getByRole, queryByRole, findByText } = render(<App />);
     await findByText("DemoBeat");
 
     // URL fetch row stays ABOVE divider and primary action row
@@ -3612,9 +3614,10 @@ describe("Marquee & selection blank-area dismiss", () => {
     expect(dividerIdx).toBeGreaterThan(urlRowIdx);
     expect(actionsIdx).toBeGreaterThan(dividerIdx);
 
-    // Video song context menu offers AI Vision
+    // Video song context menu offers multimodal AI transcription (not vision-only)
     fireEvent.click(container.querySelector(".wb-song-menu-btn")!);
-    expect(getByRole("menuitem", { name: /AI 视觉扒谱|AI Vision/ })).toBeInTheDocument();
+    expect(getByRole("menuitem", { name: /重新识别（AI 扒谱）|Re-run Recognition \(AI\)/ })).toBeInTheDocument();
+    expect(queryByRole("menuitem", { name: /视觉/ })).toBeNull();
     fireEvent.keyDown(window, { key: "Escape" });
 
     // Image upload opens AIImportModal directly
@@ -3642,7 +3645,7 @@ describe("Marquee & selection blank-area dismiss", () => {
     await waitFor(() => expect(container.querySelector("#fetchRoute")).toBeInTheDocument());
     fireEvent.change(container.querySelector("#fetchRoute")!, { target: { value: "omr" } });
     fireEvent.change(container.querySelector("#fetchUrl")!, { target: { value: "https://www.bilibili.com/video/BV1xx411c7mD" } });
-    fireEvent.click(container.querySelector("#fetchBtn")!);
+    fireEvent.click(container.querySelector("#aiImportBtn")!);
     await waitFor(() =>
       expect(fetchPayloads).toEqual([
         { url: "https://www.bilibili.com/video/BV1xx411c7mD", name: "", route: "omr", step: 8 },

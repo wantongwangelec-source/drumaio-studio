@@ -30,9 +30,14 @@ Check vs reference: python scripts/omr_crops_check.py <song>
 
 Usage: python scripts/omr_crops.py <song> [--step 8]
 """
-import sys, glob, re, collections
+import sys, re, collections
 from pathlib import Path
 import numpy as np, cv2
+
+_CODE_ROOT = str(Path(__file__).resolve().parent.parent)
+if _CODE_ROOT not in sys.path:
+    sys.path.insert(0, _CODE_ROOT)
+from scripts.studio.cv_io import imread_unicode, imwrite_unicode
 
 try:
     import pytesseract
@@ -613,6 +618,12 @@ def merge_sliver_bars(
 
 
 def main():
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     args = sys.argv[1:]
     song = [a for a in args if not a.startswith("--")][0]
     paged = "--paged" in args
@@ -621,14 +632,17 @@ def main():
     for sub in ("bars", "_frames"):
         (out / sub).mkdir(parents=True, exist_ok=True)
 
-    files = sorted(glob.glob(f"{frames_dir}/f[0-9]*.png"), key=fnum)
+    files = [str(p) for p in sorted(Path(frames_dir).glob("f[0-9]*.png"), key=fnum)]
     if not files:
         print(f"no frames in {frames_dir}"); return
 
     # --- pass 1: detect rows + barlines per frame, build ink profiles -----------
     frames = []  # (fn, path, H, W, profile, rows)  rows: list of dicts
     for f in files:
-        img = cv2.imread(f); gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        img = imread_unicode(f)
+        if img is None:
+            continue
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         H, W = gray.shape; x0, x1 = int(W * 0.04), int(W * 0.985)
         ink = (gray[:, x0:x1] < 150).sum(axis=1)
         all_lines, sysz, staff_thresh = detect_frame_systems(gray, x0, x1)
@@ -690,7 +704,10 @@ def main():
 
     # --- per row: cells (with multi-rest multiplicity), span, OCR'd bar number ---
     for fr in frames:
-        gray = cv2.cvtColor(cv2.imread(fr["path"]), cv2.COLOR_BGR2GRAY)
+        _fr_img = imread_unicode(fr["path"])
+        if _fr_img is None:
+            continue
+        gray = cv2.cvtColor(_fr_img, cv2.COLOR_BGR2GRAY)
         for r in fr["rows"]:
             rm = (gray[r["top"], r["x0"]:r["x1"]] < r.get("staff_thresh", 150))
             left = r["x0"] + int(np.argmax(rm)) if rm.any() else r["x0"]
@@ -877,7 +894,9 @@ def main():
             print(f"  [multirest] anchored {anchored} rest counts to printed row numbers")
 
     def row_cursor(fr_idx, r):
-        img = cv2.imread(frames[fr_idx]["path"])
+        img = imread_unicode(frames[fr_idx]["path"])
+        if img is None:
+            return False
         return has_blue_cursor(img[r["ytop"]:r["ybot"], r["x0"]:r["x1"]])
 
     def row_bar_numbers(start, r):
@@ -922,7 +941,9 @@ def main():
             cursor_left += 1
         if r["in_wm"]:
             wm_left += 1
-        img = cv2.imread(frames[i]["path"])
+        img = imread_unicode(frames[i]["path"])
+        if img is None:
+            continue
         ytop, ybot = r["ytop"], r["ybot"]; sp = r["sp"]; W = frames[i]["W"]
         manifest.append({"start": start, "path": frames[i]["path"],
                          "ytop": ytop, "ybot": ybot, "x0": r["x0"], "x1": r["x1"],
@@ -935,7 +956,7 @@ def main():
             crop = img[ytop:ybot, cxa:cxb]
             if crop.size == 0:
                 bar_no += mult; continue
-            cv2.imwrite(str(out / "bars" / f"bar{bar_no:03d}.png"), crop)
+            imwrite_unicode(out / "bars" / f"bar{bar_no:03d}.png", crop)
             index[bar_no] = (f"frame f{frames[i]['fn']} sys {r['si']+1}/{r['nsys']}"
                              f"{f' [x{mult} bars]' if mult > 1 else ''}"
                              f"{' [cursor]' if cur else ''}{' [wm-zone]' if r['in_wm'] else ''}")
@@ -947,14 +968,17 @@ def main():
     for fr in frames:
         if not fr["rows"]:
             continue
-        img = cv2.imread(fr["path"]); x0 = fr["rows"][0]["x0"]; x1 = fr["rows"][0]["x1"]
+        img = imread_unicode(fr["path"])
+        if img is None:
+            continue
+        x0 = fr["rows"][0]["x0"]; x1 = fr["rows"][0]["x1"]
         for r in fr["rows"]:
             cv2.line(img, (x0, r["ytop"]), (x1, r["ytop"]), (0, 200, 200), 2)
             cv2.line(img, (x0, r["ybot"]), (x1, r["ybot"]), (0, 200, 200), 2)
             for (xa, xb) in r["bars"]:
                 cv2.line(img, (xa, r["ytop"]), (xa, r["ybot"]), (0, 0, 220), 2)
                 cv2.line(img, (xb, r["ytop"]), (xb, r["ybot"]), (0, 0, 220), 2)
-        cv2.imwrite(str(out / "_frames" / f"f{fr['fn']:04d}_annot.png"), img)
+        imwrite_unicode(out / "_frames" / f"f{fr['fn']:04d}_annot.png", img)
 
     lines = [f"{song}: {saved} cells, last bar {max(index) if index else 0} "
              f"(numbering anchored to printed bar numbers)"]
@@ -974,7 +998,9 @@ def main():
                         row1_top = fr_r["top"]
                         break
                 break
-        header_meta = detect_score_header_meta(cv2.imread(row1["path"]), row1_top, float(row1["sp"]))
+        header_img = imread_unicode(row1["path"])
+        if header_img is not None:
+            header_meta = detect_score_header_meta(header_img, row1_top, float(row1["sp"]))
     if header_meta:
         (out / "omr_header.json").write_text(_json.dumps(header_meta, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"{song}: {len(frames)} frames, {len(placed)} rows, {saved} cells, "

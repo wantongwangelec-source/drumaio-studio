@@ -39,6 +39,20 @@ export function formatCliPresetLabel(preset: AgentCliPreset, lang: Lang): string
   return labels[preset] || `CLI · ${preset}`;
 }
 
+export function formatCliEngineSummary(
+  preset: AgentCliPreset,
+  cliModel: string | undefined,
+  cliEffort: string | undefined,
+  lang: Lang,
+): string {
+  const parts = [formatCliPresetLabel(preset, lang)];
+  const model = (cliModel || "").trim();
+  const effort = (cliEffort || "").trim();
+  if (model) parts.push(model);
+  if (effort) parts.push(effort);
+  return parts.join(" · ");
+}
+
 export function isLocalCliConfigured(
   agentSettings: AgentPublicSettings | null | undefined,
   detectedClis: DetectedLocalCli[] = [],

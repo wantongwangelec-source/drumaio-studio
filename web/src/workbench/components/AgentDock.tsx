@@ -20,6 +20,7 @@ import {
   Trash2,
   Wrench,
 } from "lucide-react";
+import { studioApi } from "../api/client";
 import { tPair, type Lang } from "../i18n";
 import {
   Badge,
@@ -29,14 +30,18 @@ import {
   TabsList,
   TabsRoot,
   TabsTrigger,
+  UiTooltip,
 } from "../ui";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { CliModelPicker } from "./CliModelPicker";
+import { WheelSelect } from "./WheelSelect";
 import type {
   AgentAuditEntry,
   AgentChatEvent,
   AgentPolicyState,
   AgentPublicSettings,
   AgentSettingsPatch,
+  CliModelDiscoveryResult,
   DetectedLocalCli,
   McpStatus,
   PolicyDecision,
@@ -78,6 +83,11 @@ export interface AgentBridgeAPI {
   readAgentSettings?: () => Promise<AgentPublicSettings>;
   writeAgentSettings?: (patch: AgentSettingsPatch) => Promise<AgentPublicSettings>;
   detectLocalClis?: () => Promise<DetectedLocalCli[]>;
+  discoverCliModels?: (payload: {
+    preset: AgentPublicSettings["cliPreset"] | string;
+    command?: string;
+    refresh?: boolean;
+  }) => Promise<CliModelDiscoveryResult>;
   sendAgentMessage?: (payload: {
     runId?: string;
     text: string;
@@ -86,6 +96,46 @@ export interface AgentBridgeAPI {
   }) => Promise<{ runId: string; text?: string }>;
   cancelAgentRun?: (runId: string) => Promise<boolean>;
   onAgentEvent?: (cb: (event: AgentChatEvent) => void) => () => void;
+  writeClipboardText?: (text: string) => Promise<boolean | void>;
+}
+
+async function copyTextToClipboard(text: string, bridge?: AgentBridgeAPI): Promise<boolean> {
+  if (bridge?.writeClipboardText) {
+    try {
+      await bridge.writeClipboardText(text);
+      return true;
+    } catch {
+      // Fall through to browser clipboard APIs
+    }
+  }
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to legacy execCommand
+    }
+  }
+  if (typeof document !== "undefined" && typeof document.execCommand === "function") {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.top = "-9999px";
+    textarea.style.left = "-9999px";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    try {
+      return Boolean(document.execCommand("copy"));
+    } catch {
+      return false;
+    } finally {
+      document.body.removeChild(textarea);
+    }
+  }
+  return false;
 }
 
 export interface AgentDockProps {
@@ -97,6 +147,11 @@ export interface AgentDockProps {
   onUIStateChanged?: (next: WorkspaceUIState) => void;
   externalSettings?: AgentPublicSettings | null;
   onSettingsChanged?: (next: AgentPublicSettings) => void;
+  externalDetectedClis?: DetectedLocalCli[];
+  onRefreshClis?: () => Promise<DetectedLocalCli[] | void>;
+  onSaveCliSettings?: (
+    patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs" | "cliModel" | "cliEffort">,
+  ) => Promise<AgentPublicSettings | void>;
 }
 
 type DockTab = "chat" | "mcp" | "skills";
@@ -146,7 +201,11 @@ function formatProviderPillLabel(settings: AgentPublicSettings, lang: Lang): str
       qodercli: "Qoder CLI",
       custom: tPair(lang, "自定义 CLI", "Custom CLI"),
     };
-    return presetLabels[settings.cliPreset] || `CLI · ${settings.cliPreset}`;
+    const base = presetLabels[settings.cliPreset] || `CLI · ${settings.cliPreset}`;
+    const parts = [base];
+    if (settings.cliModel?.trim()) parts.push(settings.cliModel.trim());
+    if (settings.cliEffort?.trim()) parts.push(settings.cliEffort.trim());
+    return parts.join(" · ");
   }
   return tPair(lang, "仅外部 MCP", "External MCP");
 }
@@ -175,9 +234,29 @@ const DEFAULT_SETTINGS: AgentPublicSettings = {
   cliPreset: "claude",
   cliCommand: "",
   cliArgs: "",
+  cliModel: "",
+  cliEffort: "",
   mcpEnabled: true,
   activeSkills: [],
 };
+
+function normalizeAgentSettings(
+  next: Partial<AgentPublicSettings>,
+  base: AgentPublicSettings = DEFAULT_SETTINGS,
+): AgentPublicSettings {
+  return {
+    ...base,
+    ...next,
+    endpoint: typeof next.endpoint === "string" ? next.endpoint : (base.endpoint ?? ""),
+    model: typeof next.model === "string" ? next.model : (base.model ?? ""),
+    cliCommand: typeof next.cliCommand === "string" ? next.cliCommand : (base.cliCommand ?? ""),
+    cliArgs: typeof next.cliArgs === "string" ? next.cliArgs : (base.cliArgs ?? ""),
+    cliModel: typeof next.cliModel === "string" ? next.cliModel : (base.cliModel ?? ""),
+    cliEffort: typeof next.cliEffort === "string" ? next.cliEffort : (base.cliEffort ?? ""),
+    mcpEnabled: typeof next.mcpEnabled === "boolean" ? next.mcpEnabled : base.mcpEnabled,
+    activeSkills: Array.isArray(next.activeSkills) ? next.activeSkills : base.activeSkills,
+  };
+}
 
 const HARD_DENY_FALLBACK = ["secrets", "updater", "policy", "shell", "fs-outside-data"];
 const CLI_PRESETS: Array<AgentPublicSettings["cliPreset"]> = [
@@ -274,7 +353,7 @@ export function buildExternalMcpPrompt(mcpStatus: McpStatus | null, lang: Lang):
       "```",
       "",
       "## 2. 完整工作台 MCP 工具",
-      "- **曲库、新建、扒谱与导出**：`list_songs`、`get_song`、`get_capabilities`、`list_rhythm_packs`、`create_draft_song`、`open_song`、`rename_song`、`delete_song`、`restore_song_original`、`fetch_video_url`、`get_job_status`、`process_video`、`align_song_tempo`、`convert_song_info`、`export_song`、`manage_stems`、`manage_lan_share`",
+      "- **曲库、新建、扒谱与导出**：`list_songs`、`get_song`、`get_song_media`、`get_bar_images`、`get_song_media_excerpt`、`get_capabilities`、`list_rhythm_packs`、`create_draft_song`、`open_song`、`rename_song`、`delete_song`、`restore_song_original`、`fetch_video_url`、`get_job_status`、`process_video`、`align_song_tempo`、`convert_song_info`、`export_song`、`manage_stems`、`manage_lan_share`",
       "- **全量鼓谱编辑（可撤销）**：`edit_cells`（支持多小节批量）、`copy_bars`、`edit_bar_bpm`、`edit_bar_meter`、`insert_bar`、`delete_bar`、`set_tempo`、`set_groove_feel`、`edit_tuplet`（含连音倚音）、`edit_techniques`、`edit_sticking`、`edit_dynamics`、`edit_score_layout`、`save_current_song`、`undo_editor`、`redo_editor`",
       "- **播放、练习、鼓组音色与视图**：`get_workbench_state`、`set_playback`（倍速/音量/试听）、`configure_practice`（循环/节拍器/速度阶梯/空拍/伴奏轨）、`configure_drum_kit`（鼓组/单鼓音色/混音/试听）、`control_workbench_view`（五线谱/自然间距/原图/弹窗含演奏录屏）",
       "- **技能与动态界面定制**：`list_skills`、`read_skill`、`save_user_skill`、`get_ui_spec`、`patch_ui_spec`、`rollback_ui_spec`",
@@ -298,7 +377,7 @@ export function buildExternalMcpPrompt(mcpStatus: McpStatus | null, lang: Lang):
     "```",
     "",
     "## 2. Full Workbench MCP Tools",
-    "- **Library, Drafts, Transcription & Export**: `list_songs`, `get_song`, `get_capabilities`, `list_rhythm_packs`, `create_draft_song`, `open_song`, `rename_song`, `delete_song`, `restore_song_original`, `fetch_video_url`, `get_job_status`, `process_video`, `align_song_tempo`, `convert_song_info`, `export_song`, `manage_stems`, `manage_lan_share`",
+    "- **Library, Drafts, Transcription & Export**: `list_songs`, `get_song`, `get_song_media`, `get_bar_images`, `get_song_media_excerpt`, `get_capabilities`, `list_rhythm_packs`, `create_draft_song`, `open_song`, `rename_song`, `delete_song`, `restore_song_original`, `fetch_video_url`, `get_job_status`, `process_video`, `align_song_tempo`, `convert_song_info`, `export_song`, `manage_stems`, `manage_lan_share`",
     "- **Full Score Editing (undoable)**: `edit_cells` (single or multi-bar), `copy_bars`, `edit_bar_bpm`, `edit_bar_meter`, `insert_bar`, `delete_bar`, `set_tempo`, `set_groove_feel`, `edit_tuplet` (with tuplet flams), `edit_techniques`, `edit_sticking`, `edit_dynamics`, `edit_score_layout`, `save_current_song`, `undo_editor`, `redo_editor`",
     "- **Playback, Practice, Drum Kit & View**: `get_workbench_state`, `set_playback` (rate/volumes/audition), `configure_practice` (loop/metronome/speedLadder/gap/stems), `configure_drum_kit` (kits/variants/mix/preview), `control_workbench_view` (notation/spacing/modals incl. performance print & recording)",
     "- **Skills & Live UI Studio**: `list_skills`, `read_skill`, `save_user_skill`, `get_ui_spec`, `patch_ui_spec`, `rollback_ui_spec`",
@@ -321,6 +400,9 @@ export const AgentDock: React.FC<AgentDockProps> = ({
   onUIStateChanged,
   externalSettings,
   onSettingsChanged,
+  externalDetectedClis,
+  onRefreshClis,
+  onSaveCliSettings,
 }) => {
   const bridge = bridgeProp ?? getDefaultBridge();
 
@@ -335,16 +417,34 @@ export const AgentDock: React.FC<AgentDockProps> = ({
   const [dockError, setDockError] = useState("");
 
   // Settings & Chat state
-  const [settings, setSettings] = useState<AgentPublicSettings>(DEFAULT_SETTINGS);
-  const [endpointDraft, setEndpointDraft] = useState("");
-  const [modelDraft, setModelDraft] = useState("");
+  const [settings, setSettings] = useState<AgentPublicSettings>(() =>
+    externalSettings ? normalizeAgentSettings(externalSettings) : DEFAULT_SETTINGS,
+  );
+  const [endpointDraft, setEndpointDraft] = useState(() =>
+    externalSettings ? (normalizeAgentSettings(externalSettings).endpoint ?? "") : "",
+  );
+  const [modelDraft, setModelDraft] = useState(() =>
+    externalSettings ? (normalizeAgentSettings(externalSettings).model ?? "") : "",
+  );
   const [apiKeyDraft, setApiKeyDraft] = useState("");
-  const [cliPresetDraft, setCliPresetDraft] = useState<AgentPublicSettings["cliPreset"]>("claude");
-  const [cliCommandDraft, setCliCommandDraft] = useState("");
-  const [cliArgsDraft, setCliArgsDraft] = useState("");
-  const [detectedClis, setDetectedClis] = useState<DetectedLocalCli[]>([]);
+  const [cliPresetDraft, setCliPresetDraft] = useState<AgentPublicSettings["cliPreset"]>(() =>
+    externalSettings ? normalizeAgentSettings(externalSettings).cliPreset : "claude",
+  );
+  const [cliCommandDraft, setCliCommandDraft] = useState(() =>
+    externalSettings ? (normalizeAgentSettings(externalSettings).cliCommand ?? "") : "",
+  );
+  const [cliArgsDraft, setCliArgsDraft] = useState(() =>
+    externalSettings ? (normalizeAgentSettings(externalSettings).cliArgs ?? "") : "",
+  );
+  const [cliModelDraft, setCliModelDraft] = useState(() =>
+    externalSettings ? (normalizeAgentSettings(externalSettings).cliModel ?? "") : "",
+  );
+  const [cliEffortDraft, setCliEffortDraft] = useState(() =>
+    externalSettings ? (normalizeAgentSettings(externalSettings).cliEffort ?? "") : "",
+  );
+  const [detectedClis, setDetectedClis] = useState<DetectedLocalCli[]>(() => externalDetectedClis ?? []);
   const [settingsSavedNote, setSettingsSavedNote] = useState("");
-  const [configExpanded, setConfigExpanded] = useState(true);
+  const [configExpanded, setConfigExpanded] = useState(false);
   const [cliAdvancedOpen, setCliAdvancedOpen] = useState(false);
 
   const [promptText, setPromptText] = useState("");
@@ -395,21 +495,39 @@ export const AgentDock: React.FC<AgentDockProps> = ({
   );
 
   const syncSettings = useCallback((next: AgentPublicSettings, collapseIfReady = false) => {
-    setSettings(next);
-    setEndpointDraft(next.endpoint);
-    setModelDraft(next.model);
-    setCliPresetDraft(next.cliPreset);
-    setCliCommandDraft(next.cliCommand);
-    setCliArgsDraft(next.cliArgs);
+    const normalized = normalizeAgentSettings(next);
+    setSettings(normalized);
+    setEndpointDraft(normalized.endpoint);
+    setModelDraft(normalized.model);
+    setCliPresetDraft(normalized.cliPreset);
+    setCliCommandDraft(normalized.cliCommand);
+    setCliArgsDraft(normalized.cliArgs);
+    setCliModelDraft(normalized.cliModel ?? "");
+    setCliEffortDraft(normalized.cliEffort ?? "");
     if (collapseIfReady) {
-      setConfigExpanded(!isSettingsConfigured(next));
+      setConfigExpanded(false);
     }
   }, []);
 
-  // Initial load from bridge
+  // Initial load from bridge (or web API fallback for detected CLIs)
   useEffect(() => {
-    if (!bridge) return;
     let cancelled = false;
+
+    if (!bridge) {
+      if (!externalDetectedClis || externalDetectedClis.length === 0) {
+        void studioApi
+          .getAICliStatus()
+          .then((status) => {
+            if (!cancelled && Array.isArray(status?.detected)) {
+              setDetectedClis(status.detected);
+            }
+          })
+          .catch(() => {});
+      }
+      return () => {
+        cancelled = true;
+      };
+    }
 
     const loadAll = async () => {
       try {
@@ -423,6 +541,15 @@ export const AgentDock: React.FC<AgentDockProps> = ({
         if (bridge.detectLocalClis) {
           const clis = await bridge.detectLocalClis();
           if (!cancelled) setDetectedClis(clis);
+        } else if (!externalDetectedClis || externalDetectedClis.length === 0) {
+          void studioApi
+            .getAICliStatus()
+            .then((status) => {
+              if (!cancelled && Array.isArray(status?.detected)) {
+                setDetectedClis(status.detected);
+              }
+            })
+            .catch(() => {});
         }
         if (bridge.listSkills) {
           const list = await bridge.listSkills();
@@ -449,27 +576,43 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [bridge, onSettingsChanged, syncSettings, syncUIState, uiStateProp]);
+  }, [bridge, externalDetectedClis, onSettingsChanged, syncSettings, syncUIState, uiStateProp]);
+
+  // Keep detected CLIs synced with App.tsx (crucial in web mode without Electron bridge)
+  useEffect(() => {
+    if (!externalDetectedClis) return;
+    if (externalDetectedClis.length > 0 || !bridge?.detectLocalClis) {
+      setDetectedClis(externalDetectedClis);
+    }
+  }, [bridge, externalDetectedClis]);
 
   // Keep Agent 工坊 synced when AI 扒谱 / Settings updates shared CLI settings
   useEffect(() => {
     if (!externalSettings) return;
     setSettings((prev) => {
+      const merged = normalizeAgentSettings(externalSettings, prev);
       const same =
-        prev.provider === externalSettings.provider &&
-        prev.cliPreset === externalSettings.cliPreset &&
-        prev.cliCommand === externalSettings.cliCommand &&
-        prev.cliArgs === externalSettings.cliArgs &&
-        prev.endpoint === externalSettings.endpoint &&
-        prev.model === externalSettings.model &&
-        prev.hasKey === externalSettings.hasKey;
+        prev.provider === merged.provider &&
+        prev.cliPreset === merged.cliPreset &&
+        prev.cliCommand === merged.cliCommand &&
+        prev.cliArgs === merged.cliArgs &&
+        prev.cliModel === merged.cliModel &&
+        prev.cliEffort === merged.cliEffort &&
+        prev.endpoint === merged.endpoint &&
+        prev.model === merged.model &&
+        prev.hasKey === merged.hasKey &&
+        prev.mcpEnabled === merged.mcpEnabled &&
+        prev.activeSkills.length === merged.activeSkills.length &&
+        prev.activeSkills.every((s, i) => s === merged.activeSkills[i]);
       if (same) return prev;
-      setCliPresetDraft(externalSettings.cliPreset);
-      setCliCommandDraft(externalSettings.cliCommand);
-      setCliArgsDraft(externalSettings.cliArgs);
-      setEndpointDraft(externalSettings.endpoint);
-      setModelDraft(externalSettings.model);
-      return externalSettings;
+      setCliPresetDraft(merged.cliPreset);
+      setCliCommandDraft(merged.cliCommand);
+      setCliArgsDraft(merged.cliArgs);
+      setCliModelDraft(merged.cliModel ?? "");
+      setCliEffortDraft(merged.cliEffort ?? "");
+      setEndpointDraft(merged.endpoint);
+      setModelDraft(merged.model);
+      return merged;
     });
   }, [externalSettings]);
 
@@ -654,7 +797,44 @@ export const AgentDock: React.FC<AgentDockProps> = ({
   }, [bridge, lang]);
 
   const handleSaveSettings = async (overridePatch?: AgentSettingsPatch) => {
-    if (!bridge?.writeAgentSettings) return;
+    if (!bridge?.writeAgentSettings) {
+      const targetProvider = overridePatch?.provider ?? settings.provider;
+      if (targetProvider !== "local-cli") return;
+      const cliPatch: Pick<
+        AgentSettingsPatch,
+        "provider" | "cliPreset" | "cliCommand" | "cliArgs" | "cliModel" | "cliEffort"
+      > = {
+        provider: "local-cli",
+        cliPreset: overridePatch?.cliPreset ?? cliPresetDraft,
+        cliCommand: (overridePatch?.cliCommand ?? cliCommandDraft).trim(),
+        cliArgs: overridePatch?.cliArgs ?? cliArgsDraft,
+        cliModel: (overridePatch?.cliModel ?? cliModelDraft).trim(),
+        cliEffort: overridePatch?.cliEffort ?? cliEffortDraft,
+      };
+      setDockError("");
+      setSettingsSavedNote("");
+      try {
+        if (onSaveCliSettings) {
+          const updated = await onSaveCliSettings(cliPatch);
+          if (updated) {
+            syncSettings(updated);
+            onSettingsChanged?.(updated);
+          }
+        } else {
+          const res = await studioApi.saveAICliConfig(cliPatch);
+          if (Array.isArray(res?.detected)) setDetectedClis(res.detected);
+          if (res?.agentConfig) {
+            syncSettings(res.agentConfig);
+            onSettingsChanged?.(res.agentConfig);
+          }
+        }
+        setSettingsSavedNote(tPair(lang, "已保存", "Saved"));
+        setConfigExpanded(false);
+      } catch (err) {
+        setDockError(formatError(err));
+      }
+      return;
+    }
     setDockError("");
     setSettingsSavedNote("");
     try {
@@ -674,6 +854,8 @@ export const AgentDock: React.FC<AgentDockProps> = ({
           cliPreset: cliPresetDraft,
           cliCommand: cliCommandDraft.trim(),
           cliArgs: cliArgsDraft,
+          cliModel: cliModelDraft.trim(),
+          cliEffort: cliEffortDraft,
         };
       } else {
         patch = {
@@ -686,7 +868,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
       onSettingsChanged?.(next);
       if (apiKeyDraft) setApiKeyDraft("");
       setSettingsSavedNote(tPair(lang, "已保存", "Saved"));
-      if (isSettingsConfigured(next)) setConfigExpanded(false);
+      setConfigExpanded(false);
     } catch (err) {
       setDockError(formatError(err));
     }
@@ -718,9 +900,18 @@ export const AgentDock: React.FC<AgentDockProps> = ({
   };
 
   const handleRefreshClis = async () => {
-    if (!bridge?.detectLocalClis) return;
     try {
-      setDetectedClis(await bridge.detectLocalClis());
+      if (bridge?.detectLocalClis) {
+        setDetectedClis(await bridge.detectLocalClis());
+        return;
+      }
+      if (onRefreshClis) {
+        const res = await onRefreshClis();
+        if (Array.isArray(res)) setDetectedClis(res);
+        return;
+      }
+      const status = await studioApi.getAICliStatus();
+      if (Array.isArray(status?.detected)) setDetectedClis(status.detected);
     } catch (err) {
       setDockError(formatError(err));
     }
@@ -728,7 +919,18 @@ export const AgentDock: React.FC<AgentDockProps> = ({
 
   const handleSendMessage = async (overrideText?: string) => {
     const text = (overrideText !== undefined ? overrideText : promptText).trim();
-    if (!text || !bridge?.sendAgentMessage || settings.provider === "external-mcp") return;
+    if (!text || settings.provider === "external-mcp") return;
+    if (!bridge?.sendAgentMessage) {
+      setConfigExpanded(false);
+      setDockError(
+        tPair(
+          lang,
+          "对话 Agent 需在 Electron 桌面端运行（负责本地 MCP 网关与加密密钥）；当前为浏览器开发预览，请使用桌面应用或 npm run dev 启动以体验完整对话。",
+          "Chat Agent runs inside the Electron desktop app (local MCP gateway & encrypted keys). Browser preview cannot run Agent chats—use the desktop app or `npm run dev`.",
+        ),
+      );
+      return;
+    }
 
     setDockError("");
     setConfigExpanded(false);
@@ -823,13 +1025,13 @@ export const AgentDock: React.FC<AgentDockProps> = ({
 
   const handleCopyAssistant = async (turn: ChatTurn) => {
     if (!turn.assistantText) return;
-    try {
-      await navigator.clipboard?.writeText(turn.assistantText);
+    const ok = await copyTextToClipboard(turn.assistantText, bridge);
+    if (ok) {
       setCopiedTurnId(turn.id);
       setTimeout(() => {
         setCopiedTurnId((curr) => (curr === turn.id ? null : curr));
       }, 1600);
-    } catch {
+    } else {
       setCopiedTurnId(null);
     }
   };
@@ -893,23 +1095,23 @@ export const AgentDock: React.FC<AgentDockProps> = ({
 
   const handleCopyMcpConfig = async () => {
     if (!mcpStatus?.clientConfig) return;
-    try {
-      const text = JSON.stringify(mcpStatus.clientConfig, null, 2);
-      await navigator.clipboard?.writeText(text);
+    const text = JSON.stringify(mcpStatus.clientConfig, null, 2);
+    const ok = await copyTextToClipboard(text, bridge);
+    if (ok) {
       setCopiedConfig(true);
       setTimeout(() => setCopiedConfig(false), 1800);
-    } catch {
+    } else {
       setCopiedConfig(false);
     }
   };
 
   const handleCopyMcpPrompt = async () => {
     if (!mcpStatus?.clientConfig) return;
-    try {
-      await navigator.clipboard?.writeText(buildExternalMcpPrompt(mcpStatus, lang));
+    const ok = await copyTextToClipboard(buildExternalMcpPrompt(mcpStatus, lang), bridge);
+    if (ok) {
       setCopiedPrompt(true);
       setTimeout(() => setCopiedPrompt(false), 1800);
-    } catch {
+    } else {
       setCopiedPrompt(false);
     }
   };
@@ -1069,7 +1271,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     return match ? match.available : settings.cliPreset === "custom";
   }, [detectedClis, settings]);
   const providerReady = isSettingsConfigured(settings) && activeCliDetected;
-  const showConfigPanel = !isSettingsConfigured(settings) || configExpanded;
+  const showConfigPanel = configExpanded;
   const showCliAdvanced =
     cliAdvancedOpen || cliPresetDraft === "custom" || Boolean(cliCommandDraft.trim() || cliArgsDraft.trim());
 
@@ -1129,32 +1331,36 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                   <div className="wb-agent-config">
                     <div className="wb-toolbar-row" style={{ justifyContent: "space-between" }}>
                       <strong>{tPair(lang, "AI 服务配置", "AI Connection")}</strong>
-                      {isSettingsConfigured(settings) && (
-                        <Button size="xs" variant="ghost" onClick={() => setConfigExpanded(false)}>
-                          {tPair(lang, "收起", "Hide")}
-                        </Button>
-                      )}
+                      <Button size="xs" variant="ghost" onClick={() => setConfigExpanded(false)}>
+                        {tPair(lang, "收起", "Hide")}
+                      </Button>
                     </div>
-                    <label className="wb-form-label">
-                      {tPair(lang, "运行模式", "Provider")}
-                      <select
-                        aria-label={tPair(lang, "运行模式", "Provider")}
+                    <div className="wb-form-label">
+                      <span>{tPair(lang, "运行模式", "Provider")}</span>
+                      <WheelSelect
+                        id="agentDockProvider"
+                        wide
+                        ariaLabel={tPair(lang, "运行模式", "Provider")}
                         value={settings.provider}
-                        onChange={(e) =>
-                          handleProviderChange(e.target.value as AgentPublicSettings["provider"])
+                        options={[
+                          {
+                            value: "openai-compatible",
+                            label: tPair(lang, "AI 接口 (API Key / 本地模型)", "AI API (Key / Local LLM)"),
+                          },
+                          {
+                            value: "local-cli",
+                            label: tPair(lang, "本机 AI 工具 (CLI)", "Local AI Tool (CLI)"),
+                          },
+                          {
+                            value: "external-mcp",
+                            label: tPair(lang, "仅外部 AI 接入 (MCP)", "External AI Only (MCP)"),
+                          },
+                        ]}
+                        onChange={(v) =>
+                          handleProviderChange(v as AgentPublicSettings["provider"])
                         }
-                      >
-                        <option value="openai-compatible">
-                          {tPair(lang, "AI 接口 (API Key / 本地模型)", "AI API (Key / Local LLM)")}
-                        </option>
-                        <option value="local-cli">
-                          {tPair(lang, "本机 AI 工具 (CLI)", "Local AI Tool (CLI)")}
-                        </option>
-                        <option value="external-mcp">
-                          {tPair(lang, "仅外部 AI 接入 (MCP)", "External AI Only (MCP)")}
-                        </option>
-                      </select>
-                    </label>
+                      />
+                    </div>
 
                     {settings.provider === "openai-compatible" && (
                       <>
@@ -1233,22 +1439,27 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                           <div className="wb-cli-list">
                             {availableClis.map((cli) => {
                               const selected = cliPresetDraft === cli.id;
+                              const tooltipText = cli.command
+                                ? tPair(lang, `可用 · ${cli.command}`, `Available · ${cli.command}`)
+                                : tPair(lang, "可用", "Available");
                               return (
-                                <button
-                                  key={cli.id}
-                                  type="button"
-                                  className={`wb-cli-chip available${selected ? " selected" : ""}`}
-                                  title={cli.command || undefined}
-                                  onClick={() =>
-                                    setCliPresetDraft(cli.id as AgentPublicSettings["cliPreset"])
-                                  }
-                                >
-                                  <span className="wb-agent-dot ready" />
-                                  <span>{cli.id}</span>
-                                  <span className="wb-cli-chip-status">
-                                    {tPair(lang, "可用", "Available")}
-                                  </span>
-                                </button>
+                                <UiTooltip key={cli.id} content={tooltipText}>
+                                  <button
+                                    type="button"
+                                    className={`wb-cli-chip available${selected ? " selected" : ""}`}
+                                    onClick={() => {
+                                      const nextPreset = cli.id as AgentPublicSettings["cliPreset"];
+                                      if (nextPreset !== cliPresetDraft) {
+                                        setCliModelDraft("");
+                                        setCliEffortDraft("");
+                                      }
+                                      setCliPresetDraft(nextPreset);
+                                    }}
+                                  >
+                                    <span className="wb-agent-dot ready" aria-hidden="true" />
+                                    <span>{cli.id}</span>
+                                  </button>
+                                </UiTooltip>
                               );
                             })}
                           </div>
@@ -1268,26 +1479,40 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                             "Connected via Drumaio's policy-gated MCP server: reads run automatically; score edits still prompt for approval.",
                           )}
                         </p>
-                        <label className="wb-form-label">
-                          {tPair(lang, "CLI 预设", "CLI Preset")}
-                          <select
-                            aria-label={tPair(lang, "CLI 预设", "CLI Preset")}
+                        <div className="wb-form-label">
+                          <span>{tPair(lang, "CLI 预设", "CLI Preset")}</span>
+                          <WheelSelect
+                            id="agentDockCliPreset"
+                            wide
+                            ariaLabel={tPair(lang, "CLI 预设", "CLI Preset")}
                             value={
                               availableCliPresetOptions.includes(cliPresetDraft)
                                 ? cliPresetDraft
                                 : (availableCliPresetOptions[0] ?? "custom")
                             }
-                            onChange={(e) =>
-                              setCliPresetDraft(e.target.value as AgentPublicSettings["cliPreset"])
-                            }
-                          >
-                            {availableCliPresetOptions.map((preset) => (
-                              <option key={preset} value={preset}>
-                                {preset}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
+                            options={availableCliPresetOptions.map((preset) => ({
+                              value: preset,
+                              label: preset,
+                            }))}
+                            onChange={(v) => {
+                              setCliPresetDraft(v as AgentPublicSettings["cliPreset"]);
+                              setCliModelDraft("");
+                              setCliEffortDraft("");
+                            }}
+                          />
+                        </div>
+                        <CliModelPicker
+                          lang={lang}
+                          compact
+                          idPrefix="agentDockCli"
+                          preset={cliPresetDraft}
+                          command={cliCommandDraft}
+                          cliModel={cliModelDraft}
+                          cliEffort={cliEffortDraft}
+                          onChangeModel={setCliModelDraft}
+                          onChangeEffort={setCliEffortDraft}
+                          discoverModels={bridge?.discoverCliModels}
+                        />
                         <Button
                           size="xs"
                           variant="ghost"
@@ -1900,17 +2125,19 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                                   <code className="wb-policy-cat-code">{category}</code>
                                 </td>
                                 <td>
-                                  <select
-                                    aria-label={category}
+                                  <WheelSelect
+                                    wide={false}
+                                    ariaLabel={category}
                                     value={decision}
-                                    onChange={(e) =>
-                                      void handlePolicyRuleChange(category, e.target.value as PolicyDecision)
+                                    options={[
+                                      { value: "allow", label: tPair(lang, "自动允许", "Allow") },
+                                      { value: "ask", label: tPair(lang, "每次询问", "Ask me") },
+                                      { value: "deny", label: tPair(lang, "禁止", "Deny") },
+                                    ]}
+                                    onChange={(v) =>
+                                      void handlePolicyRuleChange(category, v as PolicyDecision)
                                     }
-                                  >
-                                    <option value="allow">{tPair(lang, "自动允许", "Allow")}</option>
-                                    <option value="ask">{tPair(lang, "每次询问", "Ask me")}</option>
-                                    <option value="deny">{tPair(lang, "禁止", "Deny")}</option>
-                                  </select>
+                                  />
                                 </td>
                               </tr>
                             );

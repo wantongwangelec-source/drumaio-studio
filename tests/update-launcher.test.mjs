@@ -35,3 +35,14 @@ test('nsis helper validates candidate digest before signalling waiting status',{
   await assert.rejects(launchPortableHelper({root,helper,jobPath,job}),/verification|helper|Update/i);
  }finally{child?.kill();await rm(root,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
 });
+
+test('nsis helper passes --updated and skips recreating deleted desktop shortcut while keeping /D= last', async () => {
+ const script = await readFile(resolve('desktop/nsis-update.ps1'), 'utf8');
+ assert.match(script, /GetFolderPath\('Desktop'\)/);
+ assert.match(script, /CommonDesktopDirectory/);
+ assert.match(script, /\$installerArgs\s*=\s*@\(\s*'\/S'\s*,\s*'--updated'\s*\)/);
+ assert.match(script, /--no-desktop-shortcut/);
+ const noDeskIdx = script.indexOf("'--no-desktop-shortcut'");
+ const dirArgIdx = script.indexOf('$installerArgs += $dirArg');
+ assert.ok(noDeskIdx > 0 && dirArgIdx > noDeskIdx, '/D= must remain the final installer argument');
+});

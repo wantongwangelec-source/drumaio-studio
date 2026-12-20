@@ -19,3 +19,10 @@ it("resolves the actual system locale while accepting legacy preferences", () =>
   expect(resolveUiLang("system", "en-US")).toBe("en");
   expect(languageTag(resolveUiLang("zh"))).toBe("zh-CN");
 });
+
+it("keeps groove feel dropdown labels compact without parenthetical hints", () => {
+  expect(tr("zh", "feelStraight")).toBe("直拍");
+  expect(tr("zh", "feelShuffle8")).toBe("Shuffle");
+  expect(tr("en", "feelStraight")).toBe("Straight");
+  expect(tr("en", "feelShuffle8")).toBe("Shuffle");
+});

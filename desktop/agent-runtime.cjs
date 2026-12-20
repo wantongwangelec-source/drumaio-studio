@@ -2,10 +2,10 @@
 
 const { spawn, spawnSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
-const { accessSync, constants: fsConstants, existsSync, readdirSync, statSync } = require('node:fs');
+const { accessSync, constants: fsConstants, existsSync, readdirSync, readFileSync, statSync } = require('node:fs');
 const { mkdir, rm, unlink, writeFile } = require('node:fs/promises');
 const { homedir } = require('node:os');
-const { delimiter, join } = require('node:path');
+const { delimiter, dirname, join, resolve: resolvePath } = require('node:path');
 const { resolveMcpStdioSpec } = require('./mcp-launcher.cjs');
 
 const DETECTED_CLI_IDS = Object.freeze([
@@ -421,12 +421,78 @@ function escapeWinCmdArg(rawArg, doubleEscapeMetaChars = true) {
   return arg;
 }
 
+function unwrapWindowsCmdShim(command, { env = process.env } = {}) {
+  if (!command || !/\.cmd$/i.test(command) || !existsSync(command)) return null;
+  let content = '';
+  try {
+    const stat = statSync(command);
+    if (!stat.isFile() || stat.size > 4096) return null;
+    content = readFileSync(command, 'utf8');
+  } catch {
+    return null;
+  }
+  const shimDir = dirname(command);
+
+  // Direct .exe npm shim, e.g. "%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe" %*
+  const exeMatch = content.match(/"(?:%~?dp0%?|%dp0%)[\\/]?([^"\r\n]+\.exe)"\s+%\*/i);
+  if (exeMatch) {
+    const rel = exeMatch[1].replace(/[\\/]+/g, join('a', 'b').includes('\\') ? '\\' : '/');
+    const targetExe = resolvePath(shimDir, rel);
+    if (existsSync(targetExe)) {
+      return { command: targetExe, prefixArgs: [] };
+    }
+  }
+
+  // Node .js/.cjs/.mjs npm shim, e.g. "%_prog%" "%dp0%\node_modules\pkg\cli.js" %*
+  const jsMatch = content.match(
+    /"%_prog%"\s+((?:--[^\s"]+\s+)*)"(?:%~?dp0%?|%dp0%)[\\/]?([^"\r\n]+\.(?:js|cjs|mjs))"\s+%\*/i,
+  );
+  if (jsMatch) {
+    const nodeFlags = jsMatch[1] ? jsMatch[1].trim().split(/\s+/).filter(Boolean) : [];
+    const rel = jsMatch[2].replace(/[\\/]+/g, join('a', 'b').includes('\\') ? '\\' : '/');
+    const scriptPath = resolvePath(shimDir, rel);
+    if (existsSync(scriptPath)) {
+      const localNode = join(shimDir, 'node.exe');
+      const nodeExec = existsSync(localNode)
+        ? localNode
+        : findCliInDirs('node', buildCliSearchDirs({ platform: 'win32', env }), 'win32', env) || 'node';
+      return { command: nodeExec, prefixArgs: [...nodeFlags, scriptPath] };
+    }
+  }
+  return null;
+}
+
+function decodeCliOutput(chunks, platform = process.platform) {
+  const buf = Buffer.isBuffer(chunks) ? chunks : Buffer.concat(chunks || []);
+  if (buf.length === 0) return '';
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  } catch {
+    if (platform === 'win32') {
+      try {
+        return new TextDecoder('gbk').decode(buf);
+      } catch {
+        // Fallback to lossy UTF-8 below
+      }
+    }
+    return buf.toString('utf8');
+  }
+}
+
 function buildCliSpawnSpec(command, args, { platform = process.platform, env = process.env } = {}) {
   const isWinBatch = platform === 'win32' && /\.(cmd|bat)$/i.test(command);
   if (!isWinBatch) {
     return {
       command,
       args,
+      options: {},
+    };
+  }
+  const unwrapped = unwrapWindowsCmdShim(command, { env });
+  if (unwrapped) {
+    return {
+      command: unwrapped.command,
+      args: [...unwrapped.prefixArgs, ...args],
       options: {},
     };
   }
@@ -440,18 +506,382 @@ function buildCliSpawnSpec(command, args, { platform = process.platform, env = p
   };
 }
 
+const CLI_EFFORT_SUPPORT = Object.freeze({
+  claude: ['low', 'medium', 'high', 'xhigh', 'max'],
+  codex: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+  agy: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+  opencode: ['minimal', 'low', 'medium', 'high', 'max'],
+  custom: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+  gemini: [],
+  qwen: [],
+  kimi: [],
+  codebuddy: [],
+  iflow: [],
+  qodercli: [],
+});
+const CLAUDE_MODEL_ALIASES = Object.freeze([
+  { id: 'sonnet', label: 'Claude Sonnet (alias)' },
+  { id: 'opus', label: 'Claude Opus (alias)' },
+  { id: 'haiku', label: 'Claude Haiku (alias)' },
+]);
+const GEMINI_CURATED_MODELS = Object.freeze([
+  { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+]);
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;]*[a-zA-Z]/g;
+const MODEL_DISCOVERY_TTL_MS = 60_000;
+const modelDiscoveryCache = new Map();
+
+function stripAnsi(text) {
+  return String(text || '').replace(ANSI_ESCAPE_RE, '');
+}
+
+function buildCliModelEffortArgs(preset, cliModel, cliEffort) {
+  const model = String(cliModel || '').trim();
+  const effort = String(cliEffort || '').trim().toLowerCase();
+  const supportedEfforts = CLI_EFFORT_SUPPORT[preset] || [];
+  const validEffort = effort && supportedEfforts.includes(effort) ? effort : '';
+  const args = [];
+  if (model) {
+    if (preset === 'codex' || preset === 'opencode') {
+      args.push('-m', model);
+    } else {
+      args.push('--model', model);
+    }
+  }
+  if (validEffort) {
+    if (preset === 'claude' || preset === 'agy') {
+      args.push('--effort', validEffort);
+    } else if (preset === 'codex') {
+      args.push('-c', `model_reasoning_effort=${validEffort}`);
+    } else if (preset === 'opencode') {
+      args.push('--variant', validEffort);
+    }
+  }
+  return args;
+}
+
+function injectArgsBeforePrompt(baseArgs, extraArgs, leadTokens = 0) {
+  if (!extraArgs.length) return baseArgs;
+  const idx = Math.max(leadTokens, baseArgs.length - 1);
+  return [...baseArgs.slice(0, idx), ...extraArgs, ...baseArgs.slice(idx)];
+}
+
+function killProcessTree(child) {
+  if (!child || !child.pid) return;
+  if (process.platform === 'win32') {
+    try {
+      spawnSync('taskkill', ['/F', '/T', '/PID', String(child.pid)], {
+        stdio: 'ignore',
+        timeout: 3000,
+        windowsHide: true,
+      });
+    } catch {
+      // Ignore kill errors
+    }
+  } else {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      // Ignore kill errors
+    }
+  }
+  try {
+    child.kill('SIGKILL');
+  } catch {
+    // Ignore if already exited
+  }
+}
+
+function runCliProbeCommand(command, args, { timeoutMs = 4000, platform = process.platform, env = process.env } = {}) {
+  return new Promise((resolve) => {
+    let stdout = '';
+    const stderrChunks = [];
+    let stderrBytes = 0;
+    let settled = false;
+    let timer = null;
+    let child = null;
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(result);
+    };
+
+    try {
+      const spawnSpec = buildCliSpawnSpec(command, args, { platform, env });
+      child = spawn(spawnSpec.command, spawnSpec.args, {
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        ...(platform !== 'win32' ? { detached: true } : {}),
+        ...spawnSpec.options,
+      });
+    } catch (error) {
+      finish({ ok: false, stdout: '', stderr: '', error: error?.message || String(error) });
+      return;
+    }
+
+    timer = setTimeout(() => {
+      killProcessTree(child);
+      const stderr = decodeCliOutput(stderrChunks, platform);
+      finish({ ok: false, stdout, stderr, error: `Timed out after ${timeoutMs}ms` });
+    }, timeoutMs);
+
+    child.stdout?.on('data', (chunk) => {
+      if (stdout.length < 512_000) stdout += chunk.toString('utf8');
+    });
+    child.stderr?.on('data', (chunk) => {
+      if (stderrBytes < 64_000) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        stderrChunks.push(buf);
+        stderrBytes += buf.length;
+      }
+    });
+    child.on('error', (error) => {
+      const stderr = decodeCliOutput(stderrChunks, platform);
+      finish({ ok: false, stdout, stderr, error: error?.message || String(error) });
+    });
+    child.on('close', (code) => {
+      const stderr = decodeCliOutput(stderrChunks, platform);
+      finish({
+        ok: code === 0,
+        stdout,
+        stderr,
+        ...(code === 0 ? {} : { error: stderr.trim() || `exit code ${code}` }),
+      });
+    });
+  });
+}
+
+function readJsonFileSafe(filePath) {
+  try {
+    return JSON.parse(readFileSync(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function readTomlTopLevelModel(filePath) {
+  try {
+    const content = readFileSync(filePath, 'utf8');
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      if (line.startsWith('[')) break;
+      const match = line.match(/^model\s*=\s*["']([^"']+)["']/);
+      if (match) return match[1].trim();
+    }
+  } catch {
+    // Ignore missing/unreadable config
+  }
+  return '';
+}
+
+function resolveCliCommandForDiscovery(preset, explicitCommand, { platform, env, homeDir }) {
+  const trimmed = String(explicitCommand || '').trim();
+  if (trimmed) return trimmed;
+  if (preset === 'custom') return '';
+  const dirs = buildCliSearchDirs({ platform, env, homeDir });
+  return findCliInDirs(preset, dirs, platform, env) || preset;
+}
+
+async function discoverCliModels(preset, options = {}) {
+  const activePreset = String(preset || 'claude').trim() || 'claude';
+  const explicitCommand = String(options.command || '').trim();
+  const forceRefresh = Boolean(options.forceRefresh);
+  const platform = options.platform || process.platform;
+  const env = options.env || process.env;
+  const homeDir = options.homeDir !== undefined ? options.homeDir : homedir();
+  const agyTimeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 10000;
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 4000;
+  const useCache = !forceRefresh && options.homeDir === undefined && options.env === undefined;
+  const cacheKey = `${activePreset}|${explicitCommand}`;
+
+  if (useCache) {
+    const cached = modelDiscoveryCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < MODEL_DISCOVERY_TTL_MS) {
+      return { ...cached.data, cached: true };
+    }
+  }
+
+  const presetEfforts = [...(CLI_EFFORT_SUPPORT[activePreset] || [])];
+  const supportsEffort = presetEfforts.length > 0;
+  let result = {
+    preset: activePreset,
+    source: 'none',
+    models: [],
+    defaultModel: '',
+    efforts: presetEfforts,
+    supportsEffort,
+    cached: false,
+  };
+
+  if (activePreset === 'codex') {
+    const codexHome = env.CODEX_HOME || join(homeDir, '.codex');
+    const cacheJson = readJsonFileSafe(join(codexHome, 'models_cache.json'));
+    const defaultModel = readTomlTopLevelModel(join(codexHome, 'config.toml'));
+    const rawModels = Array.isArray(cacheJson?.models) ? cacheJson.models : [];
+    const models = rawModels
+      .filter((m) => m && typeof m === 'object' && m.visibility !== 'hide' && typeof m.slug === 'string' && m.slug.trim())
+      .map((m) => {
+        const efforts = Array.isArray(m.supported_reasoning_levels)
+          ? m.supported_reasoning_levels
+              .map((lvl) => (typeof lvl === 'string' ? lvl : lvl?.effort))
+              .filter((e) => typeof e === 'string' && e.trim())
+          : [];
+        return {
+          id: m.slug.trim(),
+          label: typeof m.display_name === 'string' && m.display_name.trim() ? m.display_name.trim() : m.slug.trim(),
+          efforts,
+          ...(typeof m.default_reasoning_level === 'string' && m.default_reasoning_level.trim()
+            ? { defaultEffort: m.default_reasoning_level.trim() }
+            : {}),
+        };
+      });
+    const unionEfforts = [];
+    for (const m of models) {
+      for (const e of m.efforts || []) {
+        if (!unionEfforts.includes(e)) unionEfforts.push(e);
+      }
+    }
+    result = {
+      preset: activePreset,
+      source: models.length > 0 ? 'cache' : defaultModel ? 'config' : 'none',
+      models: models.length > 0 ? models : defaultModel ? [{ id: defaultModel, label: defaultModel }] : [],
+      defaultModel,
+      efforts: unionEfforts.length > 0 ? unionEfforts : presetEfforts,
+      supportsEffort: true,
+      cached: false,
+    };
+  } else if (activePreset === 'agy') {
+    const cmd = resolveCliCommandForDiscovery('agy', explicitCommand, { platform, env, homeDir });
+    const enrichedEnv = options.env ? env : buildEnrichedCliEnv(env, platform);
+    const probe = await runCliProbeCommand(cmd, ['models'], { timeoutMs: agyTimeoutMs, platform, env: enrichedEnv });
+    if (probe.ok) {
+      const seen = new Set();
+      const models = [];
+      for (const rawLine of stripAnsi(probe.stdout).split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || /^(INFO|WARN|DEBUG|ERROR|Fetching\b)/i.test(line)) continue;
+        const tabIdx = line.indexOf('\t');
+        const id = (tabIdx >= 0 ? line.slice(0, tabIdx) : line.split(/\s+/)[0]).trim();
+        const label = (tabIdx >= 0 ? line.slice(tabIdx + 1) : id).trim() || id;
+        if (!id || seen.has(id) || id.includes(' ')) continue;
+        if (/^(usage|available|models|id|name)$/i.test(id)) continue;
+        seen.add(id);
+        models.push({ id, label });
+      }
+      result = {
+        ...result,
+        source: models.length > 0 ? 'command' : 'none',
+        models,
+      };
+    } else {
+      result = { ...result, error: probe.error || 'Failed to list agy models' };
+    }
+  } else if (activePreset === 'opencode') {
+    const cmd = resolveCliCommandForDiscovery('opencode', explicitCommand, { platform, env, homeDir });
+    const enrichedEnv = options.env ? env : buildEnrichedCliEnv(env, platform);
+    const probe = await runCliProbeCommand(cmd, ['models'], { timeoutMs, platform, env: enrichedEnv });
+    if (probe.ok) {
+      const seen = new Set();
+      const models = [];
+      for (const rawLine of stripAnsi(probe.stdout).split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || /^(INFO|WARN|DEBUG|ERROR|service=)/i.test(line)) continue;
+        if (!/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._:/-]+$/.test(line)) continue;
+        if (seen.has(line)) continue;
+        seen.add(line);
+        models.push({ id: line, label: line });
+        if (models.length >= 200) break;
+      }
+      result = {
+        ...result,
+        source: models.length > 0 ? 'command' : 'none',
+        models,
+      };
+    } else {
+      result = { ...result, error: probe.error || 'Failed to list opencode models' };
+    }
+  } else if (activePreset === 'claude') {
+    const cfg = readJsonFileSafe(join(homeDir, '.claude', 'settings.json'));
+    const defaultModel = typeof cfg?.model === 'string' ? cfg.model.trim() : '';
+    const models = [];
+    const seen = new Set();
+    if (defaultModel) {
+      seen.add(defaultModel);
+      models.push({ id: defaultModel, label: `${defaultModel} (configured)` });
+    }
+    for (const item of CLAUDE_MODEL_ALIASES) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        models.push({ ...item });
+      }
+    }
+    result = {
+      ...result,
+      source: 'preset',
+      models,
+      defaultModel,
+    };
+  } else if (activePreset === 'gemini') {
+    const cfg = readJsonFileSafe(join(homeDir, '.gemini', 'settings.json'));
+    const defaultModel = typeof cfg?.model === 'string'
+      ? cfg.model.trim()
+      : typeof cfg?.model?.name === 'string'
+        ? cfg.model.name.trim()
+        : '';
+    const models = [];
+    const seen = new Set();
+    if (defaultModel) {
+      seen.add(defaultModel);
+      models.push({ id: defaultModel, label: `${defaultModel} (configured)` });
+    }
+    for (const item of GEMINI_CURATED_MODELS) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        models.push({ ...item });
+      }
+    }
+    result = {
+      ...result,
+      source: defaultModel ? 'config' : 'preset',
+      models,
+      defaultModel,
+    };
+  }
+
+  if (useCache && !result.error) {
+    modelDiscoveryCache.set(cacheKey, { ts: Date.now(), data: result });
+  }
+  return result;
+}
+
 function resolvePresetArgs(preset, cliArgs, prompt, mcpConfigPath, options = {}) {
-  if (typeof cliArgs === 'string' && cliArgs.trim()) {
-    return splitCliArgs(cliArgs).map((token) =>
-      token.replaceAll('{{prompt}}', prompt).replaceAll('{{mcpConfig}}', mcpConfigPath),
+  const rawArgs = typeof cliArgs === 'string' ? cliArgs.trim() : '';
+  const cliModel = String(options.cliModel || '').trim();
+  const cliEffort = String(options.cliEffort || '').trim().toLowerCase();
+  const isTemplate =
+    Boolean(rawArgs) &&
+    (preset === 'custom' || /\{\{(prompt|mcpConfig|model|effort)\}\}/.test(rawArgs));
+  if (isTemplate) {
+    return splitCliArgs(rawArgs).map((token) =>
+      token
+        .replaceAll('{{prompt}}', prompt)
+        .replaceAll('{{mcpConfig}}', mcpConfigPath)
+        .replaceAll('{{model}}', cliModel)
+        .replaceAll('{{effort}}', cliEffort),
     );
   }
+  const extraTokens = rawArgs ? splitCliArgs(rawArgs) : [];
+  const modelEffortArgs = buildCliModelEffortArgs(preset, cliModel, cliEffort);
   const systemPrompt = options.systemPrompt || '';
   switch (preset) {
     case 'claude': {
-      const args = [
-        '-p',
-        prompt,
+      const args = options.promptViaStdin ? ['-p'] : ['-p', prompt];
+      args.push(
         '--permission-mode',
         'dontAsk',
         '--tools',
@@ -466,11 +896,13 @@ function resolvePresetArgs(preset, cliArgs, prompt, mcpConfigPath, options = {})
         'stream-json',
         '--verbose',
         '--include-partial-messages',
-      ];
-      if (systemPrompt.trim()) {
+      );
+      if (options.systemPromptFile) {
+        args.push('--append-system-prompt-file', options.systemPromptFile);
+      } else if (systemPrompt.trim()) {
         args.push('--append-system-prompt', systemPrompt.trim());
       }
-      return args;
+      return [...args, ...modelEffortArgs, ...extraTokens];
     }
     case 'codex': {
       const tomlStr = (v) => JSON.stringify(String(v));
@@ -499,7 +931,7 @@ function resolvePresetArgs(preset, cliArgs, prompt, mcpConfigPath, options = {})
         );
       }
       args.push(formatPromptWithSystem(prompt, systemPrompt));
-      return args;
+      return injectArgsBeforePrompt(args, [...modelEffortArgs, ...extraTokens], 1);
     }
     case 'agy':
       return [
@@ -509,6 +941,8 @@ function resolvePresetArgs(preset, cliArgs, prompt, mcpConfigPath, options = {})
         'stream-json',
         '--dangerously-skip-permissions',
         '--disable-slash-commands',
+        ...modelEffortArgs,
+        ...extraTokens,
       ];
     case 'gemini':
       return [
@@ -519,9 +953,15 @@ function resolvePresetArgs(preset, cliArgs, prompt, mcpConfigPath, options = {})
         '--allowed-mcp-server-names',
         'drumaio',
         '--skip-trust',
+        ...modelEffortArgs,
+        ...extraTokens,
       ];
     case 'opencode':
-      return ['run', '--format', 'json', formatPromptWithSystem(prompt, systemPrompt)];
+      return injectArgsBeforePrompt(
+        ['run', '--format', 'json', formatPromptWithSystem(prompt, systemPrompt)],
+        [...modelEffortArgs, ...extraTokens],
+        1,
+      );
     case 'qwen':
       return [
         '-p',
@@ -531,6 +971,8 @@ function resolvePresetArgs(preset, cliArgs, prompt, mcpConfigPath, options = {})
         '--allowed-mcp-server-names',
         'drumaio',
         '--yolo',
+        ...modelEffortArgs,
+        ...extraTokens,
       ];
     case 'kimi':
       return [
@@ -541,6 +983,8 @@ function resolvePresetArgs(preset, cliArgs, prompt, mcpConfigPath, options = {})
         mcpConfigPath,
         '-p',
         formatPromptWithSystem(prompt, systemPrompt),
+        ...modelEffortArgs,
+        ...extraTokens,
       ];
     case 'codebuddy': {
       const args = [
@@ -559,13 +1003,15 @@ function resolvePresetArgs(preset, cliArgs, prompt, mcpConfigPath, options = {})
       if (systemPrompt.trim()) {
         args.push('--append-system-prompt', systemPrompt.trim());
       }
-      return args;
+      return [...args, ...modelEffortArgs, ...extraTokens];
     }
     case 'iflow':
       return [
         '-p',
         formatPromptWithSystem(prompt, systemPrompt),
         '--yolo',
+        ...modelEffortArgs,
+        ...extraTokens,
       ];
     case 'qodercli':
       return [
@@ -574,10 +1020,12 @@ function resolvePresetArgs(preset, cliArgs, prompt, mcpConfigPath, options = {})
         '--output-format',
         'stream-json',
         '--yolo',
+        ...modelEffortArgs,
+        ...extraTokens,
       ];
     case 'custom':
     default:
-      return [prompt];
+      return [...modelEffortArgs, ...extraTokens, prompt];
   }
 }
 
@@ -976,11 +1424,12 @@ async function buildSystemPrompt(activeSkills, skillsManager) {
   const sections = [
     'You are the built-in AI assistant for Drumaio Studio, a bilingual drum score workbench connected live via the drumaio MCP server.',
     'You have full control over the entire Drumaio Studio workbench via drumaio MCP tools — no filesystem or shell tools are needed or available (Drumaio Studio automatically handles user approval prompts and Undo history).',
-    'Library & Transcription: list_songs, get_song (long songs > 24 bars return compact lossless sparseBars; pass 0-based startBar/endBar for dense slices), get_capabilities, list_rhythm_packs, create_draft_song (blank or built-in rhythmId), open_song, rename_song, delete_song, restore_song_original, fetch_video_url, get_job_status, process_video, align_song_tempo, convert_song_info, export_song (writes to DRUMAIO_DATA_DIR/exports/), manage_stems, and manage_lan_share.',
+    'Library & Transcription: list_songs, get_song (long songs > 24 bars return compact lossless sparseBars; pass 0-based startBar/endBar for dense slices), get_song_media (inventory of cropped bar images, full score, original video/audio/PDF paths & stems inside DRUMAIO_DATA_DIR), get_bar_images (returns multimodal image blocks for up to 8 1-based bars plus timestamps and sparse hits), get_song_media_excerpt (extracts video frames and/or audio clip excerpts for a bar/time range and returns original video/audio/stem paths so you can decide whether to process them directly), get_capabilities, list_rhythm_packs, create_draft_song (blank or built-in rhythmId), open_song, rename_song, delete_song, restore_song_original, fetch_video_url, get_job_status, process_video, align_song_tempo, convert_song_info, export_song (writes to DRUMAIO_DATA_DIR/exports/), manage_stems, and manage_lan_share.',
     'Live Score Editing (undoable): edit_cells (single-bar or multi-bar barEdits, up to 128 cells/call; state 0=off, 1=normal, 2=ghost, 3=flam/grace, 4-6=32nd, 7-9=ghost 32nd, 10=accent, 11-13=accent 32nd, 14=roll), copy_bars (duplicate/overwrite bar ranges), edit_bar_bpm, edit_bar_meter (global or per-bar odd/compound meters), insert_bar, delete_bar, set_tempo, set_groove_feel, edit_tuplet (supports graceDrums flams, sticking, and restoreNotes), edit_techniques (snare-rimshot, snare-cross-stick, ride-bell, hihat-pedal, hihat-half, cymbal-choke), edit_sticking (R/L/r/l), edit_dynamics (crescendo/diminuendo), edit_score_layout (scoreTitle/subtitle/author/systemBreaks/sourceTempo/trimToDrums), save_current_song, undo_editor, and redo_editor.',
     'Playback, Practice, Sounds & View: get_workbench_state, set_playback (play/pause/stop/toggle, position, auditionBar, playRate 0.25-2x, drumVolume, backingVolume), configure_practice (loopRange, metronome, subdivisions, countIn, gap, speedLadder, queue, backingStem), configure_drum_kit (listCatalog, switch kit rock/jazz/funk/vintage/etc., per-drum variants, drumMix volumes/colors, preview), and control_workbench_view (notation/naturalSpacing/source/labels/barsPerRow/theme/lang/selectCell/goHome/openModal including performance PDF & 1080p MP4 recording).',
     'Video/URL transcription workflow: when the user gives a Bilibili or YouTube link via fetch_video_url, prefer a clean human-readable song title or omit `name` so Drumaio Studio auto-resolves the video title — never use a raw BV/video ID as the song name unless requested. Downloading and OMR/ADT transcription run asynchronously in the background and typically take 1–3 minutes; monitor progress with get_job_status(name, waitSeconds=15, sinceStage, sincePct) until done=true instead of repeatedly calling list_songs or calling get_song before completion, and do not give up while pct is advancing. Once done=true, open or inspect the song with open_song / get_song.',
     'Follow DMO lossless rational-time and tuplet invariants: never round rational tuplets or overwrite tuplet-covered cells with straight grid hits. Inspect workbench state and relevant built-in skills (list_skills / read_skill) before complex workflows.',
+    'When proofreading or verifying a score against its source, call get_song_media first, then visually inspect disputed bars with get_bar_images (or extract frames/audio with get_song_media_excerpt) before making edits.',
     'You also own full workspace UI customization via get_ui_spec, patch_ui_spec, list_ui_history, rollback_ui_spec, and reset_ui_spec: you can set layout density, customize any CSS theme token (--*), insert widgets/panels/buttons/metrics/toggles/sliders or sandboxed HTML widgets into slots, hide non-protected controls, and bind custom macros or shortcuts directly from natural-language user requests.',
   ];
 
@@ -1135,6 +1584,32 @@ function createAgentRuntime({
         rawResult && typeof rawResult === 'object' && rawResult.ok === true && 'result' in rawResult
           ? rawResult.result
           : rawResult;
+      if (normalized && typeof normalized === 'object' && Array.isArray(normalized.__mcpContent)) {
+        const textParts = [];
+        const imageBlocks = [];
+        for (const block of normalized.__mcpContent) {
+          if (!block || typeof block !== 'object') continue;
+          if (block.type === 'text' && typeof block.text === 'string') {
+            textParts.push(block.text);
+          } else if (block.type === 'image' && typeof block.data === 'string' && block.data) {
+            imageBlocks.push({
+              type: 'image_url',
+              image_url: { url: `data:${block.mimeType || 'image/png'};base64,${block.data}` },
+            });
+          }
+        }
+        const combinedText = textParts.join('\n');
+        emit({ runId, type: 'tool-result', ...(callId ? { callId } : {}), tool: fnName, ok: true, result: { text: combinedText, imageCount: imageBlocks.length } });
+        return {
+          message: {
+            role: 'tool',
+            tool_call_id: tc.id || fnName,
+            name: fnName,
+            content: combinedText || 'ok',
+          },
+          imageBlocks,
+        };
+      }
       emit({ runId, type: 'tool-result', ...(callId ? { callId } : {}), tool: fnName, ok: true, result: normalized });
       return {
         role: 'tool',
@@ -1232,12 +1707,27 @@ function createAgentRuntime({
       }
 
       emit({ runId, type: 'status', status: 'calling-tool' });
+      const pendingImages = [];
       for (const tc of toolCalls) {
         if (runState.cancelled || runState.abortController.signal.aborted) {
           throw createAbortError();
         }
-        const toolMessage = await executeToolCall(runId, tc);
-        messages.push(toolMessage);
+        const toolResult = await executeToolCall(runId, tc);
+        if (toolResult && toolResult.message && Array.isArray(toolResult.imageBlocks)) {
+          messages.push(toolResult.message);
+          pendingImages.push(...toolResult.imageBlocks);
+        } else {
+          messages.push(toolResult);
+        }
+      }
+      if (pendingImages.length > 0) {
+        messages.push({
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Here are the requested source images returned by the tool call(s) above:' },
+            ...pendingImages,
+          ],
+        });
       }
       emit({ runId, type: 'status', status: 'running' });
     }
@@ -1260,9 +1750,14 @@ function createAgentRuntime({
 
     const safeId = String(runId).replace(/[^a-zA-Z0-9_-]/g, '_');
     const mcpConfigPath = join(dataRoot, `tmp-mcp-${safeId}.json`);
+    let sysPromptPath = null;
     const stdioScript = resolveStdioScriptPath(codeRoot, isPackaged);
     const nodeExec = execPath || process.execPath;
-    const hasCustomArgs = typeof settings.cliArgs === 'string' && Boolean(settings.cliArgs.trim());
+    const hasCustomArgs =
+      typeof settings.cliArgs === 'string' &&
+      Boolean(settings.cliArgs.trim()) &&
+      ((settings.cliPreset || 'claude') === 'custom' ||
+        /\{\{(prompt|mcpConfig|model|effort)\}\}/.test(settings.cliArgs));
     const preset = settings.cliPreset || 'claude';
     const useStructuredStream = !hasCustomArgs && STRUCTURED_STREAM_PRESETS.has(preset);
     const needsWorkDir = !hasCustomArgs && WORKDIR_PRESETS.has(preset);
@@ -1369,9 +1864,19 @@ function createAgentRuntime({
       }
 
       const prompt = formatCliPrompt(text, history);
+      const useSysPromptFile = !hasCustomArgs && preset === 'claude' && Boolean(systemPrompt.trim());
+      if (useSysPromptFile) {
+        sysPromptPath = join(dataRoot, `tmp-sysprompt-${safeId}.txt`);
+        await writeFile(sysPromptPath, systemPrompt.trim(), { encoding: 'utf8', mode: 0o600 });
+      }
+      const promptViaStdin = !hasCustomArgs && preset === 'claude' && prompt.length > 4000;
       const args = resolvePresetArgs(preset, settings.cliArgs, prompt, mcpConfigPath, {
         systemPrompt,
+        ...(sysPromptPath ? { systemPromptFile: sysPromptPath } : {}),
+        ...(promptViaStdin ? { promptViaStdin: true } : {}),
         mcpServerEntry,
+        cliModel: settings.cliModel,
+        cliEffort: settings.cliEffort,
       });
 
       const extraEnv = {};
@@ -1397,7 +1902,7 @@ function createAgentRuntime({
 
       const result = await new Promise((resolve, reject) => {
         let stdoutText = '';
-        let stderrText = '';
+        const stderrChunks = [];
         let settled = false;
 
         const spawnEnv = {
@@ -1414,11 +1919,17 @@ function createAgentRuntime({
         const child = spawn(spawnSpec.command, spawnSpec.args, {
           ...(cliWorkDir ? { cwd: cliWorkDir } : {}),
           env: spawnEnv,
-          stdio: ['ignore', 'pipe', 'pipe'],
+          stdio: [promptViaStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
           windowsHide: true,
           ...spawnSpec.options,
         });
         runState.child = child;
+        if (promptViaStdin && child.stdin) {
+          child.stdin.on('error', () => {
+            // Ignore EPIPE if child exits before reading stdin
+          });
+          child.stdin.end(prompt, 'utf8');
+        }
 
         child.stdout?.on('data', (chunk) => {
           const str = chunk.toString('utf8');
@@ -1432,7 +1943,7 @@ function createAgentRuntime({
 
         child.stderr?.on('data', (chunk) => {
           // Keep stderr isolated from assistant chat deltas; only surface on failure as diagnostics.
-          stderrText += chunk.toString('utf8');
+          stderrChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
         });
 
         child.on('error', (err) => {
@@ -1451,6 +1962,7 @@ function createAgentRuntime({
             reject(createAbortError());
             return;
           }
+          const stderrText = decodeCliOutput(stderrChunks, process.platform);
           const summary = parser ? parser.getSummary() : null;
           if (code === 0 && !summary?.streamError) {
             resolve({
@@ -1488,6 +2000,9 @@ function createAgentRuntime({
       return { runId, text: finalText };
     } finally {
       await unlink(mcpConfigPath).catch(() => {});
+      if (sysPromptPath) {
+        await unlink(sysPromptPath).catch(() => {});
+      }
       if (cliWorkDir) {
         await rm(cliWorkDir, { recursive: true, force: true }).catch(() => {});
       }
@@ -1556,11 +2071,16 @@ function createAgentRuntime({
 
 module.exports = {
   DETECTED_CLI_IDS,
+  CLI_EFFORT_SUPPORT,
   MAX_TOOL_ROUNDS,
   pickPreferredCliPath,
   buildCliSearchDirs,
   buildEnrichedCliEnv,
   buildCliSpawnSpec,
+  decodeCliOutput,
+  buildCliModelEffortArgs,
+  resolvePresetArgs,
+  discoverCliModels,
   detectLocalClis,
   normalizeCliToolName,
   filterBenignCliStderr,

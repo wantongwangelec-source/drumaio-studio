@@ -460,6 +460,153 @@ function createToolRegistry({
       },
     },
     {
+      name: 'get_song_media',
+      description: 'Inspect available source media for a song (cropped bar images inventory, full score image, original video path/duration/resolution, backing audio path, PDF path, and isolated stems). Defaults to the active workbench song if name is omitted.',
+      category: 'read.library',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Optional song name (defaults to currently open workbench song)' },
+        },
+      },
+      async handler(args) {
+        let name = typeof args.name === 'string' ? args.name.trim() : '';
+        if (!name && typeof dispatchWorkbench === 'function') {
+          const state = await dispatchWorkbench({ type: 'get_workbench_state' }).catch(() => null);
+          name = String(state?.song?.name || state?.activeSong || state?.name || '').trim();
+        }
+        name = requireNonEmptyString(name, 'name');
+        return requireService(callBackend, 'callBackend')('/api/song-media?name=' + encodeURIComponent(name));
+      },
+    },
+    {
+      name: 'get_bar_images',
+      description: 'Fetch cropped original bar sheet images (up to 8 bars per call) as multimodal MCP image blocks alongside each bar\'s timestamp window, sparse hits, and tuplets so you can visually proofread disputed bars.',
+      category: 'read.library',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Optional song name (defaults to currently open workbench song)' },
+          bars: {
+            type: 'array',
+            items: { type: 'integer', minimum: 1 },
+            description: '1-based bar numbers to inspect (max 8 per call)',
+          },
+          startBar: { type: 'integer', minimum: 1, description: '1-based inclusive start bar (alternative to bars)' },
+          endBar: { type: 'integer', minimum: 1, description: '1-based inclusive end bar (alternative to bars, max 8)' },
+          includeFullScore: { type: 'boolean', description: 'Set true to also include the full-score overview image' },
+        },
+      },
+      async handler(args) {
+        let name = typeof args.name === 'string' ? args.name.trim() : '';
+        if (!name && typeof dispatchWorkbench === 'function') {
+          const state = await dispatchWorkbench({ type: 'get_workbench_state' }).catch(() => null);
+          name = String(state?.song?.name || state?.activeSong || state?.name || '').trim();
+        }
+        name = requireNonEmptyString(name, 'name');
+        const params = new URLSearchParams({ name });
+        if (Array.isArray(args.bars) && args.bars.length > 0) {
+          params.set('bars', args.bars.slice(0, 8).map((b) => Math.max(1, Math.round(Number(b)))).join(','));
+        } else if (args.startBar !== undefined || args.endBar !== undefined) {
+          if (args.startBar !== undefined) params.set('start_bar', String(Math.max(1, Math.round(Number(args.startBar)))));
+          if (args.endBar !== undefined) params.set('end_bar', String(Math.max(1, Math.round(Number(args.endBar)))));
+        }
+        if (args.includeFullScore) params.set('include_full_score', 'true');
+
+        const data = await requireService(callBackend, 'callBackend')('/api/song-media/bar-images?' + params.toString());
+        const bars = Array.isArray(data?.bars) ? data.bars : [];
+        const content = [];
+        const summaryBars = bars.map((b) => {
+          const { dataBase64: _drop, ...meta } = b || {};
+          return meta;
+        });
+        const summary = {
+          ok: true,
+          name: data?.name || name,
+          totalBars: data?.totalBars ?? 0,
+          truncated: Boolean(data?.truncated),
+          bars: summaryBars,
+          ...(data?.fullScore ? { fullScore: { exists: Boolean(data.fullScore.exists), path: data.fullScore.path, width: data.fullScore.width, height: data.fullScore.height } } : {}),
+        };
+        content.push({ type: 'text', text: JSON.stringify(summary) });
+        for (const b of bars) {
+          if (b && b.hasImage && typeof b.dataBase64 === 'string' && b.dataBase64) {
+            content.push({ type: 'text', text: `Bar #${b.bar} (imgBar=${b.imgBar}, ${b.startSec ?? '?'}s–${b.endSec ?? '?'}s)` });
+            content.push({ type: 'image', data: b.dataBase64, mimeType: b.mimeType || 'image/png' });
+          }
+        }
+        if (data?.fullScore?.exists && typeof data.fullScore.dataBase64 === 'string' && data.fullScore.dataBase64) {
+          content.push({ type: 'text', text: `Full score overview for "${data?.name || name}"` });
+          content.push({ type: 'image', data: data.fullScore.dataBase64, mimeType: data.fullScore.mimeType || 'image/jpeg' });
+        }
+        return { __mcpContent: content };
+      },
+    },
+    {
+      name: 'get_song_media_excerpt',
+      description: 'Extract a short video frame sequence and/or audio clip excerpt for a bar/time range, and always return the original video, audio, and stem file paths inside DRUMAIO_DATA_DIR so you can inspect or process them directly.',
+      category: 'read.library',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Optional song name (defaults to currently open workbench song)' },
+          mode: { type: 'string', enum: ['video-frames', 'audio', 'both'], description: 'What to extract (default: both)' },
+          startBar: { type: 'integer', minimum: 1, description: '1-based start bar' },
+          endBar: { type: 'integer', minimum: 1, description: '1-based end bar' },
+          startSec: { type: 'number', minimum: 0, description: 'Explicit start time in seconds' },
+          endSec: { type: 'number', minimum: 0, description: 'Explicit end time in seconds (max 30s span)' },
+          frameCount: { type: 'integer', minimum: 1, maximum: 8, description: 'Number of video frames to extract (1-8, default 4)' },
+          stem: { type: 'string', description: 'Audio source stem name (e.g. mix, drums, bass)' },
+          includeAudioBase64: { type: 'boolean', description: 'Set true to also return an MCP audio block if clip <= 2MB' },
+        },
+      },
+      async handler(args) {
+        let name = typeof args.name === 'string' ? args.name.trim() : '';
+        if (!name && typeof dispatchWorkbench === 'function') {
+          const state = await dispatchWorkbench({ type: 'get_workbench_state' }).catch(() => null);
+          name = String(state?.song?.name || state?.activeSong || state?.name || '').trim();
+        }
+        name = requireNonEmptyString(name, 'name');
+        const params = new URLSearchParams({ name });
+        if (args.mode) params.set('mode', String(args.mode));
+        if (args.startBar !== undefined) params.set('start_bar', String(Math.max(1, Math.round(Number(args.startBar)))));
+        if (args.endBar !== undefined) params.set('end_bar', String(Math.max(1, Math.round(Number(args.endBar)))));
+        if (args.startSec !== undefined) params.set('start_sec', String(Math.max(0, Number(args.startSec))));
+        if (args.endSec !== undefined) params.set('end_sec', String(Math.max(0, Number(args.endSec))));
+        if (args.frameCount !== undefined) params.set('frame_count', String(Math.max(1, Math.min(8, Math.round(Number(args.frameCount))))));
+        if (args.stem) params.set('stem', String(args.stem));
+        if (args.includeAudioBase64) params.set('include_audio_base64', 'true');
+
+        const data = await requireService(callBackend, 'callBackend')('/api/song-media/excerpt?' + params.toString(), { timeoutMs: 30000 });
+        const frames = Array.isArray(data?.frames) ? data.frames : [];
+        const rawAudio = data?.audioClip && typeof data.audioClip === 'object' ? data.audioClip : {};
+        const { dataBase64: audioB64, ...audioMeta } = rawAudio;
+        const summary = {
+          ok: true,
+          name: data?.name || name,
+          mode: data?.mode || 'both',
+          startSec: data?.startSec,
+          endSec: data?.endSec,
+          videoPath: data?.videoPath || '',
+          audioPath: data?.audioPath || '',
+          stems: Array.isArray(data?.stems) ? data.stems : [],
+          frameCount: frames.length,
+          audioClip: audioMeta,
+        };
+        const content = [{ type: 'text', text: JSON.stringify(summary) }];
+        for (const f of frames) {
+          if (f && typeof f.dataBase64 === 'string' && f.dataBase64) {
+            content.push({ type: 'text', text: `Video frame at ${f.timeSec ?? '?'}s (${f.width ?? '?'}x${f.height ?? '?'})` });
+            content.push({ type: 'image', data: f.dataBase64, mimeType: f.mimeType || 'image/jpeg' });
+          }
+        }
+        if (typeof audioB64 === 'string' && audioB64) {
+          content.push({ type: 'audio', data: audioB64, mimeType: rawAudio.mimeType || 'audio/mpeg' });
+        }
+        return { __mcpContent: content };
+      },
+    },
+    {
       name: 'rename_song',
       description: 'Rename an existing song and its associated library assets.',
       category: 'library.write',

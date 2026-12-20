@@ -174,7 +174,7 @@ function sendHttp({ port, hostHeader, path = '/mcp', method = 'POST', token, bod
   });
 }
 
-test('ToolRegistry lists all 47 expected tools with categories and schemas', () => {
+test('ToolRegistry lists all 50 expected tools with categories and schemas', () => {
   const { registry } = createHarness();
   const tools = registry.listTools();
   const names = tools.map((t) => t.name);
@@ -184,6 +184,9 @@ test('ToolRegistry lists all 47 expected tools with categories and schemas', () 
     'list_rhythm_packs',
     'create_draft_song',
     'get_song',
+    'get_song_media',
+    'get_bar_images',
+    'get_song_media_excerpt',
     'rename_song',
     'delete_song',
     'restore_song_original',
@@ -593,7 +596,7 @@ test('McpServer binds 127.0.0.1, enforces Host & Bearer token, writes/cleans bri
       token: status.token,
       body: { jsonrpc: '2.0', id: 3, method: 'tools/list' },
     });
-    assert.equal(listToolsRes.json.result.tools.length, 47);
+    assert.equal(listToolsRes.json.result.tools.length, 50);
 
     const callToolRes = await sendHttp({
       port,
@@ -749,7 +752,7 @@ test('mcp-stdio.cjs end-to-end bridges NDJSON stdin/stdout to live McpServer and
     assert.equal(online.lines[0].id, 1);
     assert.equal(online.lines[0].result.protocolVersion, '2025-03-26');
     assert.equal(online.lines[1].id, 2);
-    assert.equal(online.lines[1].result.tools.length, 47);
+    assert.equal(online.lines[1].result.tools.length, 50);
     assert.equal(online.lines[2].id, 3);
     assert.match(online.lines[2].result.content[0].text, /Test Beat/);
     assert.equal(online.lines[3].id, 4);
@@ -1060,6 +1063,86 @@ test('full-workbench MCP tools, dynamic categories, and expanded resources cover
       });
       assert.equal(readRes.status, 200);
       assert.ok(readRes.json.result.contents[0].text.length > 2);
+    }
+  } finally {
+    await server.stop().catch(() => {});
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('MCP tools/call passes through multimodal __mcpContent blocks and get_bar_images emits text + image blocks', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'drumaio-mcp-media-'));
+  const sampleB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2S8AAAAASUVORK5CYII=';
+  const h = createHarness({
+    callBackend: async (path) => {
+      if (path.startsWith('/api/song-media/bar-images')) {
+        return {
+          ok: true,
+          name: 'TestBeat',
+          bars: [
+            {
+              bar: 1,
+              imgBar: 1,
+              hasImage: true,
+              mimeType: 'image/png',
+              width: 100,
+              height: 50,
+              startSec: 0,
+              endSec: 2,
+              hits: { Kick: [[0, 1]] },
+              tuplets: [],
+              dataBase64: sampleB64,
+            },
+          ],
+        };
+      }
+      if (path.startsWith('/api/song-media?')) {
+        return { ok: true, name: 'TestBeat', totalBars: 1, video: { exists: true, path: '/tmp/a.mp4' } };
+      }
+      return { ok: true };
+    },
+  });
+  const server = createMcpServer({
+    dataRoot,
+    toolRegistry: h.registry,
+    workspaceUI: h.workspaceUI,
+    skillsManager: h.skillsManager,
+  });
+  try {
+    const { url, token } = await server.start();
+    const port = Number(new URL(url).port);
+
+    const mediaRes = await sendHttp({
+      port,
+      hostHeader: `127.0.0.1:${port}`,
+      token,
+      body: { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'get_song_media', arguments: { name: 'TestBeat' } } },
+    });
+    assert.equal(mediaRes.status, 200);
+    assert.equal(JSON.parse(mediaRes.json.result.content[0].text).video.path, '/tmp/a.mp4');
+
+    const imgRes = await sendHttp({
+      port,
+      hostHeader: `127.0.0.1:${port}`,
+      token,
+      body: { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'get_bar_images', arguments: { name: 'TestBeat', bars: [1] } } },
+    });
+    assert.equal(imgRes.status, 200);
+    const content = imgRes.json.result.content;
+    assert.equal(content[0].type, 'text');
+    assert.ok(!content[0].text.includes(sampleB64), 'Summary JSON must not duplicate base64 image data');
+    assert.equal(content[1].type, 'text');
+    assert.match(content[1].text, /Bar #1/);
+    assert.equal(content[2].type, 'image');
+    assert.equal(content[2].mimeType, 'image/png');
+    assert.equal(content[2].data, sampleB64);
+
+    // Check read.library category on all 3 new media tools
+    const list = h.registry.listTools();
+    for (const toolName of ['get_song_media', 'get_bar_images', 'get_song_media_excerpt']) {
+      const t = list.find((item) => item.name === toolName);
+      assert.ok(t, `Missing tool ${toolName}`);
+      assert.equal(t.category, 'read.library');
     }
   } finally {
     await server.stop().catch(() => {});

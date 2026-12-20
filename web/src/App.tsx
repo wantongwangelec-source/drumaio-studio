@@ -42,12 +42,14 @@ import type { MarqueeRange } from "./drummer-shared/components/DrumGrid/DrumGrid
 import {
   getDesktopBridge,
   isValidPdfImportMode,
+  isValidTranscriptionRoute,
   isValidVideoImportMode,
   loadInitialPreferences,
   persistDesktopPreferences,
   type AISettings,
   type DesktopPreferences,
   type PdfImportMode,
+  type TranscriptionRoute,
   type UpdateState,
   type VideoImportMode,
 } from "./workbench/api/desktopBridge";
@@ -147,11 +149,6 @@ import {
   SettingsModal,
   type SettingsTab,
 } from "./workbench/components/modals/WorkbenchModals";
-import {
-  TranscriptionChoiceModal,
-  type TranscriptionChoiceKind,
-  type TranscriptionEngineChoice,
-} from "./workbench/components/modals/TranscriptionChoiceModal";
 
 const EMPTY_DYNAMICS: PatternDynamics[] = [];
 const EMPTY_BAR_GRID: CellState[][] = [];
@@ -246,17 +243,11 @@ function extractWarningBarNumbers(text: string, totalBars: number): number[] {
 
 const VIDEO_CHOICE_EXTS = new Set(["mp4", "mov", "mkv", "webm", "avi"]);
 
-function getMediaChoiceKind(filename: string): TranscriptionChoiceKind | null {
+function getMediaChoiceKind(filename: string): "pdf" | "video" | null {
   const ext = filename.split(".").pop()?.toLowerCase() || "";
   if (ext === "pdf") return "pdf";
   if (VIDEO_CHOICE_EXTS.has(ext)) return "video";
   return null;
-}
-
-function mapChoiceToLocalRoute(engine: Exclude<TranscriptionEngineChoice, "ai-vision">): "auto" | "omr" | "adt" {
-  if (engine === "local-omr") return "omr";
-  if (engine === "local-adt") return "adt";
-  return "auto";
 }
 
 function renderWarningWithBarJumps(
@@ -398,9 +389,9 @@ export const App: React.FC = () => {
   const [naturalSpacing, setNaturalSpacing] = useState<boolean>(
     () => typeof localStorage !== "undefined" && localStorage.getItem("drumaio.naturalSpacing") === "1",
   );
-  const [defaultRoute, setDefaultRoute] = useState<"auto" | "omr" | "adt">(() => {
+  const [defaultRoute, setDefaultRoute] = useState<TranscriptionRoute>(() => {
     const saved = typeof localStorage !== "undefined" ? localStorage.getItem("drumaio.defaultRoute") : null;
-    return saved === "omr" || saved === "adt" || saved === "auto" ? saved : "adt";
+    return isValidTranscriptionRoute(saved) ? saved : "auto";
   });
   const [pdfImportMode, setPdfImportMode] = useState<PdfImportMode>(() => {
     const saved = typeof localStorage !== "undefined" ? localStorage.getItem("drumaio.pdfImportMode") : null;
@@ -410,11 +401,6 @@ export const App: React.FC = () => {
     const saved = typeof localStorage !== "undefined" ? localStorage.getItem("drumaio.videoImportMode") : null;
     return isValidVideoImportMode(saved) ? saved : "ask";
   });
-  const [pendingMediaChoice, setPendingMediaChoice] = useState<{
-    file: File;
-    kind: TranscriptionChoiceKind;
-    step: number;
-  } | null>(null);
   const [aiImportInitialFile, setAiImportInitialFile] = useState<File | null>(null);
   const [aiImportSeed, setAiImportSeed] = useState<{
     scoreName?: string;
@@ -803,7 +789,7 @@ export const App: React.FC = () => {
     persistDesktopPreferences({ naturalSpacing: true });
   }, [naturalSpacing, showNotation, showSource]);
 
-  const handleChangeRoute = useCallback((nextRoute: "auto" | "omr" | "adt") => {
+  const handleChangeRoute = useCallback((nextRoute: TranscriptionRoute) => {
     setDefaultRoute(nextRoute);
     persistDesktopPreferences({ defaultRoute: nextRoute });
   }, []);
@@ -876,7 +862,7 @@ export const App: React.FC = () => {
       preferences.drumMix = cleanMix;
       setDrumMix(cleanMix);
     }
-    if (raw.defaultRoute === "auto" || raw.defaultRoute === "omr" || raw.defaultRoute === "adt") {
+    if (isValidTranscriptionRoute(raw.defaultRoute)) {
       preferences.defaultRoute = raw.defaultRoute;
       setDefaultRoute(raw.defaultRoute);
     }
@@ -933,7 +919,7 @@ export const App: React.FC = () => {
 
   const handleSaveAICliSettings = useCallback(
     async (
-      patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs">,
+      patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs" | "cliModel" | "cliEffort">,
     ): Promise<AgentPublicSettings | void> => {
       const bridge = getDesktopBridge();
       if (bridge?.writeAgentSettings) {
@@ -3174,17 +3160,18 @@ export const App: React.FC = () => {
     async (
       file: File,
       step: number,
-      route: "auto" | "omr" | "adt",
+      route: TranscriptionRoute,
       opts?: { fromDrop?: boolean },
     ) => {
       if (importLockedRef.current) return;
       setImportError(null);
       const existingNames = new Set(songsRef.current.map((s) => s.name));
       const stem = fileStem(file.name);
+      const effectiveRoute: TranscriptionRoute = route || defaultRoute;
 
-      if (isImageFile(file.name)) {
+      if (isImageFile(file.name) || effectiveRoute === "ai") {
         setAiImportInitialFile(file);
-        setAiImportSeed({ scoreName: stem, forceVision: true });
+        setAiImportSeed({ scoreName: stem, forceVision: false });
         setModal("aiImport");
         return;
       }
@@ -3200,28 +3187,7 @@ export const App: React.FC = () => {
         }
       }
 
-      if (!isScoreFile(file.name) && route === "auto") {
-        const kind = getMediaChoiceKind(file.name);
-        if (kind) {
-          const remembered = kind === "pdf" ? pdfImportMode : videoImportMode;
-          if (remembered === "ask") {
-            setPendingMediaChoice({ file, kind, step });
-            return;
-          }
-          if (remembered === "ai-vision") {
-            setAiImportInitialFile(file);
-            setAiImportSeed({ scoreName: stem, forceVision: true });
-            setModal("aiImport");
-            return;
-          }
-          if (existingNames.has(stem)) {
-            setPendingMediaChoice({ file, kind, step });
-            return;
-          }
-          await executeUploadFile(file, step, mapChoiceToLocalRoute(remembered));
-          return;
-        }
-      }
+      const localRoute: "auto" | "omr" | "adt" = effectiveRoute;
 
       if (isScoreFile(file.name)) {
         if (existingNames.has(stem)) {
@@ -3234,7 +3200,7 @@ export const App: React.FC = () => {
           });
           return;
         }
-        await executeUploadFile(file, step, route);
+        await executeUploadFile(file, step, localRoute);
         return;
       }
 
@@ -3249,12 +3215,15 @@ export const App: React.FC = () => {
           });
           return;
         }
-        await executeUploadFile(file, step, route);
+        await executeUploadFile(file, step, localRoute === "omr" ? "adt" : localRoute);
         return;
       }
 
-      if (getMediaChoiceKind(file.name)) {
-        await executeUploadFile(file, step, route);
+      const mediaKind = getMediaChoiceKind(file.name);
+      if (mediaKind) {
+        const resolvedRoute: "auto" | "omr" | "adt" =
+          mediaKind === "pdf" && localRoute === "adt" ? "omr" : localRoute;
+        await executeUploadFile(file, step, resolvedRoute);
         return;
       }
 
@@ -3266,41 +3235,7 @@ export const App: React.FC = () => {
       setImportError(msg);
       reportError(msg);
     },
-    [executeUploadFile, lang, pdfImportMode, reportError, videoImportMode],
-  );
-
-  const handleConfirmMediaChoice = useCallback(
-    (
-      engine: TranscriptionEngineChoice,
-      remember: boolean,
-      meta?: { customName?: string; replace?: boolean },
-    ) => {
-      if (!pendingMediaChoice) return;
-      const choice = pendingMediaChoice;
-      setPendingMediaChoice(null);
-      if (remember) {
-        if (choice.kind === "pdf") {
-          const nextPdf: PdfImportMode = engine === "ai-vision" ? "ai-vision" : "local-omr";
-          handleChangePdfImportMode(nextPdf);
-        } else {
-          handleChangeVideoImportMode(engine);
-        }
-      }
-      if (engine === "ai-vision") {
-        setAiImportInitialFile(choice.file);
-        setAiImportSeed({
-          scoreName: meta?.customName || fileStem(choice.file.name),
-          forceVision: true,
-        });
-        setModal("aiImport");
-        if (!aiConfigured) {
-          setSettingsTab("ai");
-        }
-        return;
-      }
-      void executeUploadFile(choice.file, choice.step, mapChoiceToLocalRoute(engine), meta);
-    },
-    [aiConfigured, executeUploadFile, handleChangePdfImportMode, handleChangeVideoImportMode, pendingMediaChoice],
+    [aiConfigured, defaultRoute, executeUploadFile, lang, reportError],
   );
 
   const handleCancelImportJob = useCallback(
@@ -3767,11 +3702,11 @@ export const App: React.FC = () => {
             },
             {
               id: "s-rerun-ai",
-              label: tPair(lang, "重新识别（AI 视觉扒谱）", "Re-run Recognition (AI Vision)"),
+              label: tPair(lang, "重新识别（AI 扒谱）", "Re-run Recognition (AI)"),
               disabled: running,
               onSelect: () => {
                 setAiImportInitialFile(null);
-                setAiImportSeed({ sourceSong: item.name, scoreName: item.name, forceVision: true });
+                setAiImportSeed({ sourceSong: item.name, scoreName: item.name, forceVision: false });
                 setModal("aiImport");
               },
             },
@@ -3789,11 +3724,11 @@ export const App: React.FC = () => {
               },
               {
                 id: "s-rerun-ai",
-                label: tPair(lang, "重新识别（AI 视觉扒谱）", "Re-run Recognition (AI Vision)"),
+                label: tPair(lang, "重新识别（AI 扒谱）", "Re-run Recognition (AI)"),
                 disabled: running,
                 onSelect: () => {
                   setAiImportInitialFile(null);
-                  setAiImportSeed({ sourceSong: item.name, scoreName: item.name, forceVision: true });
+                  setAiImportSeed({ sourceSong: item.name, scoreName: item.name, forceVision: false });
                   setModal("aiImport");
                 },
               },
@@ -3807,6 +3742,16 @@ export const App: React.FC = () => {
                   onSelect: () => {
                     setTrackedImportName(item.name);
                     void studioApi.processVideo(item.name, 8, "adt").then(() => refreshLibrary());
+                  },
+                },
+                {
+                  id: "s-rerun-ai",
+                  label: tPair(lang, "重新识别（AI 扒谱）", "Re-run Recognition (AI)"),
+                  disabled: running,
+                  onSelect: () => {
+                    setAiImportInitialFile(null);
+                    setAiImportSeed({ sourceSong: item.name, scoreName: item.name, forceVision: false });
+                    setModal("aiImport");
                   },
                 },
               ]
@@ -4387,7 +4332,7 @@ export const App: React.FC = () => {
               currentName={song?.name ?? null}
               width={sidebarWidth}
               step={importStep}
-              route={defaultRoute}
+              route={defaultRoute === "ai" ? "auto" : defaultRoute}
               onToggleCollapse={handleCollapseSidebar}
               onSelectSong={handleSelectSongFromSidebar}
               onProcessSong={handleProcessSong}
@@ -4586,11 +4531,11 @@ export const App: React.FC = () => {
                 lang={lang}
                 busy={importLocked}
                 step={importStep}
+                route={defaultRoute}
+                onRouteChange={handleChangeRoute}
                 activeJob={activeImportJob}
                 importError={importError}
                 onDismissError={() => setImportError(null)}
-                quickOpenSongName={songs[0]?.name ?? null}
-                onQuickOpenSong={(n) => void loadSongByName(n)}
                 onOpenImportedSong={(n) => {
                   setTrackedImportName(null);
                   void loadSongByName(n);
@@ -4603,7 +4548,7 @@ export const App: React.FC = () => {
                 aiConfigured={aiConfigured}
                 onSelectAIFile={(file) => {
                   setAiImportInitialFile(file);
-                  setAiImportSeed({ scoreName: fileStem(file.name), forceVision: true });
+                  setAiImportSeed({ scoreName: fileStem(file.name), forceVision: false });
                   setModal("aiImport");
                 }}
                 onOpenAIImport={() => {
@@ -4727,6 +4672,9 @@ export const App: React.FC = () => {
                   onUIStateChanged={setUIState}
                   externalSettings={agentSettings}
                   onSettingsChanged={setAgentSettings}
+                  externalDetectedClis={detectedClis}
+                  onRefreshClis={handleRefreshClis}
+                  onSaveCliSettings={handleSaveAICliSettings}
                 />
               )}
             </aside>
@@ -4833,21 +4781,6 @@ export const App: React.FC = () => {
         />
       )}
 
-      {pendingMediaChoice && (
-        <TranscriptionChoiceModal
-          lang={lang}
-          file={pendingMediaChoice.file}
-          kind={pendingMediaChoice.kind}
-          aiSettings={aiSettings}
-          aiProvider={aiProvider}
-          agentSettings={agentSettings}
-          detectedClis={detectedClis}
-          existingSongNames={new Set(songs.map((s) => s.name))}
-          onConfirm={handleConfirmMediaChoice}
-          onCancel={() => setPendingMediaChoice(null)}
-        />
-      )}
-
       {modal === "aiImport" && settingsTab === null && (
         <AIImportModal
           lang={lang}
@@ -4875,6 +4808,12 @@ export const App: React.FC = () => {
             setAiImportSeed(null);
             const trimmed = customName.trim();
             await executeUploadFile(file, importStep, "omr", trimmed ? { customName: trimmed } : undefined);
+          }}
+          onSwitchToLocalADT={async (file, customName) => {
+            setAiImportInitialFile(null);
+            setAiImportSeed(null);
+            const trimmed = customName.trim();
+            await executeUploadFile(file, importStep, "adt", trimmed ? { customName: trimmed } : undefined);
           }}
           onImported={async (name) => {
             await refreshLibrary();

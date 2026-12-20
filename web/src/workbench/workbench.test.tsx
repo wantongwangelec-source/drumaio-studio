@@ -389,6 +389,8 @@ describe("Desktop Workbench App & Contracts", () => {
         cliPreset: "claude",
         cliCommand: "",
         cliArgs: "",
+        cliModel: "",
+        cliEffort: "",
         mcpEnabled: true,
         activeSkills: [],
       }),
@@ -587,12 +589,12 @@ describe("Desktop Workbench App & Contracts", () => {
     expect(container.querySelector(".wb-route-group")).toBeNull();
     expect(container.querySelector("#aiImportBtn")).toBeInTheDocument();
 
-    // Submitting a URL forwards route="auto" and step
+    // Submitting a URL forwards route="auto" and step via unified Start Analysis button
     const urlInput = container.querySelector("#fetchUrl") as HTMLInputElement;
     const nameInput = container.querySelector("#fetchName") as HTMLInputElement;
     fireEvent.change(urlInput, { target: { value: "https://www.bilibili.com/video/BV1rZ421K7zZ" } });
     fireEvent.change(nameInput, { target: { value: "auto_song" } });
-    fireEvent.click(container.querySelector("#fetchBtn")!);
+    fireEvent.click(container.querySelector("#aiImportBtn")!);
 
     await waitFor(() => expect(capturedFetches.some((f) => f.url === "/api/fetch-url")).toBe(true));
     const urlCall = capturedFetches.find((f) => f.url === "/api/fetch-url")!;
@@ -603,17 +605,13 @@ describe("Desktop Workbench App & Contracts", () => {
       step: 8,
     });
 
-    // Uploading a video file opens the transparent engine choice modal; choosing Local Auto forwards route="auto" in FormData
+    // Uploading a video file dispatches directly with the remembered route (no TranscriptionChoiceModal popup)
     const fileIn = container.querySelector("#fileIn") as HTMLInputElement;
     const file = new File(["video"], "cover.mp4", { type: "video/mp4" });
     fireEvent.change(fileIn, { target: { files: [file] } });
 
-    await waitFor(() => expect(document.querySelector("#transcriptionChoiceModal")).toBeInTheDocument());
-    expect(capturedFetches.some((f) => f.url === "/api/upload")).toBe(false);
-    fireEvent.click(document.querySelector('[data-engine="local-auto"]')!);
-    fireEvent.click(document.querySelector("#transcriptionChoiceConfirm")!);
-
     await waitFor(() => expect(capturedFetches.some((f) => f.url === "/api/upload")).toBe(true));
+    expect(document.querySelector("#transcriptionChoiceModal")).toBeNull();
     const uploadCall = capturedFetches.find((f) => f.url === "/api/upload")!;
     expect(uploadCall.formData?.get("route")).toBe("auto");
     expect(uploadCall.formData?.get("step")).toBe("8");

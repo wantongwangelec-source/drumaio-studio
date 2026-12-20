@@ -21,6 +21,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, PlainTex
 import omr_bars  # build_grid(song) -> (grid[10][total*16], total, info)
 from omr_bars import DRUMS, CPB
 from omr_audio_hh import apply_audio_hh_state
+from scripts.studio.cv_io import imread_unicode, imwrite_unicode
 
 CODE_ROOT = Path(__file__).resolve().parent.parent
 ROOT = Path(os.environ.get("DRUMAIO_DATA_DIR", str(CODE_ROOT))).resolve()
@@ -116,6 +117,12 @@ def _proc_hooks(ctrl):
 def _run_cancellable_subprocess(cmd, *, name, ctrl=None, check=True, timeout=None, **kwargs):
     active = ctrl if ctrl is not None else _ensure_job_control(name)
     check_job_cancelled(name, active)
+    sub_env = dict(os.environ)
+    if kwargs.get("env"):
+        sub_env.update(kwargs["env"])
+    sub_env["PYTHONUTF8"] = "1"
+    sub_env["PYTHONIOENCODING"] = "utf-8"
+    kwargs["env"] = sub_env
     if not hasattr(subprocess, "Popen"):
         res = subprocess.run(cmd, check=check, timeout=timeout, **kwargs)
         check_job_cancelled(name, active)
@@ -418,7 +425,7 @@ def build_full_score(name):
         if bars_here and bars_here <= covered:
             continue
         src = ROOT / r["path"]
-        img = cv2.imread(str(src))
+        img = imread_unicode(src)
         if img is None:
             continue
         h, w = img.shape[:2]
@@ -444,7 +451,7 @@ def build_full_score(name):
         canvas[y:y + h, margin:margin + target_w] = crop
         y += h + gap
     out.parent.mkdir(parents=True, exist_ok=True)
-    cv2.imwrite(str(out), canvas)
+    imwrite_unicode(out, canvas)
     return out
 
 
@@ -570,7 +577,7 @@ def classify_video(mp4_path):
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.2f}",
                             "-i", str(mp4_path), "-frames:v", "1", str(png)],
                            cwd=ROOT)
-            img = cv2.imread(str(png))
+            img = imread_unicode(png)
             if img is None:
                 continue
             sampled += 1
@@ -2798,6 +2805,10 @@ def _separate_stems_thread(name, drums_only=False, ctrl=None):
 
         check_job_cancelled(name, active)
         if drums_only:
+            try:
+                _load_or_compute_stem_waveforms(name, 200)
+            except Exception:
+                pass
             set_status(name, "完成", 100)
             return
         set_status(name, "分离鼓件：拆分各部件（Jarredou）", 50)
@@ -2806,12 +2817,20 @@ def _separate_stems_thread(name, drums_only=False, ctrl=None):
         # cache-guard: a complete kit is never re-split
         marker = kit / _JARREDOU_COMPLETE_MARKER
         if marker.exists() and all(stem_wav(name, l) for l in STEM_LABELS):
+            try:
+                _load_or_compute_stem_waveforms(name, 200)
+            except Exception:
+                pass
             set_status(name, "完成", 100)
             return
         marker.unlink(missing_ok=True)
         separate_drum_kit(drums_wav, kit)
         check_job_cancelled(name, active)
         marker.touch()
+        try:
+            _load_or_compute_stem_waveforms(name, 200)
+        except Exception:
+            pass
         set_status(name, "完成", 100)
     except JobCancelled:
         with LOCK:
@@ -2838,26 +2857,83 @@ def stem_status(name: str):
             "complete": len([l for l in have if l in STEM_LABELS]) == len(STEM_LABELS)}
 
 
-@app.get("/api/stem-waveforms")
-def stem_waveforms(name: str, rate: int = 200):
-    """Return base64-encoded uint8 peak envelopes for cached drum stems."""
-    name = valid_name(name)
-    if not name:
-        return JSONResponse({"err": "bad name"}, status_code=400)
-    bins_per_sec = max(50, min(500, int(rate or 200)))
-    stems = {}
-    duration = 0.0
+def _stem_waveforms_cache_path(name: str, bins_per_sec: int) -> Path:
+    return song_dir(name) / f"stem_waveforms_{int(bins_per_sec)}.json"
+
+
+def _load_or_compute_stem_waveforms(name: str, bins_per_sec: int = 200) -> dict:
+    cache_path = _stem_waveforms_cache_path(name, bins_per_sec)
+    cached = {}
+    if cache_path.exists():
+        try:
+            loaded = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and loaded.get("binsPerSecond") == bins_per_sec:
+                cached = loaded
+        except Exception:
+            cached = {}
+
+    cached_stems = cached.get("stems") if isinstance(cached.get("stems"), dict) else {}
+    cached_durations = cached.get("durations") if isinstance(cached.get("durations"), dict) else {}
+    cached_meta = cached.get("meta") if isinstance(cached.get("meta"), dict) else {}
+
+    stems: dict[str, str] = {}
+    durations: dict[str, float] = {}
+    meta: dict[str, list] = {}
+    dirty = False
+
     for label in (*STEM_LABELS, "drums"):
         wav = _drums_wav_path(name) if label == "drums" else stem_wav(name, label)
         if not wav or not wav.exists():
+            if label in cached_stems:
+                dirty = True
+            continue
+        try:
+            st = wav.stat()
+            sig = [str(wav.resolve()), int(st.st_size), int(st.st_mtime_ns)]
+        except OSError:
+            continue
+        prev_sig = cached_meta.get(label)
+        if (
+            prev_sig == sig
+            and isinstance(cached_stems.get(label), str)
+            and label in cached_durations
+        ):
+            stems[label] = cached_stems[label]
+            durations[label] = float(cached_durations[label] or 0.0)
+            meta[label] = sig
             continue
         try:
             env, dur = _compute_peak_envelope(wav, bins_per_sec)
         except Exception:
             continue
         stems[label] = base64.b64encode(env).decode("ascii")
-        duration = max(duration, dur)
+        durations[label] = float(dur)
+        meta[label] = sig
+        dirty = True
+
+    if set(cached_stems.keys()) != set(stems.keys()):
+        dirty = True
+
+    duration = max(durations.values(), default=0.0)
     complete = all(label in stems for label in STEM_LABELS)
+
+    if dirty and stems and song_dir(name).exists():
+        payload = {
+            "name": name,
+            "binsPerSecond": bins_per_sec,
+            "duration": duration,
+            "complete": complete,
+            "stems": stems,
+            "durations": durations,
+            "meta": meta,
+        }
+        tmp_path = cache_path.with_suffix(".json.tmp")
+        try:
+            tmp_path.write_text(json.dumps(payload), encoding="utf-8")
+            os.replace(tmp_path, cache_path)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+
     return {
         "name": name,
         "binsPerSecond": bins_per_sec,
@@ -2865,6 +2941,16 @@ def stem_waveforms(name: str, rate: int = 200):
         "complete": complete,
         "stems": stems,
     }
+
+
+@app.get("/api/stem-waveforms")
+def stem_waveforms(name: str, rate: int = 200):
+    """Return base64-encoded uint8 peak envelopes for cached drum stems."""
+    name = valid_name(name)
+    if not name:
+        return JSONResponse({"err": "bad name"}, status_code=400)
+    bins_per_sec = max(50, min(500, int(rate or 200)))
+    return _load_or_compute_stem_waveforms(name, bins_per_sec)
 
 
 @app.post("/api/separate-stems")

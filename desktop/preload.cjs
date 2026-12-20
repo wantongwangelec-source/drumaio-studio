@@ -56,9 +56,11 @@ contextBridge.exposeInMainWorld('drumaio', {
   readAgentSettings: () => ipcRenderer.invoke('agent-settings-read'),
   writeAgentSettings: patch => ipcRenderer.invoke('agent-settings-write', patch),
   detectLocalClis: () => ipcRenderer.invoke('agent-detect-clis'),
+  discoverCliModels: payload => ipcRenderer.invoke('agent-discover-cli-models', payload),
   sendAgentMessage: payload => ipcRenderer.invoke('agent-send', payload),
   cancelAgentRun: runId => ipcRenderer.invoke('agent-cancel', runId),
   onAgentEvent: callback => subscribe('agent-event', callback),
+  writeClipboardText: text => ipcRenderer.invoke('clipboard-write', String(text ?? '')),
 
   // Workbench Command Bus & Interactive Approval
   onWorkbenchCommand: callback => subscribe('workbench-command', callback),

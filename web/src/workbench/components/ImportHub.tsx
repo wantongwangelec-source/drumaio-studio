@@ -1,5 +1,6 @@
 import React, { useRef, useState } from "react";
-import { AlertCircle, CheckCircle2, Download, Link2, Loader2, Radio, Sparkles, Upload, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, Link2, Loader2, Radio, Sparkles, Upload, X } from "lucide-react";
+import type { TranscriptionRoute } from "../api/desktopBridge";
 import { tPair, tr, type Lang } from "../i18n";
 import { Button, Input } from "../ui";
 import { WheelSelect } from "./WheelSelect";
@@ -18,27 +19,25 @@ export interface ImportJobBanner {
 export interface ImportHubProps {
   lang: Lang;
   busy: boolean;
-  route?: "auto" | "omr" | "adt";
+  route?: TranscriptionRoute;
   step?: number;
   embedded?: boolean;
   activeJob?: ImportJobBanner | null;
   importError?: string | null;
   onDismissError?: () => void;
-  quickOpenSongName?: string | null;
-  onQuickOpenSong?: (name: string) => void;
   onOpenImportedSong?: (name: string) => void;
   onDismissJob?: () => void;
   onCancelJob?: (name: string) => void | Promise<void>;
   cancellingJob?: boolean;
   onStepChange?: (step: number) => void;
-  onRouteChange?: (route: "auto" | "omr" | "adt") => void;
+  onRouteChange?: (route: TranscriptionRoute) => void;
   onFetchUrl: (
     url: string,
     name: string,
     route: "auto" | "omr" | "adt",
     step: number,
   ) => Promise<boolean | void>;
-  onUploadFile: (file: File, step: number, route: "auto" | "omr" | "adt") => Promise<void>;
+  onUploadFile: (file: File, step: number, route: TranscriptionRoute) => Promise<void>;
   onOpenAIImport: () => void;
   aiConfigured?: boolean;
   onSelectAIFile?: (file: File) => void;
@@ -49,17 +48,17 @@ export interface ImportHubProps {
 export const ImportHub: React.FC<ImportHubProps> = ({
   lang,
   busy,
+  route,
   step = 8,
   embedded = false,
   activeJob = null,
   importError = null,
   onDismissError,
-  quickOpenSongName,
-  onQuickOpenSong,
   onOpenImportedSong,
   onDismissJob,
   onCancelJob,
   cancellingJob = false,
+  onRouteChange,
   onFetchUrl,
   onUploadFile,
   onOpenAIImport,
@@ -70,19 +69,51 @@ export const ImportHub: React.FC<ImportHubProps> = ({
 }) => {
   const [url, setUrl] = useState("");
   const [name, setName] = useState("");
-  const [fetchRoute, setFetchRoute] = useState<"auto" | "omr" | "adt">("auto");
+  const [localRoute, setLocalRoute] = useState<TranscriptionRoute>(() => {
+    if (typeof localStorage !== "undefined") {
+      const saved = localStorage.getItem("drumaio.defaultRoute");
+      if (saved === "auto" || saved === "omr" || saved === "adt" || saved === "ai") return saved;
+    }
+    return "auto";
+  });
+  const activeRoute: TranscriptionRoute = route ?? localRoute;
+  const setRoute = (next: TranscriptionRoute) => {
+    setLocalRoute(next);
+    if (onRouteChange) {
+      onRouteChange(next);
+    } else if (typeof localStorage !== "undefined") {
+      try {
+        localStorage.setItem("drumaio.defaultRoute", next);
+      } catch {
+        // ignore storage errors
+      }
+    }
+  };
   const fileRef = useRef<HTMLInputElement>(null);
   const aiFileRef = useRef<HTMLInputElement>(null);
 
   const locked = busy || activeJob?.status === "running";
 
-  const handleFetch = async () => {
-    if (!url.trim() || locked) return;
-    const ok = await onFetchUrl(url.trim(), name.trim(), fetchRoute, step);
-    if (ok !== false) {
-      setUrl("");
-      setName("");
+  const handleStartAnalysis = async () => {
+    if (locked) return;
+    if (url.trim()) {
+      const fetchTarget: "auto" | "omr" | "adt" = activeRoute === "ai" ? "auto" : activeRoute;
+      const ok = await onFetchUrl(url.trim(), name.trim(), fetchTarget, step);
+      if (ok !== false) {
+        setUrl("");
+        setName("");
+      }
+      return;
     }
+    if (activeRoute === "ai") {
+      if (aiConfigured && onSelectAIFile) {
+        aiFileRef.current?.click();
+        return;
+      }
+      onOpenAIImport();
+      return;
+    }
+    fileRef.current?.click();
   };
 
   return (
@@ -103,7 +134,7 @@ export const ImportHub: React.FC<ImportHubProps> = ({
               value={url}
               placeholder={tr(lang, "pasteUrl")}
               onChange={(e) => setUrl(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && void handleFetch()}
+              onKeyDown={(e) => e.key === "Enter" && void handleStartAnalysis()}
             />
           </div>
           <Input
@@ -115,32 +146,8 @@ export const ImportHub: React.FC<ImportHubProps> = ({
             value={name}
             placeholder={tr(lang, "scoreNameOptional")}
             onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && void handleFetch()}
+            onKeyDown={(e) => e.key === "Enter" && void handleStartAnalysis()}
           />
-          <WheelSelect
-            id="fetchRoute"
-            className="wb-fetch-route"
-            wide={false}
-            disabled={locked}
-            value={fetchRoute}
-            ariaLabel={tPair(lang, "链接识别方式", "URL recognition route")}
-            options={[
-              { value: "auto", label: tr(lang, "routeAuto") },
-              { value: "omr", label: "OMR" },
-              { value: "adt", label: "ADT" },
-            ]}
-            onChange={(v) => setFetchRoute(v as "auto" | "omr" | "adt")}
-          />
-          <Button
-            id="fetchBtn"
-            size="sm"
-            variant={url.trim() ? "primary" : "default"}
-            disabled={locked || !url.trim()}
-            onClick={() => void handleFetch()}
-          >
-            <Download size={13} aria-hidden="true" />
-            {tr(lang, "fetch")}
-          </Button>
         </div>
 
         <div className="wb-import-divider" aria-hidden="true" />
@@ -159,29 +166,23 @@ export const ImportHub: React.FC<ImportHubProps> = ({
             onChange={(e) => {
               const f = e.target.files?.[0];
               e.target.value = "";
-              if (f && !locked) void onUploadFile(f, step, "auto");
+              if (f && !locked) void onUploadFile(f, step, activeRoute);
             }}
           />
           <Button
             id="uploadBtn"
             size="sm"
-            variant="primary"
             disabled={locked}
             onClick={() => fileRef.current?.click()}
           >
             <Upload size={13} aria-hidden="true" />
             {tr(lang, "uploadFile")}
           </Button>
-          {quickOpenSongName && onQuickOpenSong && (
-            <Button size="sm" disabled={locked} onClick={() => onQuickOpenSong(quickOpenSongName)}>
-              {tPair(lang, `打开「${quickOpenSongName}」`, `Open "${quickOpenSongName}"`)}
-            </Button>
-          )}
           <input
             ref={aiFileRef}
             id="aiFileIn"
             type="file"
-            accept=".jpg,.jpeg,.png,.webp,.pdf,.mp4,.mov,.mkv,.webm,.avi"
+            accept={ACCEPTED_MEDIA_AND_SCORE_FILES}
             disabled={locked}
             hidden
             onChange={(e) => {
@@ -190,27 +191,38 @@ export const ImportHub: React.FC<ImportHubProps> = ({
               if (f && !locked) onSelectAIFile?.(f);
             }}
           />
-          <Button
-            id="aiImportBtn"
-            className="wb-import-ai-slot"
-            size="sm"
-            disabled={locked}
-            title={tPair(
-              lang,
-              "使用视觉大模型识谱（图片 / PDF / 鼓谱视频）",
-              "Transcribe images, PDFs, or videos with AI vision",
-            )}
-            onClick={() => {
-              if (aiConfigured && onSelectAIFile) {
-                aiFileRef.current?.click();
-                return;
-              }
-              onOpenAIImport();
-            }}
-          >
-            <Sparkles size={13} aria-hidden="true" />
-            {tr(lang, "aiImport")}
-          </Button>
+          <div className="wb-import-analyze-group">
+            <WheelSelect
+              id="fetchRoute"
+              className="wb-fetch-route"
+              wide={false}
+              disabled={locked}
+              value={activeRoute}
+              ariaLabel={tPair(lang, "分析方式", "Analysis Engine")}
+              options={[
+                { value: "auto", label: tr(lang, "routeAuto") },
+                { value: "omr", label: "OMR" },
+                { value: "adt", label: "ADT" },
+                { value: "ai", label: "AI" },
+              ]}
+              onChange={(v) => setRoute(v as TranscriptionRoute)}
+            />
+            <Button
+              id="aiImportBtn"
+              size="sm"
+              variant="primary"
+              disabled={locked}
+              title={tPair(
+                lang,
+                "输入视频链接直接下载分析，或选择文件按所选模式开始分析",
+                "Download and analyze a pasted URL, or select a file with the chosen engine",
+              )}
+              onClick={() => void handleStartAnalysis()}
+            >
+              <Sparkles size={13} aria-hidden="true" />
+              {tPair(lang, "开始分析", "Start Analysis")}
+            </Button>
+          </div>
         </div>
 
         {importError && activeJob?.status !== "running" && (

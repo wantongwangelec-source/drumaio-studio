@@ -837,3 +837,247 @@ def test_fetch_http_download_and_ytdlp_cancel_promptly(media, tmp_path, monkeypa
     assert time.monotonic() - t0 < 3.0
     t.join(timeout=3.0)
     studio._end_job(name, ctrl)
+
+
+def test_omr_crops_handles_unicode_spaces_and_brackets_on_windows(tmp_path):
+    """Regression test for Windows OpenCV non-ASCII path failure & glob bracket bug."""
+    import cv2
+    import numpy as np
+    import os
+    import subprocess
+
+    song = "Delusion AllONE OK ROCK动态鼓谱 [HD]"
+    frames_dir = tmp_path / ".cache" / "omr" / song / "frames"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    # Draw a crisp synthetic single-system 4-bar drum sheet frame (white bg, 5 staff lines + 5 barlines)
+    H, W = 400, 1200
+    img = np.full((H, W, 3), 255, dtype=np.uint8)
+    top = 150
+    sp = 16
+    for k in range(5):
+        y = top + k * sp
+        cv2.line(img, (80, y), (1120, y), (0, 0, 0), 2)
+    for bx in (120, 360, 600, 840, 1080):
+        cv2.line(img, (bx, top), (bx, top + 4 * sp), (0, 0, 0), 2)
+    ok, buf = cv2.imencode(".png", img)
+    assert ok
+    (frames_dir / "f0000.png").write_bytes(buf.tobytes())
+
+    crops_script = Path(__file__).resolve().parent.parent / "scripts" / "omr_crops.py"
+    env = dict(os.environ)
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    res = subprocess.run(
+        [sys.executable, str(crops_script), song, "--step", "8.0"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"stderr={res.stderr}\nstdout={res.stdout}"
+    out_dir = tmp_path / "music" / song
+    assert (out_dir / "rows.json").exists()
+    bar1 = out_dir / "bars" / "bar001.png"
+    assert bar1.exists()
+    from scripts.studio.cv_io import imread_unicode
+    decoded = imread_unicode(bar1)
+    assert decoded is not None and decoded.size > 0
+
+
+def test_song_media_inventory_bar_images_and_excerpt_endpoints(media, monkeypatch):
+    name = "MediaCheck"
+    sdir = studio.song_dir(name)
+    bars_dir = sdir / "bars"
+    stems_dir = sdir / "stems"
+    bars_dir.mkdir(parents=True, exist_ok=True)
+    stems_dir.mkdir(parents=True, exist_ok=True)
+
+    # Write a synthetic bar001.png (mapped from 1-based bar 1 via imgBar=1)
+    bar_img = np.full((180, 1400, 3), 255, dtype=np.uint8)
+    cv2.line(bar_img, (20, 90), (1380, 90), (0, 0, 0), 3)
+    ok, png_bytes = cv2.imencode(".png", bar_img)
+    assert ok
+    (bars_dir / "bar001.png").write_bytes(png_bytes.tobytes())
+
+    # Write synthetic video/audio/stem placeholders
+    studio.root_video(name).write_bytes(b"fake-mp4")
+    studio.audio_mp3(name).write_bytes(b"fake-mp3")
+    (stems_dir / "drums.wav").write_bytes(b"fake-wav")
+
+    # Write omr_grid.json with 2 bars (bar 1 has imgBar=1, bar 2 has no image)
+    grid = [[0] * 32 for _ in studio.DRUMS]
+    snare_idx = studio.DRUMS.index("Snare")
+    grid[snare_idx][4] = 1
+    (sdir / "omr_grid.json").write_text(
+        json.dumps(
+            {
+                "name": name,
+                "total": 2,
+                "drums": studio.DRUMS,
+                "cellsPerBar": 16,
+                "bpm": 120,
+                "ts": 4,
+                "meter": [4, 4],
+                "offsetMs": 0,
+                "grid": grid,
+                "bars": [
+                    {"bar": 1, "imgBar": 1, "img": True, "mr": 0, "ins": False, "tuplets": []},
+                    {"bar": 2, "imgBar": 0, "img": False, "mr": 0, "ins": False, "tuplets": []},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Path traversal rejected
+    assert media.get("/api/song-media", params={"name": "../evil"}).status_code == 400
+    assert media.get("/api/song-media/bar-images", params={"name": "../evil", "bars": "1"}).status_code == 400
+    assert media.get("/api/song-media/excerpt", params={"name": "../evil"}).status_code == 400
+
+    # Inventory endpoint
+    inv_res = media.get("/api/song-media", params={"name": name})
+    assert inv_res.status_code == 200, inv_res.text
+    inv = inv_res.json()
+    assert inv["ok"] is True
+    assert inv["name"] == name
+    assert inv["totalBars"] == 2
+    assert inv["barImages"]["barsWithImage"] == [1]
+    assert inv["barImages"]["barsWithoutImage"] == [2]
+    assert Path(inv["barImages"]["dirPath"]).resolve() == bars_dir.resolve()
+    assert inv["video"]["exists"] is True and inv["video"]["sizeBytes"] == len(b"fake-mp4")
+    assert inv["audio"]["exists"] is True and inv["audio"]["sizeBytes"] == len(b"fake-mp3")
+    assert any(s["name"] == "drums" for s in inv["stems"])
+
+    # Bar images endpoint (resizes wide images <= 1200px & returns sparse hits + timestamps)
+    bi_res = media.get("/api/song-media/bar-images", params={"name": name, "bars": "1,2"})
+    assert bi_res.status_code == 200, bi_res.text
+    bi = bi_res.json()
+    assert bi["ok"] is True
+    assert len(bi["bars"]) == 2
+    b1, b2 = bi["bars"]
+    assert b1["bar"] == 1 and b1["imgBar"] == 1 and b1["hasImage"] is True
+    assert b1["mimeType"] == "image/png" and len(b1["dataBase64"]) > 20
+    assert b1["width"] <= 1200
+    assert b1["startSec"] == pytest.approx(0.0, abs=0.05)
+    assert b1["endSec"] == pytest.approx(2.0, abs=0.05)
+    assert b1["hits"]["Snare"] == [[4, 1]]
+    assert b2["bar"] == 2 and b2["hasImage"] is False and "dataBase64" not in b2
+
+    # Max 8 bars cap enforced
+    many_res = media.get("/api/song-media/bar-images", params={"name": name, "bars": "1,2,3,4,5,6,7,8,9,10"})
+    assert many_res.status_code == 200
+    assert len(many_res.json()["bars"]) <= 8
+
+    # Excerpt endpoint with mocked cv2.VideoCapture for deterministic video frame extraction
+    class _FakeCap:
+        def __init__(self, _path):
+            self._pos_ms = 0.0
+
+        def isOpened(self):
+            return True
+
+        def get(self, prop):
+            if prop == cv2.CAP_PROP_FPS:
+                return 30.0
+            if prop == cv2.CAP_PROP_FRAME_COUNT:
+                return 300.0
+            if prop == cv2.CAP_PROP_FRAME_WIDTH:
+                return 1280.0
+            if prop == cv2.CAP_PROP_FRAME_HEIGHT:
+                return 720.0
+            return 0.0
+
+        def set(self, prop, value):
+            if prop == cv2.CAP_PROP_POS_MSEC:
+                self._pos_ms = float(value)
+            return True
+
+        def read(self):
+            frame = np.full((720, 1280, 3), 200, dtype=np.uint8)
+            cv2.putText(frame, f"{self._pos_ms:.0f}", (20, 80), cv2.FONT_HERSHEY_SIMPLEX, 2, (0, 0, 0), 3)
+            return True, frame
+
+        def release(self):
+            return None
+
+    monkeypatch.setattr(cv2, "VideoCapture", _FakeCap)
+    ex_res = media.get(
+        "/api/song-media/excerpt",
+        params={"name": name, "mode": "video-frames", "start_bar": 1, "end_bar": 2, "frame_count": 2},
+    )
+    assert ex_res.status_code == 200, ex_res.text
+    ex = ex_res.json()
+    assert ex["ok"] is True
+    assert len(ex["frames"]) == 2
+    assert ex["frames"][0]["mimeType"] == "image/jpeg"
+    assert ex["frames"][0]["width"] <= 1024
+    assert len(ex["frames"][0]["dataBase64"]) > 20
+    assert ex["videoPath"] and ex["audioPath"]
+
+    # Audio excerpt returns clip path + optional base64 when ffmpeg succeeds
+    from scripts import desktop_api as api_mod
+    def _fake_ffmpeg(cmd, **_kw):
+        out_path = Path(cmd[-1])
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(b"ID3-fake-clip")
+        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(api_mod.subprocess, "run", _fake_ffmpeg)
+    monkeypatch.setattr(api_mod.shutil, "which", lambda exe: "/usr/bin/ffmpeg" if exe == "ffmpeg" else None)
+    aud_res = media.get(
+        "/api/song-media/excerpt",
+        params={"name": name, "mode": "audio", "start_bar": 1, "end_bar": 2, "include_audio_base64": "true"},
+    )
+    assert aud_res.status_code == 200, aud_res.text
+    aud = aud_res.json()
+    assert aud["audioClip"]["exists"] is True
+    assert aud["audioClip"]["clipPath"]
+    assert aud["audioClip"]["dataBase64"]
+    assert aud["audioPath"]
+
+
+def test_stem_waveforms_disk_cache_reuses_and_invalidates_on_change(media, monkeypatch):
+    import soundfile as sf
+
+    name = "CacheStems"
+    sdir = studio.song_dir(name)
+    kit = studio.drum_kit_dir(name)
+    kit.mkdir(parents=True, exist_ok=True)
+    sr = 1000
+    sig = np.zeros(sr, dtype=np.float32)
+    sig[100:150] = 0.9
+    drums_wav = sdir / "drums.wav"
+    sf.write(str(drums_wav), sig, sr)
+
+    calls = []
+    orig_compute = studio._compute_peak_envelope
+
+    def tracked_compute(wav_path, bins_per_sec):
+        calls.append(Path(wav_path).name)
+        return orig_compute(wav_path, bins_per_sec)
+
+    monkeypatch.setattr(studio, "_compute_peak_envelope", tracked_compute)
+
+    r1 = media.get("/api/stem-waveforms", params={"name": name, "rate": 200})
+    assert r1.status_code == 200
+    assert calls == ["drums.wav"]
+    cache_file = sdir / "stem_waveforms_200.json"
+    assert cache_file.exists()
+    assert "drums" in r1.json()["stems"]
+
+    # Second call serves directly from disk cache without recomputing
+    calls.clear()
+    r2 = media.get("/api/stem-waveforms", params={"name": name, "rate": 200})
+    assert r2.status_code == 200
+    assert calls == []
+    assert r2.json()["stems"] == r1.json()["stems"]
+
+    # Adding a new stem invalidates and computes only the new stem
+    kick_wav = kit / "drums_(kick)_MDX23C-DrumSep-aufr33-jarredou.wav"
+    sf.write(str(kick_wav), sig, sr)
+    r3 = media.get("/api/stem-waveforms", params={"name": name, "rate": 200})
+    assert r3.status_code == 200
+    assert calls == [kick_wav.name]
+    assert set(r3.json()["stems"].keys()) == {"drums", "kick"}

@@ -50,6 +50,8 @@ import {
 } from "../../i18n";
 import { Badge, Button, Input, ModalDialog, Slider, Switch } from "../../ui";
 import { WheelSelect } from "../WheelSelect";
+import { CliModelPicker } from "../CliModelPicker";
+import { ACCEPTED_MEDIA_AND_SCORE_FILES } from "../ImportHub";
 import type { BarsPerRowMode } from "../EditorToolbar";
 import type {
   AgentCliPreset,
@@ -59,6 +61,7 @@ import type {
 } from "../../ui-overlay/types";
 import {
   AI_CLI_PRESETS,
+  formatCliEngineSummary,
   formatCliPresetLabel,
   isLocalCliConfigured,
   resolveEffectiveAIProvider,
@@ -175,7 +178,7 @@ export const AISettingsModal: React.FC<{
 };
 
 /* ---------- AI Analysis & Candidate Import Modal ---------- */
-const AI_VIDEO_EXT_RE = /\.(mp4|mov|mkv|webm|avi)$/i;
+const AI_VISUAL_EXT_RE = /\.(jpg|jpeg|png|webp|pdf|mp4|mov|mkv|webm|avi)$/i;
 
 export const AIImportModal: React.FC<{
   lang: Lang;
@@ -191,11 +194,12 @@ export const AIImportModal: React.FC<{
   onImported: (name: string) => Promise<void>;
   onOMRStarted?: (name: string) => void;
   onSwitchToLocalOMR?: (file: File, name: string) => Promise<void> | void;
+  onSwitchToLocalADT?: (file: File, name: string) => Promise<void> | void;
   onSaveSettings?: (next: AISettings) => void;
   onOpenAISettings?: () => void;
   onSaveAIProvider?: (next: AIProviderMode) => void;
   onSaveCliSettings?: (
-    patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs">,
+    patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs" | "cliModel" | "cliEffort">,
   ) => Promise<AgentPublicSettings | void>;
   onRefreshClis?: () => Promise<DetectedLocalCli[] | void>;
   onClose: () => void;
@@ -213,6 +217,7 @@ export const AIImportModal: React.FC<{
   onImported,
   onOMRStarted,
   onSwitchToLocalOMR,
+  onSwitchToLocalADT,
   onSaveSettings,
   onOpenAISettings,
   onSaveAIProvider,
@@ -240,6 +245,8 @@ export const AIImportModal: React.FC<{
   const [cliPresetDraft, setCliPresetDraft] = useState<AgentCliPreset>(effectiveCliPreset);
   const [cliCommandDraft, setCliCommandDraft] = useState(agentSettings?.cliCommand ?? "");
   const [cliArgsDraft, setCliArgsDraft] = useState(agentSettings?.cliArgs ?? "");
+  const [cliModelDraft, setCliModelDraft] = useState(agentSettings?.cliModel ?? "");
+  const [cliEffortDraft, setCliEffortDraft] = useState(agentSettings?.cliEffort ?? "");
   const [cliAdvancedOpen, setCliAdvancedOpen] = useState(effectiveCliPreset === "custom");
   const [cliScanning, setCliScanning] = useState(false);
   const [configError, setConfigError] = useState("");
@@ -250,10 +257,11 @@ export const AIImportModal: React.FC<{
   );
   const [file, setFile] = useState<File | null>(initialFile);
   const [sourceSong, setSourceSong] = useState<string | null>(initialSourceSong ?? null);
-  const [videoStrategy, setVideoStrategy] = useState<AIAnalyzeStrategy>(() =>
-    initialForceVision ? "vision" : "vision",
+  const [aiStrategy, setAiStrategy] = useState<AIAnalyzeStrategy>(() =>
+    initialForceVision ? "vision" : "auto",
   );
-  const [omrSuggestion, setOmrSuggestion] = useState<{ name: string; reason: string } | null>(null);
+  const [engineSuggestion, setEngineSuggestion] = useState<{ kind: "omr" | "adt"; name: string; reason: string } | null>(null);
+  const [lastStrategy, setLastStrategy] = useState<string | null>(null);
   const [lastSampling, setLastSampling] = useState<AISamplingMeta | null>(null);
   const [lastHasAudio, setLastHasAudio] = useState(false);
   const [token, setToken] = useState<string | null>(null);
@@ -296,6 +304,8 @@ export const AIImportModal: React.FC<{
     setCliPresetDraft(resolvePreferredCliPreset(agentSettings, detectedClis));
     setCliCommandDraft(agentSettings.cliCommand);
     setCliArgsDraft(agentSettings.cliArgs);
+    setCliModelDraft(agentSettings.cliModel ?? "");
+    setCliEffortDraft(agentSettings.cliEffort ?? "");
     if (effectiveProvider === "local-cli" && isLocalCliConfigured(agentSettings, detectedClis)) {
       setEditingConfig(false);
     }
@@ -311,7 +321,8 @@ export const AIImportModal: React.FC<{
     setSourceSong(null);
     setScoreName(initialScoreName ?? initialFile.name.replace(/\.[^.]+$/, ""));
     setToken(null);
-    setOmrSuggestion(null);
+    setEngineSuggestion(null);
+    setLastStrategy(null);
     setLastSampling(null);
     setLastHasAudio(false);
     setResultText("");
@@ -323,13 +334,14 @@ export const AIImportModal: React.FC<{
     setFile(null);
     setScoreName(initialScoreName ?? initialSourceSong);
     setToken(null);
-    setOmrSuggestion(null);
+    setEngineSuggestion(null);
+    setLastStrategy(null);
     setLastSampling(null);
     setLastHasAudio(false);
     setResultText("");
   }, [initialSourceSong, initialScoreName]);
 
-  const isVideoFile = Boolean(file && AI_VIDEO_EXT_RE.test(file.name));
+  const isVisualFile = !file || AI_VISUAL_EXT_RE.test(file.name);
 
   const handleRefreshLocalClis = async () => {
     if (!onRefreshClis) return;
@@ -362,10 +374,12 @@ export const AIImportModal: React.FC<{
             ),
           );
         }
-        const patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs"> = {
+        const patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs" | "cliModel" | "cliEffort"> = {
           cliPreset: cliPresetDraft,
           cliCommand: trimmedCmd,
           cliArgs: cliArgsDraft,
+          cliModel: cliModelDraft.trim(),
+          cliEffort: cliEffortDraft,
           ...(agentSettings?.provider !== "openai-compatible" && agentSettings?.provider !== "external-mcp"
             ? { provider: "local-cli" as const }
             : {}),
@@ -432,32 +446,37 @@ export const AIImportModal: React.FC<{
       return;
     }
     const effectiveStrategy: AIAnalyzeStrategy =
-      isVideoFile || (!file && Boolean(sourceSong))
-        ? (overrideStrategy ?? videoStrategy)
-        : "vision";
-    if (overrideStrategy) setVideoStrategy(overrideStrategy);
+      overrideStrategy ??
+      (!isVisualFile && aiStrategy === "vision" ? "auto" : aiStrategy);
+    if (overrideStrategy) setAiStrategy(overrideStrategy);
     analyzeAbortRef.current?.abort();
     const ctrl = new AbortController();
     analyzeAbortRef.current = ctrl;
     setToken(null);
-    setOmrSuggestion(null);
+    setEngineSuggestion(null);
+    setLastStrategy(null);
     setLastSampling(null);
     setLastHasAudio(false);
     setRunning(true);
     onBusyChange(1);
-    const activeTargetLabel = useLocalCli ? formatCliPresetLabel(effectiveCliPreset, lang) : settings.model;
+    const activeTargetLabel = useLocalCli
+      ? formatCliEngineSummary(effectiveCliPreset, agentSettings?.cliModel, agentSettings?.cliEffort, lang)
+      : settings.model;
     setResultText(
       effectiveStrategy === "suggest"
         ? tPair(lang, `正在由 ${activeTargetLabel} 评估策略（未经你确认不会切换引擎）…`, `Asking ${activeTargetLabel} to evaluate strategy (nothing switches without your confirmation)…`)
-        : sourceSong && !file
-          ? tPair(lang, `正在由 ${activeTargetLabel} 重新识谱，请稍候…`, `Re-analyzing stored source with ${activeTargetLabel}…`)
-          : tPair(lang, `正在由 ${activeTargetLabel} 直接识谱，请稍候…`, `Analyzing directly with ${activeTargetLabel}…`),
+        : effectiveStrategy === "auto" || effectiveStrategy === "agent"
+          ? tPair(lang, `正在由 ${activeTargetLabel} 自主判断并处理文件…`, `Letting ${activeTargetLabel} decide how to process this file…`)
+          : sourceSong && !file
+            ? tPair(lang, `正在由 ${activeTargetLabel} 重新识谱，请稍候…`, `Re-analyzing stored source with ${activeTargetLabel}…`)
+            : tPair(lang, `正在由 ${activeTargetLabel} 直接识谱，请稍候…`, `Analyzing directly with ${activeTargetLabel}…`),
     );
     try {
-      const cliCommand =
-        effectiveCliPreset === agentSettings?.cliPreset ? (agentSettings?.cliCommand ?? "") : "";
-      const cliArgs =
-        effectiveCliPreset === agentSettings?.cliPreset ? (agentSettings?.cliArgs ?? "") : "";
+      const sameCliPreset = effectiveCliPreset === agentSettings?.cliPreset;
+      const cliCommand = sameCliPreset ? (agentSettings?.cliCommand ?? "") : "";
+      const cliArgs = sameCliPreset ? (agentSettings?.cliArgs ?? "") : "";
+      const cliModel = sameCliPreset ? (agentSettings?.cliModel ?? "") : "";
+      const cliEffort = sameCliPreset ? (agentSettings?.cliEffort ?? "") : "";
       const val = file
         ? await studioApi.analyzeAI(
             file,
@@ -473,6 +492,8 @@ export const AIImportModal: React.FC<{
                   cliPreset: effectiveCliPreset,
                   cliCommand,
                   cliArgs,
+                  cliModel,
+                  cliEffort,
                 }
               : { signal: ctrl.signal },
           )
@@ -490,20 +511,30 @@ export const AIImportModal: React.FC<{
                   cliPreset: effectiveCliPreset,
                   cliCommand,
                   cliArgs,
+                  cliModel,
+                  cliEffort,
                 }
               : { signal: ctrl.signal, strategy: effectiveStrategy },
           );
       if (ctrl.signal.aborted) return;
-      if (val.strategy === "omr_suggested") {
-        setOmrSuggestion({
+      if (val.strategy === "omr_suggested" || val.strategy === "adt_suggested") {
+        const isAdt = val.strategy === "adt_suggested";
+        setEngineSuggestion({
+          kind: isAdt ? "adt" : "omr",
           name: val.name || scoreName.trim() || (file?.name || sourceSong || "").replace(/\.[^.]+$/, ""),
           reason:
             val.reason ||
-            tPair(
-              lang,
-              "检测到清晰的电脑排版鼓谱视频，本地规则 OMR 可能更省费用且保留逐小节原图。",
-              "Detected a crisp engraved drum-sheet video; local rule-based OMR may save tokens and preserve bar images.",
-            ),
+            (isAdt
+              ? tPair(
+                  lang,
+                  "检测到纯音频或演奏视频，本地神经网络 ADT 听音扒鼓更适合此文件。",
+                  "Detected audio or live performance content; local neural ADT is better suited for this file.",
+                )
+              : tPair(
+                  lang,
+                  "检测到清晰的电脑排版鼓谱，本地规则 OMR 可能更省费用且保留逐小节原图。",
+                  "Detected a crisp engraved drum sheet; local rule-based OMR may save tokens and preserve bar images.",
+                )),
         });
         setResultText("");
         return;
@@ -514,6 +545,7 @@ export const AIImportModal: React.FC<{
         return;
       }
       setToken(val.token || null);
+      setLastStrategy(val.strategy || null);
       setLastSampling(val.sampling || null);
       setLastHasAudio(Boolean(val.hasAudio));
       if (!scoreName) setScoreName((file?.name || sourceSong || "").replace(/\.[^.]+$/, ""));
@@ -581,11 +613,16 @@ export const AIImportModal: React.FC<{
     }
   };
 
-  const handleAdoptLocalOMR = async () => {
-    if (!file || !omrSuggestion) return;
-    const targetName = scoreName.trim() || omrSuggestion.name;
+  const handleAdoptSuggestedEngine = async () => {
+    if (!file || !engineSuggestion) return;
+    const targetName = scoreName.trim() || engineSuggestion.name;
+    const kind = engineSuggestion.kind;
     handleClose();
-    await onSwitchToLocalOMR?.(file, targetName);
+    if (kind === "adt") {
+      await onSwitchToLocalADT?.(file, targetName);
+    } else {
+      await onSwitchToLocalOMR?.(file, targetName);
+    }
   };
 
   const useSettingsRedirect = Boolean(onOpenAISettings);
@@ -711,6 +748,8 @@ export const AIImportModal: React.FC<{
                     onChange={(nextVal) => {
                       const nextPreset = nextVal as AgentCliPreset;
                       setCliPresetDraft(nextPreset);
+                      setCliModelDraft("");
+                      setCliEffortDraft("");
                       if (nextPreset === "custom") setCliAdvancedOpen(true);
                       setConfigError("");
                     }}
@@ -727,6 +766,16 @@ export const AIImportModal: React.FC<{
                   )}
                 </div>
               </div>
+              <CliModelPicker
+                lang={lang}
+                idPrefix="aiImportCli"
+                preset={cliPresetDraft}
+                command={cliCommandDraft}
+                cliModel={cliModelDraft}
+                cliEffort={cliEffortDraft}
+                onChangeModel={setCliModelDraft}
+                onChangeEffort={setCliEffortDraft}
+              />
               {(cliPresetDraft === "custom" || cliAdvancedOpen) ? (
                 <>
                   <label className="wb-form-label">
@@ -820,7 +869,9 @@ export const AIImportModal: React.FC<{
               {effectiveProvider === "local-cli" ? (
                 <>
                   {tPair(lang, "当前方式：", "Engine: ")}
-                  <Badge variant="ok">{formatCliPresetLabel(effectiveCliPreset, lang)}</Badge>
+                  <Badge variant="ok">
+                    {formatCliEngineSummary(effectiveCliPreset, agentSettings?.cliModel, agentSettings?.cliEffort, lang)}
+                  </Badge>
                 </>
               ) : (
                 <>
@@ -848,8 +899,8 @@ export const AIImportModal: React.FC<{
           <p className="wb-note">
             {tPair(
               lang,
-              "支持鼓谱图片（JPG/PNG/WebP）、PDF（上限 24 页）或动态鼓谱视频（上限 100 MB）。默认直接发送给你配置的视觉模型识谱（消耗模型额度），不会静默改用规则 OMR。",
-              "Supports drum sheet images (JPG/PNG/WebP), PDFs (up to 24 pages), and drum-sheet videos (up to 100 MB). Defaults to direct AI Vision using your configured model (incurs model token usage) and never silently switches to rule-based OMR.",
+              "支持图片、PDF、视频、音频及 MusicXML / MIDI / GP / DMO / JSON 等全部格式。默认由 AI 自主判断最佳扒谱方式（确定性精确解析 / 本地 OMR / 本地 ADT / 视觉或 Agent 自主拆解），绝不未经同意静默切换。",
+              "Supports images, PDFs, videos, audio, and MusicXML / MIDI / GP / DMO / JSON score files. Defaults to letting AI choose the best strategy (lossless parser, local OMR, local ADT, vision, or autonomous CLI agent) without silently switching.",
             )}
           </p>
           <label className="wb-form-label">
@@ -864,15 +915,19 @@ export const AIImportModal: React.FC<{
             {tPair(lang, "来源文件", "Source File")}
             <input
               type="file"
-              accept=".jpg,.jpeg,.png,.webp,.pdf,.mp4,.mov,.mkv,.webm,.avi"
+              accept={ACCEPTED_MEDIA_AND_SCORE_FILES}
               onChange={(e) => {
                 const nextFile = e.target.files?.[0] || null;
                 setFile(nextFile);
                 if (nextFile) setSourceSong(null);
                 setToken(null);
-                setOmrSuggestion(null);
+                setEngineSuggestion(null);
+                setLastStrategy(null);
                 setLastSampling(null);
                 setLastHasAudio(false);
+                if (nextFile && !AI_VISUAL_EXT_RE.test(nextFile.name) && aiStrategy === "vision") {
+                  setAiStrategy("auto");
+                }
               }}
             />
           </label>
@@ -887,63 +942,117 @@ export const AIImportModal: React.FC<{
               <Badge>{sourceSong}</Badge>
             </div>
           ) : null}
-          {isVideoFile && (
-            <div className="wb-ai-strategy-box">
-              <span className="wb-note" style={{ fontWeight: 600 }}>
-                {tPair(lang, "视频识别策略", "Video Transcription Strategy")}
-              </span>
-              <div className="wb-ai-strategy-row">
+          <div className="wb-ai-strategy-box">
+            <span className="wb-note" style={{ fontWeight: 600 }}>
+              {tPair(lang, "AI 扒谱策略", "AI Transcription Strategy")}
+            </span>
+            <div className="wb-ai-strategy-row">
+              <Button
+                size="sm"
+                data-strategy="auto"
+                variant={aiStrategy === "auto" ? "toggle" : "default"}
+                active={aiStrategy === "auto"}
+                disabled={running}
+                onClick={() => setAiStrategy("auto")}
+              >
+                {tPair(lang, "AI 自主判断（推荐）", "Let AI Decide (Default)")}
+              </Button>
+              {effectiveProvider === "local-cli" && (
                 <Button
                   size="sm"
-                  variant={videoStrategy === "vision" ? "toggle" : "default"}
-                  active={videoStrategy === "vision"}
+                  data-strategy="agent"
+                  variant={aiStrategy === "agent" ? "toggle" : "default"}
+                  active={aiStrategy === "agent"}
                   disabled={running}
-                  onClick={() => setVideoStrategy("vision")}
+                  onClick={() => setAiStrategy("agent")}
                 >
-                  {tPair(lang, "直接用 AI 视觉识谱（默认）", "Direct AI Vision (Default)")}
+                  {tPair(lang, "本地 CLI 全权 Agent", "Local CLI Agent")}
                 </Button>
+              )}
+              {isVisualFile && (
                 <Button
                   size="sm"
-                  variant={videoStrategy === "suggest" ? "toggle" : "default"}
-                  active={videoStrategy === "suggest"}
+                  data-strategy="vision"
+                  variant={aiStrategy === "vision" ? "toggle" : "default"}
+                  active={aiStrategy === "vision"}
                   disabled={running}
-                  onClick={() => setVideoStrategy("suggest")}
+                  onClick={() => setAiStrategy("vision")}
                 >
-                  {tPair(lang, "先由 AI 评估建议", "Ask AI first")}
+                  {tPair(lang, "仅视觉直识", "Vision Only")}
                 </Button>
-              </div>
-              <p className="wb-note">
-                {tPair(
-                  lang,
-                  "视频将自动去重抽取关键谱面帧（最多 24 帧）发送给所配模型，并自动提取原视频伴奏音频供导入后回放对齐。",
-                  "Videos are smart-deduplicated into up to 24 key sheet frames for your vision model, with backing audio automatically extracted for playback sync.",
-                )}
-              </p>
+              )}
             </div>
-          )}
-          {omrSuggestion && (
+            <p className="wb-note">
+              {effectiveProvider === "local-cli"
+                ? tPair(
+                    lang,
+                    "本地 CLI 模式会将原文件放入受控临时目录，并开放抽帧、渲染 PDF、音频提取、确定性解析与候选校验工具，由 AI 自主决定最佳处理流程。",
+                    "Local CLI mode stages the source file in an isolated temp folder with helper tools for frame extraction, PDF rendering, audio extraction, lossless score parsing, and candidate validation.",
+                  )
+                : tPair(
+                    lang,
+                    "API 模式会先探测文件类型：结构化鼓谱走精确解析并交 AI 审核，纯音频建议本地 ADT，视频/PDF 智能评估 OMR、ADT 或视觉识谱。",
+                    "API mode probes the file first: structured scores use lossless deterministic parsing reviewed by AI, audio recommends local ADT, and video/PDF triages between OMR, ADT, or vision.",
+                  )}
+            </p>
+          </div>
+          {engineSuggestion && (
             <div className="wb-ai-suggestion-box" role="region" aria-label={tPair(lang, "AI 策略建议", "AI Strategy Recommendation")}>
-              <strong>{tPair(lang, "AI 建议：此视频适合改用本地规则 OMR", "AI Recommendation: Consider Local Rule-Based OMR")}</strong>
-              <p className="wb-note">{omrSuggestion.reason}</p>
+              <strong>
+                {engineSuggestion.kind === "adt"
+                  ? tPair(lang, "AI 建议：改用本地音频 ADT 扒谱", "AI Recommendation: Switch to Local Audio ADT")
+                  : tPair(lang, "AI 建议：改用本地规则 OMR", "AI Recommendation: Consider Local Rule-Based OMR")}
+              </strong>
+              <p className="wb-note">{engineSuggestion.reason}</p>
               <p className="wb-note">
-                {tPair(
-                  lang,
-                  "本地规则 OMR 离线免费且保留逐小节原图。尚未自动切换，请选择继续方式：",
-                  "Local OMR runs offline at zero token cost with per-bar source images. Nothing has started—choose how to proceed:",
-                )}
+                {engineSuggestion.kind === "adt"
+                  ? tPair(
+                      lang,
+                      "本地 ADT 离线免费听音扒鼓，尚未自动切换，请选择继续方式：",
+                      "Local ADT runs offline for free. Nothing has started—choose how to proceed:",
+                    )
+                  : tPair(
+                      lang,
+                      "本地规则 OMR 离线免费且保留逐小节原图。尚未自动切换，请选择继续方式：",
+                      "Local OMR runs offline at zero token cost with per-bar source images. Nothing has started—choose how to proceed:",
+                    )}
               </p>
               <div className="wb-ai-strategy-row">
-                <Button size="sm" variant="primary" disabled={running} onClick={() => void handleAdoptLocalOMR()}>
-                  {tPair(lang, "采纳建议：改用本地规则 OMR", "Switch to Local OMR")}
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={running}
+                  onClick={() => void handleAdoptSuggestedEngine()}
+                >
+                  {engineSuggestion.kind === "adt"
+                    ? tPair(lang, "采纳建议：改用本地音频 ADT", "Switch to Local ADT")
+                    : tPair(lang, "采纳建议：改用本地规则 OMR", "Switch to Local OMR")}
                 </Button>
-                <Button size="sm" variant="default" disabled={running} onClick={() => void handleAnalyze("vision")}>
-                  {tPair(lang, "仍强制用 AI 视觉识谱", "Force AI Vision")}
-                </Button>
+                {isVisualFile && (
+                  <Button
+                    size="sm"
+                    variant="default"
+                    disabled={running}
+                    onClick={() => void handleAnalyze(effectiveProvider === "local-cli" ? "agent" : "vision")}
+                  >
+                    {tPair(lang, "仍强制由 AI 处理", "Force AI Transcription")}
+                  </Button>
+                )}
               </div>
             </div>
           )}
-          {(lastSampling || lastHasAudio) && (
+          {(lastStrategy || lastSampling || lastHasAudio) && (
             <div className="wb-choice-badges">
+              {lastStrategy === "adopted_parsed" && (
+                <Badge variant="ok">
+                  {tPair(lang, "已采纳确定性精确解析", "Exact deterministic parse")}
+                </Badge>
+              )}
+              {lastStrategy === "agent" && (
+                <Badge variant="primary">
+                  {tPair(lang, "本地 CLI Agent 完成", "Local CLI Agent")}
+                </Badge>
+              )}
               {lastSampling && lastSampling.mode === "smart_dedup" && (
                 <Badge variant={lastSampling.truncated ? "warn" : "ok"}>
                   {tPair(
@@ -955,7 +1064,7 @@ export const AIImportModal: React.FC<{
               )}
               {lastHasAudio && (
                 <Badge variant="ok">
-                  {tPair(lang, "已自动提取伴奏音频", "Backing audio extracted")}
+                  {tPair(lang, "已自动提取/附带伴奏音频", "Backing audio ready")}
                 </Badge>
               )}
             </div>
@@ -1491,7 +1600,7 @@ export const SettingsModal: React.FC<{
   onSaveAISettings: (next: AISettings) => void;
   onSaveAIProvider?: (next: AIProviderMode) => void;
   onSaveCliSettings?: (
-    patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs">,
+    patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs" | "cliModel" | "cliEffort">,
   ) => Promise<AgentPublicSettings | void>;
   onRefreshClis?: () => Promise<DetectedLocalCli[] | void>;
   onUpdateStateChange: (next: UpdateState) => void;
@@ -1555,6 +1664,8 @@ export const SettingsModal: React.FC<{
   );
   const [cliCommand, setCliCommand] = useState(agentSettings?.cliCommand ?? "");
   const [cliArgs, setCliArgs] = useState(agentSettings?.cliArgs ?? "");
+  const [cliModel, setCliModel] = useState(agentSettings?.cliModel ?? "");
+  const [cliEffort, setCliEffort] = useState(agentSettings?.cliEffort ?? "");
   const [cliScanning, setCliScanning] = useState(false);
   const [aiError, setAiError] = useState("");
   const [aiSaved, setAiSaved] = useState(false);
@@ -1586,6 +1697,8 @@ export const SettingsModal: React.FC<{
     setCliPreset(resolvePreferredCliPreset(agentSettings, detectedClis));
     setCliCommand(agentSettings.cliCommand);
     setCliArgs(agentSettings.cliArgs);
+    setCliModel(agentSettings.cliModel ?? "");
+    setCliEffort(agentSettings.cliEffort ?? "");
   }, [agentSettings, detectedClis]);
 
   useEffect(() => {
@@ -1631,10 +1744,12 @@ export const SettingsModal: React.FC<{
             ),
           );
         }
-        const patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs"> = {
+        const patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs" | "cliModel" | "cliEffort"> = {
           cliPreset,
           cliCommand: trimmedCmd,
           cliArgs,
+          cliModel: cliModel.trim(),
+          cliEffort,
           ...(agentSettings?.provider !== "openai-compatible" && agentSettings?.provider !== "external-mcp"
             ? { provider: "local-cli" as const }
             : {}),
@@ -1855,60 +1970,6 @@ export const SettingsModal: React.FC<{
                   />
                 </div>
               )}
-
-              {onPdfImportModeChange && (
-                <div className="wb-settings-row">
-                  <div>
-                    <strong>{tPair(lang, "PDF 鼓谱扒谱方式", "PDF Transcription Engine")}</strong>
-                    <p className="wb-note">
-                      {tPair(
-                        lang,
-                        "上传或拖入 PDF 时默认采用 AI 视觉识谱、本地规则 OMR，或每次询问",
-                        "Choose default engine for uploaded/dropped PDFs, or ask every time",
-                      )}
-                    </p>
-                  </div>
-                  <WheelSelect
-                    id="settingsPdfImportMode"
-                    ariaLabel={tPair(lang, "PDF 鼓谱扒谱方式", "PDF Transcription Engine")}
-                    value={pdfImportMode}
-                    options={[
-                      { value: "ask", label: tPair(lang, "每次询问", "Ask every time") },
-                      { value: "ai-vision", label: tPair(lang, "AI 视觉识谱", "AI Vision") },
-                      { value: "local-omr", label: tPair(lang, "本地规则 OMR", "Local Rule-Based OMR") },
-                    ]}
-                    onChange={(v) => onPdfImportModeChange(v as PdfImportMode)}
-                  />
-                </div>
-              )}
-
-              {onVideoImportModeChange && (
-                <div className="wb-settings-row">
-                  <div>
-                    <strong>{tPair(lang, "视频扒谱方式", "Video Transcription Engine")}</strong>
-                    <p className="wb-note">
-                      {tPair(
-                        lang,
-                        "上传或拖入视频时默认采用 AI 视觉、本地 OMR / ADT，或每次询问",
-                        "Choose default engine for uploaded/dropped videos, or ask every time",
-                      )}
-                    </p>
-                  </div>
-                  <WheelSelect
-                    id="settingsVideoImportMode"
-                    ariaLabel={tPair(lang, "视频扒谱方式", "Video Transcription Engine")}
-                    value={videoImportMode}
-                    options={[
-                      { value: "ask", label: tPair(lang, "每次询问", "Ask every time") },
-                      { value: "ai-vision", label: tPair(lang, "AI 视觉识谱", "AI Vision") },
-                      { value: "local-omr", label: tPair(lang, "本地规则 OMR", "Local Rule-Based OMR") },
-                      { value: "local-adt", label: tPair(lang, "本地音频 ADT", "Local Audio ADT") },
-                      { value: "local-auto", label: tPair(lang, "本地自动分类", "Local Auto (OMR/ADT)") },
-                    ]}
-                    onChange={(v) => onVideoImportModeChange(v as VideoImportMode)}
-                  />
-                </div>
-              )}
             </div>
           )}
 
@@ -1986,6 +2047,8 @@ export const SettingsModal: React.FC<{
                         })}
                         onChange={(v) => {
                           setCliPreset(v as AgentCliPreset);
+                          setCliModel("");
+                          setCliEffort("");
                           setAiSaved(false);
                           setAiError("");
                         }}
@@ -2012,6 +2075,22 @@ export const SettingsModal: React.FC<{
                       )}
                     </div>
                   </div>
+                  <CliModelPicker
+                    lang={lang}
+                    idPrefix="settingsAiCli"
+                    preset={cliPreset}
+                    command={cliCommand}
+                    cliModel={cliModel}
+                    cliEffort={cliEffort}
+                    onChangeModel={(m) => {
+                      setCliModel(m);
+                      setAiSaved(false);
+                    }}
+                    onChangeEffort={(eff) => {
+                      setCliEffort(eff);
+                      setAiSaved(false);
+                    }}
+                  />
                   <label className="wb-form-label">
                     {tPair(lang, "命令或路径（可选）", "Command or Path (optional)")}
                     <Input

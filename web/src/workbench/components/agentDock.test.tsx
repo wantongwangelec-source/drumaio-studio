@@ -69,6 +69,8 @@ function createMockBridge(overrides?: {
     cliPreset: "claude",
     cliCommand: "",
     cliArgs: "",
+    cliModel: "",
+    cliEffort: "",
     mcpEnabled: true,
     activeSkills: ["drum-score-review"],
     ...overrides?.settings,
@@ -242,12 +244,35 @@ function createMockBridge(overrides?: {
         ...(patch.cliPreset !== undefined ? { cliPreset: patch.cliPreset } : {}),
         ...(patch.cliCommand !== undefined ? { cliCommand: patch.cliCommand } : {}),
         ...(patch.cliArgs !== undefined ? { cliArgs: patch.cliArgs } : {}),
+        ...(patch.cliModel !== undefined ? { cliModel: patch.cliModel } : {}),
+        ...(patch.cliEffort !== undefined ? { cliEffort: patch.cliEffort } : {}),
         ...(patch.mcpEnabled !== undefined ? { mcpEnabled: patch.mcpEnabled } : {}),
-        ...(patch.activeSkills !== undefined ? { activeSkills: [...patch.activeSkills] } : {}),
+      ...(patch.activeSkills !== undefined ? { activeSkills: [...patch.activeSkills] } : {}),
       };
       return structuredClone(currentSettings);
     }),
     detectLocalClis: vi.fn(async () => structuredClone(clis)),
+    discoverCliModels: vi.fn(async ({ preset }) => ({
+      preset: String(preset),
+      source: preset === "codex" ? ("cache" as const) : ("preset" as const),
+      models:
+        preset === "codex"
+          ? [
+              {
+                id: "gpt-6.3-astra",
+                label: "GPT-6.3-Astra",
+                efforts: ["low", "medium", "high"],
+                defaultEffort: "low",
+              },
+            ]
+          : [
+              { id: "sonnet", label: "Claude Sonnet (alias)" },
+              { id: "opus", label: "Claude Opus (alias)" },
+            ],
+      defaultModel: preset === "codex" ? "gpt-6.3-astra" : "",
+      efforts: preset === "codex" ? ["low", "medium", "high"] : ["low", "medium", "high", "xhigh", "max"],
+      supportsEffort: true,
+    })),
     sendAgentMessage: vi.fn(async ({ runId }) => ({
       runId: runId || "run-1",
     })),
@@ -395,7 +420,8 @@ describe("AgentDock", () => {
 
     // Only installed CLIs (claude, gemini) appear; uninstalled CLIs (codex, opencode) are hidden
     expect(screen.getAllByText("claude").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText("Available").length).toBeGreaterThanOrEqual(1);
+    expect(document.querySelectorAll(".wb-cli-chip .wb-agent-dot.ready").length).toBe(2);
+    expect(screen.queryByText("Available")).not.toBeInTheDocument();
     expect(screen.queryByText("codex")).not.toBeInTheDocument();
     expect(screen.queryByText("opencode")).not.toBeInTheDocument();
     expect(screen.queryByText("Not Found")).not.toBeInTheDocument();
@@ -669,6 +695,7 @@ describe("AgentDock", () => {
 
     // Expand Advanced Permissions & Audit
     fireEvent.click(screen.getByRole("button", { name: /Advanced Permissions & Audit/i }));
+    expect(container.querySelectorAll("select:not(.wb-wheel-native-proxy)")).toHaveLength(0);
     const editorPolicySelect = screen.getByLabelText("editor.mutate");
     fireEvent.change(editorPolicySelect, { target: { value: "allow" } });
 
@@ -905,5 +932,227 @@ describe("AgentDock", () => {
     expect(await screen.findByText(/暂未检测到已安装的本地 CLI/)).toBeInTheDocument();
     expect(document.querySelectorAll(".wb-cli-chip").length).toBe(0);
     expect(Array.from(presetSelect.options).map((o) => o.value)).toEqual(["custom"]);
+  });
+
+  it("auto-discovers CLI models and thinking efforts, saves them, and displays them in the provider pill", async () => {
+    const { bridge } = createMockBridge({
+      settings: { provider: "local-cli", cliPreset: "codex" },
+      detectedClis: [
+        { id: "codex", available: true, command: "/usr/local/bin/codex" },
+      ],
+    });
+    render(<AgentDock lang="zh" bridge={bridge} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "配置" }));
+    await waitFor(() => {
+      expect(bridge.discoverCliModels).toHaveBeenCalledWith({
+        preset: "codex",
+        command: "",
+        refresh: false,
+      });
+    });
+
+    const modelSelect = await screen.findByLabelText("选择 CLI 模型") as HTMLSelectElement;
+    await waitFor(() => {
+      expect(Array.from(modelSelect.options).some((o) => o.value === "gpt-6.3-astra")).toBe(true);
+    });
+    fireEvent.change(modelSelect, { target: { value: "gpt-6.3-astra" } });
+
+    const effortSelect = screen.getByLabelText("思考强度") as HTMLSelectElement;
+    expect(Array.from(effortSelect.options).map((o) => o.value)).toEqual(["", "low", "medium", "high"]);
+    fireEvent.change(effortSelect, { target: { value: "high" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    await waitFor(() => {
+      expect(bridge.writeAgentSettings).toHaveBeenCalledWith({
+        provider: "local-cli",
+        cliPreset: "codex",
+        cliCommand: "",
+        cliArgs: "",
+        cliModel: "gpt-6.3-astra",
+        cliEffort: "high",
+      });
+    });
+    expect(screen.getByRole("button", { name: "配置" })).toHaveTextContent(
+      "Codex CLI · gpt-6.3-astra · high",
+    );
+  });
+
+  it("renders cleanly without crashing when externalSettings omits activeSkills and mcpEnabled (web mode)", () => {
+    const partialSettings = {
+      provider: "local-cli",
+      cliPreset: "codex",
+      cliCommand: "",
+      cliArgs: "",
+      cliModel: "",
+      cliEffort: "",
+      endpoint: "",
+      model: "",
+      hasKey: false,
+    } as unknown as AgentPublicSettings;
+
+    const { container } = render(
+      <AgentDock lang="zh" externalSettings={partialSettings} />,
+    );
+    expect(container.querySelector(".wb-agent-dock")).toBeInTheDocument();
+  });
+
+  it("syncs externalDetectedClis, refreshes via onRefreshClis, and saves via onSaveCliSettings in web mode", async () => {
+    const onRefreshClis = vi.fn(async () => [
+      { id: "claude", available: true, command: "/usr/local/bin/claude" },
+      { id: "codex", available: true, command: "/usr/local/bin/codex" },
+      { id: "qwen", available: false, command: "" },
+    ]);
+    const onSaveCliSettings = vi.fn(async (patch) => ({
+      provider: patch.provider ?? "local-cli",
+      cliPreset: patch.cliPreset ?? "codex",
+      cliCommand: patch.cliCommand ?? "",
+      cliArgs: patch.cliArgs ?? "",
+      cliModel: patch.cliModel ?? "",
+      cliEffort: patch.cliEffort ?? "",
+      endpoint: "",
+      model: "",
+      hasKey: false,
+      mcpEnabled: true,
+      activeSkills: [],
+    }));
+    const externalDetectedClis = [
+      { id: "claude", available: true, command: "/usr/local/bin/claude" },
+      { id: "codex", available: true, command: "/usr/local/bin/codex" },
+      { id: "qwen", available: false, command: "" },
+    ];
+    const externalSettings = {
+      provider: "local-cli",
+      cliPreset: "codex",
+      cliCommand: "",
+      cliArgs: "",
+      cliModel: "",
+      cliEffort: "",
+      endpoint: "",
+      model: "",
+      hasKey: false,
+    } as unknown as AgentPublicSettings;
+
+    const { container } = render(
+      <AgentDock
+        lang="zh"
+        externalSettings={externalSettings}
+        externalDetectedClis={externalDetectedClis}
+        onRefreshClis={onRefreshClis}
+        onSaveCliSettings={onSaveCliSettings}
+      />,
+    );
+
+    // Config drawer starts collapsed by default even in web mode
+    expect(container.querySelector(".wb-agent-config-drawer")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "配置" }));
+    expect(container.querySelector(".wb-agent-config-drawer")).toBeInTheDocument();
+
+    const chips = Array.from(container.querySelectorAll(".wb-cli-chip"));
+    expect(chips.map((el) => el.textContent?.trim())).toEqual(["claude", "codex"]);
+    for (const chip of chips) {
+      expect(chip.querySelector(".wb-agent-dot.ready")).toBeInTheDocument();
+      expect(chip.querySelector(".wb-cli-chip-status")).toBeNull();
+    }
+    expect(container.querySelectorAll("select:not(.wb-wheel-native-proxy)")).toHaveLength(0);
+
+    const presetSelect = screen.getByLabelText("CLI 预设") as HTMLSelectElement;
+    expect(Array.from(presetSelect.options).map((o) => o.value)).toEqual([
+      "claude",
+      "codex",
+      "custom",
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(onRefreshClis).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    await waitFor(() =>
+      expect(onSaveCliSettings).toHaveBeenCalledWith({
+        provider: "local-cli",
+        cliPreset: "codex",
+        cliCommand: "",
+        cliArgs: "",
+        cliModel: "",
+        cliEffort: "",
+      }),
+    );
+    expect(container.querySelector(".wb-agent-config-drawer")).not.toBeInTheDocument();
+  });
+
+  it("shows a clear notice when clicking Send in browser-only preview (no Electron bridge)", () => {
+    const externalSettings = {
+      provider: "local-cli",
+      cliPreset: "claude",
+      cliCommand: "",
+      cliArgs: "",
+      cliModel: "",
+      cliEffort: "",
+      endpoint: "",
+      model: "",
+      hasKey: false,
+      mcpEnabled: true,
+      activeSkills: [],
+    } as AgentPublicSettings;
+
+    const { container } = render(
+      <AgentDock lang="zh" externalSettings={externalSettings} />,
+    );
+
+    const promptInput = screen.getByLabelText("Agent 提示词");
+    fireEvent.change(promptInput, { target: { value: "分析当前鼓谱" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+
+    const errorEl = container.querySelector(".wb-error");
+    expect(errorEl).toBeInTheDocument();
+    expect(errorEl).toHaveTextContent(/Electron 桌面端/);
+  });
+
+  it("copies assistant replies via writeClipboardText, falls back to clipboard API and execCommand, and never fakes success", async () => {
+    const { bridge, emitEvent } = createMockBridge();
+    const writeClipboardText = vi.fn(async () => true);
+    bridge.writeClipboardText = writeClipboardText;
+
+    render(<AgentDock lang="zh" bridge={bridge} />);
+    const input = screen.getByLabelText("Agent 提示词");
+    fireEvent.change(input, { target: { value: "hi" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(bridge.sendAgentMessage).toHaveBeenCalled());
+    const runId = vi.mocked(bridge.sendAgentMessage!).mock.calls[0][0].runId!;
+    emitEvent({ runId, type: "assistant-message", text: "校对结论内容" });
+    emitEvent({ runId, type: "done" });
+
+    // 1. Uses native Electron IPC bridge when available
+    const copyBtn = await screen.findByRole("button", { name: /复制/ });
+    fireEvent.click(copyBtn);
+    await waitFor(() => expect(writeClipboardText).toHaveBeenCalledWith("校对结论内容"));
+    expect(await screen.findByText("已复制")).toBeInTheDocument();
+
+    // 2. Falls back to execCommand when IPC & navigator.clipboard fail
+    writeClipboardText.mockRejectedValueOnce(new Error("ipc denied"));
+    const origClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: vi.fn(async () => { throw new Error("perm denied"); }) },
+    });
+    const origExec = document.execCommand;
+    const execMock = vi.fn(() => true);
+    document.execCommand = execMock;
+    try {
+      fireEvent.click(screen.getByRole("button", { name: /复制|已复制/ }));
+      await waitFor(() => expect(execMock).toHaveBeenCalledWith("copy"));
+      expect(await screen.findByText("已复制")).toBeInTheDocument();
+
+      // 3. Does not show "已复制" if all copy methods fail
+      writeClipboardText.mockRejectedValueOnce(new Error("ipc denied"));
+      execMock.mockReturnValueOnce(false);
+      fireEvent.click(screen.getByRole("button", { name: /复制|已复制/ }));
+      await waitFor(() => {
+        expect(screen.queryByText("已复制")).not.toBeInTheDocument();
+      });
+    } finally {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: origClipboard });
+      document.execCommand = origExec;
+    }
   });
 });

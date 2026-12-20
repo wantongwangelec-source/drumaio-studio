@@ -283,7 +283,7 @@ it("prompts unconfigured users to configure AI with usage guide, defaults videos
     settings.model,
     settings.key,
     "",
-    "vision",
+    "auto",
     { signal: expect.any(AbortSignal) },
   );
   const title = screen.getByDisplayValue("First take");
@@ -298,10 +298,10 @@ it("prompts unconfigured users to configure AI with usage guide, defaults videos
   expect(commit).toHaveBeenLastCalledWith("New take", "candidate");
   expect(calls.onClose).toHaveBeenCalledTimes(1);
 
-  // Video file: defaults to direct AI Vision, allows switching to "suggest", and NEVER silently closes on omr_suggested
+  // Video file: defaults to Let AI Decide ("auto"), and NEVER silently closes on omr_suggested
   const video = new File(["video"], "ChartVideo.mp4", { type: "video/mp4" });
   fireEvent.change(screen.getByLabelText("Source File"), { target: { files: [video] } });
-  fireEvent.click(screen.getByRole("button", { name: /Ask AI first/i }));
+  fireEvent.click(screen.getByRole("button", { name: /Let AI Decide/i }));
   fireEvent.click(analyzeButton);
 
   expect(await screen.findByText(/Clean scrolling drum chart/i)).toBeVisible();
@@ -311,7 +311,7 @@ it("prompts unconfigured users to configure AI with usage guide, defaults videos
     settings.model,
     settings.key,
     "New take",
-    "suggest",
+    "auto",
     { signal: expect.any(AbortSignal) },
   );
   expect(calls.onOMRStarted).not.toHaveBeenCalled();
@@ -319,7 +319,7 @@ it("prompts unconfigured users to configure AI with usage guide, defaults videos
   expect(calls.onClose).toHaveBeenCalledTimes(1);
 
   // User can force direct AI Vision instead of adopting OMR suggestion
-  fireEvent.click(button(/Force AI Vision/i));
+  fireEvent.click(button(/Force AI Transcription/i));
   await waitFor(() =>
     expect(analyze).toHaveBeenLastCalledWith(
       video,
@@ -331,7 +331,7 @@ it("prompts unconfigured users to configure AI with usage guide, defaults videos
       { signal: expect.any(AbortSignal) },
     ),
   );
-  expect(await screen.findByText(/^Backing audio extracted$/i)).toBeVisible();
+  expect(await screen.findByText(/^Backing audio ready$/i)).toBeVisible();
   expect(screen.getByText(/^Keyframes 6 \/ 6$/i)).toBeVisible();
 
   // Or adopt the recommendation explicitly when shown again
@@ -341,7 +341,7 @@ it("prompts unconfigured users to configure AI with usage guide, defaults videos
     name: "ChartVideo",
     reason: "Clean scrolling drum chart",
   });
-  fireEvent.click(screen.getByRole("button", { name: /Ask AI first/i }));
+  fireEvent.click(screen.getByRole("button", { name: /Let AI Decide/i }));
   fireEvent.click(analyzeButton);
   expect(await screen.findByText(/Clean scrolling drum chart/i)).toBeVisible();
   fireEvent.click(button(/Switch to Local OMR/i));
@@ -858,6 +858,161 @@ it("displays drum offset with flipped sign, preserves stored offsetMs on apply, 
   unmount();
 });
 
+it("falls back from a silent drums stem to mix and switches waveforms via #offsetWaveformView", async () => {
+  const song = { ...performanceSong(2), offsetMs: 0, hasAudio: true };
+  const silentDrums = btoa(String.fromCharCode(...new Uint8Array(400)));
+  const kickBins = btoa(String.fromCharCode(...Uint8Array.from({ length: 400 }, (_, i) => (i % 20 === 0 ? 255 : 0))));
+  const snareBins = btoa(String.fromCharCode(...Uint8Array.from({ length: 400 }, (_, i) => (i % 20 === 10 ? 220 : 0))));
+  const mixSamples = Float32Array.from({ length: 800 }, (_, i) => (i % 20 === 0 ? 0.8 : 0.05));
+  const fakeAudio = {
+    sampleRate: 100,
+    numberOfChannels: 1,
+    getChannelData: () => mixSamples,
+  } as unknown as AudioBuffer;
+
+  // 1. Only drums stem exists and is silent in the current bar -> defaults to mix, can switch to drums and see silent hint
+  const first = render(
+    <BackingOffsetModal
+      lang="zh"
+      song={song}
+      bar={0}
+      starts={[0, 2, 4]}
+      cells={[16, 16]}
+      loadAudio={async () => fakeAudio}
+      loadStemWaveforms={async () => ({
+        name: song.name,
+        binsPerSecond: 100,
+        duration: 4,
+        complete: false,
+        stems: { drums: silentDrums },
+      })}
+      onApply={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+
+  const switcher = await screen.findByLabelText("切换波形轨道") as HTMLSelectElement;
+  expect(switcher.value).toBe("mix");
+  expect(Array.from(switcher.options).map((o) => o.value)).toEqual(["drums", "mix"]);
+  expect(document.querySelector(".wb-offset-lane-path")?.getAttribute("data-stem")).toBe("mix");
+
+  fireEvent.change(switcher, { target: { value: "drums" } });
+  await waitFor(() => {
+    expect(screen.getByText(/几乎静音/)).toBeVisible();
+  });
+  first.unmount();
+
+  // 2. Per-drum stems exist -> top-right #offsetWaveformView switches between all-drums, individual stems, drums, and mix
+  const second = render(
+    <BackingOffsetModal
+      lang="zh"
+      song={song}
+      bar={0}
+      starts={[0, 2, 4]}
+      cells={[16, 16]}
+      loadAudio={async () => fakeAudio}
+      loadStemWaveforms={async () => ({
+        name: song.name,
+        binsPerSecond: 100,
+        duration: 4,
+        complete: false,
+        stems: { kick: kickBins, snare: snareBins, drums: silentDrums },
+      })}
+      onApply={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+
+  const perDrumSwitcher = await screen.findByLabelText("切换波形轨道") as HTMLSelectElement;
+  expect(perDrumSwitcher.value).toBe("all-drums");
+  expect(Array.from(perDrumSwitcher.options).map((o) => o.value)).toEqual([
+    "all-drums",
+    "snare",
+    "kick",
+    "drums",
+    "mix",
+  ]);
+  expect(document.querySelectorAll(".wb-offset-lane-path")).toHaveLength(2);
+
+  fireEvent.change(perDrumSwitcher, { target: { value: "kick" } });
+  expect(document.querySelectorAll(".wb-offset-lane-path")).toHaveLength(1);
+  expect(document.querySelector(".wb-offset-lane-path")?.getAttribute("data-stem")).toBe("kick");
+
+  fireEvent.change(perDrumSwitcher, { target: { value: "mix" } });
+  expect(document.querySelectorAll(".wb-offset-lane-path")).toHaveLength(1);
+  expect(document.querySelector(".wb-offset-lane-path")?.getAttribute("data-stem")).toBe("mix");
+  second.unmount();
+});
+
+it("auto-jumps past empty intro bars to the first drum bar and lets users step bars or jump to first audible drums", async () => {
+  const total = 6;
+  const grid = [Array(total * 16).fill(0)];
+  // First drum hit is on Bar 4 (0-based index 3)
+  grid[0][3 * 16] = 1;
+  const song: SongPayload = {
+    ...performanceSong(total),
+    bpm: 120,
+    offsetMs: -3000,
+    hasAudio: true,
+    grid,
+  };
+  const starts = [0, 2, 4, 6, 8, 10, 12];
+  const cells = [16, 16, 16, 16, 16, 16];
+  // 100 bins/sec for 14s: silent 0..8s, audible drums 9..14s
+  const bins = new Uint8Array(1400);
+  for (let i = 900; i < 1400; i += 20) bins[i] = 255;
+  const kickB64 = btoa(String.fromCharCode(...bins));
+  const fakeAudio = {
+    sampleRate: 100,
+    numberOfChannels: 1,
+    getChannelData: () => new Float32Array(1400),
+  } as unknown as AudioBuffer;
+
+  render(
+    <BackingOffsetModal
+      lang="zh"
+      song={song}
+      bar={0}
+      starts={starts}
+      cells={cells}
+      loadAudio={async () => fakeAudio}
+      loadStemWaveforms={async () => ({
+        name: song.name,
+        binsPerSecond: 100,
+        duration: 14,
+        complete: false,
+        stems: { kick: kickB64 },
+      })}
+      onApply={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+
+  // Automatically opened on Bar 4 instead of empty Bar 1
+  expect(await screen.findByText("第 4 小节第一拍")).toBeVisible();
+  await waitFor(() => {
+    expect(document.querySelector(".wb-offset-lane-path")?.getAttribute("data-stem")).toBe("kick");
+  });
+
+  // Step back to Bar 1 -> silent notice + one-click jump button appear
+  const prevBtn = screen.getByRole("button", { name: "上一小节" });
+  fireEvent.click(prevBtn);
+  fireEvent.click(prevBtn);
+  fireEvent.click(prevBtn);
+  expect(screen.getByText("第 1 小节第一拍")).toBeVisible();
+  const jumpBtn = await screen.findByRole("button", { name: /跳到首个鼓声处/ });
+  fireEvent.click(jumpBtn);
+  expect(screen.getByText("第 4 小节第一拍")).toBeVisible();
+
+  // Info icon beside "单独设置伴奏原始速度" does not toggle the checkbox
+  const tempoCheckbox = screen.getByRole("checkbox", { name: "单独设置伴奏原始速度" });
+  expect(tempoCheckbox).not.toBeChecked();
+  const infoBtn = screen.getByRole("button", { name: "单独设置伴奏原始速度说明" });
+  expect(infoBtn).toBeInTheDocument();
+  fireEvent.click(infoBtn);
+  expect(tempoCheckbox).not.toBeChecked();
+});
+
 it("aligns back button, adds Drum/BGM volume controls, auto-layout & bar BPM toggles, and unlocks AudioContext synchronously", async () => {
   localStorage.clear();
   const uiCss = readFileSync(resolve(process.cwd(), "web/src/workbench/styles/ui.css"), "utf8");
@@ -995,6 +1150,8 @@ it("reuses Agent local CLI settings in AIImportModal and syncs edits in Settings
     cliPreset: "codex" as const,
     cliCommand: "",
     cliArgs: "",
+    cliModel: "",
+    cliEffort: "",
     mcpEnabled: true,
     activeSkills: [],
   };
@@ -1045,13 +1202,15 @@ it("reuses Agent local CLI settings in AIImportModal and syncs edits in Settings
       "",
       "",
       "",
-      "vision",
+      "auto",
       {
         signal: expect.any(AbortSignal),
         provider: "local-cli",
         cliPreset: "codex",
         cliCommand: "",
         cliArgs: "",
+        cliModel: "",
+        cliEffort: "",
       },
     ),
   );

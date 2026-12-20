@@ -17,6 +17,18 @@ const CLI_PRESETS = Object.freeze([
   'qodercli',
   'custom',
 ]);
+const CLI_EFFORT_LEVELS = Object.freeze([
+  '',
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'ultra',
+  'persistent',
+]);
 const DEFAULT_ACTIVE_SKILLS = Object.freeze(['drum-score-review', 'workbench-customize']);
 
 const DEFAULT_SETTINGS = Object.freeze({
@@ -27,6 +39,8 @@ const DEFAULT_SETTINGS = Object.freeze({
   cliPreset: 'claude',
   cliCommand: '',
   cliArgs: '',
+  cliModel: '',
+  cliEffort: '',
   mcpEnabled: true,
   activeSkills: [...DEFAULT_ACTIVE_SKILLS],
 });
@@ -82,6 +96,8 @@ function normalizeLoaded(raw) {
     cliPreset: CLI_PRESETS.includes(src.cliPreset) ? src.cliPreset : DEFAULT_SETTINGS.cliPreset,
     cliCommand: typeof src.cliCommand === 'string' ? src.cliCommand : '',
     cliArgs: typeof src.cliArgs === 'string' ? src.cliArgs : '',
+    cliModel: typeof src.cliModel === 'string' && !/[\r\n\0]/.test(src.cliModel) ? src.cliModel.slice(0, 200) : '',
+    cliEffort: typeof src.cliEffort === 'string' && CLI_EFFORT_LEVELS.includes(src.cliEffort.toLowerCase()) ? src.cliEffort.toLowerCase() : '',
     mcpEnabled: typeof src.mcpEnabled === 'boolean' ? src.mcpEnabled : DEFAULT_SETTINGS.mcpEnabled,
     activeSkills: Array.isArray(src.activeSkills)
       ? src.activeSkills.filter((item) => typeof item === 'string' && item.trim().length > 0)
@@ -98,6 +114,8 @@ function toPublic(settings) {
     cliPreset: settings.cliPreset,
     cliCommand: settings.cliCommand,
     cliArgs: settings.cliArgs,
+    cliModel: settings.cliModel,
+    cliEffort: settings.cliEffort,
     mcpEnabled: settings.mcpEnabled,
     activeSkills: [...settings.activeSkills],
   };
@@ -150,6 +168,24 @@ function applyPatch(current, patch, safeStorage) {
       throw new Error('Invalid cliArgs');
     }
     next.cliArgs = patch.cliArgs;
+  }
+
+  if (patch.cliModel !== undefined) {
+    if (typeof patch.cliModel !== 'string' || /[\r\n\0]/.test(patch.cliModel) || patch.cliModel.length > 200) {
+      throw new Error('Invalid cliModel');
+    }
+    next.cliModel = patch.cliModel.trim();
+  }
+
+  if (patch.cliEffort !== undefined) {
+    if (typeof patch.cliEffort !== 'string') {
+      throw new Error('Invalid cliEffort');
+    }
+    const effort = patch.cliEffort.trim().toLowerCase();
+    if (!CLI_EFFORT_LEVELS.includes(effort)) {
+      throw new Error(`Unsupported cliEffort: ${effort}`);
+    }
+    next.cliEffort = effort;
   }
 
   if (patch.mcpEnabled !== undefined) {
@@ -246,6 +282,7 @@ function createAgentSettings({ dataRoot, safeStorage }) {
 module.exports = {
   PROVIDERS,
   CLI_PRESETS,
+  CLI_EFFORT_LEVELS,
   DEFAULT_SETTINGS,
   createAgentSettings,
 };

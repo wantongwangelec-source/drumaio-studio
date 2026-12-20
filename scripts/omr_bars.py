@@ -5,6 +5,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import cv2
 import numpy as np
+_CODE_ROOT = str(Path(__file__).resolve().parent.parent)
+if _CODE_ROOT not in sys.path:
+    sys.path.insert(0, _CODE_ROOT)
+from scripts.studio.cv_io import imread_unicode
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
 import omr_visual
 from musicxml_to_grid import parse, DRUMS, is_suspicious_omr_tuplet
 
@@ -253,7 +263,7 @@ def circled_x_cells(song, bar_no, active_cells, onset_cells=None, bars_dir=None)
     if not active_cells:
         return set()
     p = _bar_png(song, bar_no, bars_dir)
-    gray = cv2.imread(str(p), 0)
+    gray = imread_unicode(p, 0)
     if gray is None:
         return set()
     five, sp = staff_lines(gray)
@@ -300,7 +310,7 @@ def open_hh_cells(song, bar_no, active_cells, onset_cells=None, bars_dir=None):
     cell in any bar mixing note values."""
     if not active_cells:
         return set()
-    gray = cv2.imread(str(_bar_png(song, bar_no, bars_dir)), 0)
+    gray = imread_unicode(_bar_png(song, bar_no, bars_dir), 0)
     if gray is None:
         return set()
     five, sp = staff_lines(gray)
@@ -563,7 +573,7 @@ def bar_image_fingerprint(song, bar_no, bars_dir=None):
     p = _bar_png(song, bar_no, bars_dir)
     if not p.exists():
         return None
-    gray = cv2.imread(str(p), 0)
+    gray = imread_unicode(p, 0)
     if gray is None:
         return None
     five, sp = staff_lines(gray)
@@ -591,7 +601,7 @@ def fill_empty_bars_from_visual_matches(song, grid, total, bars_dir=None, *, ski
         fp = bar_image_fingerprint(song, bar_no, bars_dir)
         if fp is not None:
             fps[bar_no] = fp
-            img = cv2.imread(str(bdir / f"bar{bar_no:03d}.png"), cv2.IMREAD_GRAYSCALE)
+            img = imread_unicode(bdir / f"bar{bar_no:03d}.png", cv2.IMREAD_GRAYSCALE)
             if img is not None:
                 five, sp = staff_lines(img)
                 if len(five) == 5:
@@ -635,7 +645,7 @@ def fill_empty_bars_from_visual_matches(song, grid, total, bars_dir=None, *, ski
 
 def _run_row_audiveris(row, wd, scale, broken_out=None, meta_out=None, shuffle_8=False):
     """OMR the row band at `scale`x with white padding; returns per-measure list or None."""
-    img = cv2.imread(row["path"])
+    img = imread_unicode(row["path"])
     if img is None:
         return None
     crop = img[row["ytop"]:row["ybot"]]
@@ -697,7 +707,7 @@ def omr_row(song, row, wd, meta_out=None, broken_out=None, shuffle_8=False):
 def omr_row_per_bar(song, row, wd, shuffle_8=False):
     """Per-bar fallback OMR for one row. Returns a list aligned 1:1 with
     row['cells'] (multi-rest cells get {})."""
-    img = cv2.imread(row["path"])
+    img = imread_unicode(row["path"])
     out = []
     bar_no = row["start"]
     for xa, xb, mult in row["cells"]:
@@ -799,7 +809,7 @@ def build_grid(song, progress=None, rows_override=None, bars_dir=None, cache_dir
             row_broken: list[int] = []
             visuals = {}
             staff = row.get("staff")
-            frame = cv2.imread(row["path"], cv2.IMREAD_GRAYSCALE) if allow_visual and staff and len(staff) == 5 else None
+            frame = imread_unicode(row["path"], cv2.IMREAD_GRAYSCALE) if allow_visual and staff and len(staff) == 5 else None
             if frame is not None:
                 for ci, (xa, xb, mult) in enumerate(row["cells"]):
                     if mult > 1:
@@ -850,7 +860,7 @@ def build_grid(song, progress=None, rows_override=None, bars_dir=None, cache_dir
                         )
                         if needs_retry and row.get("path"):
                             if not row_img_loaded:
-                                row_img = cv2.imread(row["path"])
+                                row_img = imread_unicode(row["path"])
                                 row_img_loaded = True
                             if row_img is not None:
                                 alt = omr_single_bar(song, row, wd, row_img, bar_no, xa, xb,

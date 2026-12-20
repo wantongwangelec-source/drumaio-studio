@@ -53,6 +53,8 @@ test('agentSettings: defaults, encryption, readPublic secrecy, validation, and c
       cliPreset: 'claude',
       cliCommand: '',
       cliArgs: '',
+      cliModel: '',
+      cliEffort: '',
       mcpEnabled: true,
       activeSkills: ['drum-score-review', 'workbench-customize'],
     });
@@ -67,6 +69,8 @@ test('agentSettings: defaults, encryption, readPublic secrecy, validation, and c
       cliPreset: 'codex',
       cliCommand: '',
       cliArgs: '',
+      cliModel: 'gpt-6.3-astra',
+      cliEffort: 'high',
       mcpEnabled: false,
       activeSkills: ['drum-score-review'],
     });
@@ -75,6 +79,8 @@ test('agentSettings: defaults, encryption, readPublic secrecy, validation, and c
     assert.equal('key' in written, false);
     assert.equal('encryptedKey' in written, false);
     assert.equal(written.model, 'gpt-4o-mini');
+    assert.equal(written.cliModel, 'gpt-6.3-astra');
+    assert.equal(written.cliEffort, 'high');
     assert.equal(written.mcpEnabled, false);
     assert.deepEqual(written.activeSkills, ['drum-score-review']);
 
@@ -105,6 +111,9 @@ test('agentSettings: defaults, encryption, readPublic secrecy, validation, and c
     await assert.rejects(settings.write({ endpoint: 'https://user:pass@example.com/v1' }));
     await assert.rejects(settings.write({ model: 'x'.repeat(201) }));
     await assert.rejects(settings.write({ cliPreset: 'invalid-cli' }));
+    await assert.rejects(settings.write({ cliModel: 'x'.repeat(201) }));
+    await assert.rejects(settings.write({ cliModel: 'bad\nmodel' }));
+    await assert.rejects(settings.write({ cliEffort: 'turbo' }));
     await assert.rejects(settings.write({ mcpEnabled: 'yes' }));
     await assert.rejects(settings.write({ activeSkills: ['ok', 123] }));
 
@@ -731,8 +740,11 @@ test('local-cli claude preset overrides auto mode, restricts tools to drumaio MC
   const fakeClaudePath = await writeFakeCli(
     root,
     'fake-claude',
-    `const { writeFileSync } = require('node:fs');
-writeFileSync(${JSON.stringify(capturedPath)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }));
+    `const { readFileSync, writeFileSync } = require('node:fs');
+const argv = process.argv.slice(2);
+const sysIdx = argv.indexOf('--append-system-prompt-file');
+const systemPrompt = sysIdx >= 0 ? readFileSync(argv[sysIdx + 1], 'utf8') : '';
+writeFileSync(${JSON.stringify(capturedPath)}, JSON.stringify({ argv, systemPrompt, cwd: process.cwd() }));
 process.stderr.write('[claude-code:unrecognized_model] {"model":"glm-5.4","query_source":"sdk"}\\n');
 const lines = [
   { type: 'system', subtype: 'init', tools: ['mcp__drumaio__get_workbench_state'] },
@@ -793,8 +805,9 @@ for (const line of lines) {
     assert.equal(argv[argv.indexOf('--output-format') + 1], 'stream-json');
     assert.ok(argv.includes('--verbose'));
     assert.ok(argv.includes('--include-partial-messages'));
-    assert.ok(argv.includes('--append-system-prompt'));
-    assert.ok(argv[argv.indexOf('--append-system-prompt') + 1].includes('SKILL_CLAUDE_MARKER'));
+    assert.ok(argv.includes('--append-system-prompt-file'));
+    assert.ok(captured.systemPrompt.includes('SKILL_CLAUDE_MARKER'));
+    await assert.rejects(readFile(argv[argv.indexOf('--append-system-prompt-file') + 1], 'utf8'));
 
     // Stderr must NEVER appear in assistant deltas or final message
     const deltas = events.filter((e) => e.type === 'assistant-delta');
@@ -1016,7 +1029,10 @@ test('local-cli system prompt tells external CLIs they can directly edit scores 
     root,
     'fake-claude-sysprompt',
     `const fs = require('node:fs');
-fs.writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify({ argv: process.argv.slice(2) }));
+const argv = process.argv.slice(2);
+const sysIdx = argv.indexOf('--append-system-prompt-file');
+const systemPrompt = sysIdx >= 0 ? fs.readFileSync(argv[sysIdx + 1], 'utf8') : '';
+fs.writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify({ argv, systemPrompt }));
 process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok' }) + '\\n');
 `,
   );
@@ -1045,9 +1061,9 @@ process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_err
 
     await runtime.sendMessage({ runId: 'sysprompt-1', text: 'Edit bar 1' });
     const captured = JSON.parse(await readFile(capturePath, 'utf8'));
-    const sysIdx = captured.argv.indexOf('--append-system-prompt');
+    const sysIdx = captured.argv.indexOf('--append-system-prompt-file');
     assert.ok(sysIdx >= 0);
-    const sysPrompt = captured.argv[sysIdx + 1];
+    const sysPrompt = captured.systemPrompt;
     assert.match(sysPrompt, /edit_cells/);
     assert.match(sysPrompt, /edit_tuplet/);
     assert.match(sysPrompt, /save_current_song/);
@@ -1409,4 +1425,288 @@ for (const l of [
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('buildCliModelEffortArgs and resolvePresetArgs inject model/effort without clobbering defaults', () => {
+  const { buildCliModelEffortArgs, resolvePresetArgs } = require('../desktop/agent-runtime.cjs');
+
+  assert.deepEqual(buildCliModelEffortArgs('claude', 'sonnet', 'high'), [
+    '--model',
+    'sonnet',
+    '--effort',
+    'high',
+  ]);
+  // Unsupported effort for claude ('none') is skipped while model is preserved
+  assert.deepEqual(buildCliModelEffortArgs('claude', 'opus', 'none'), ['--model', 'opus']);
+  assert.deepEqual(buildCliModelEffortArgs('codex', 'gpt-6.3-astra', 'xhigh'), [
+    '-m',
+    'gpt-6.3-astra',
+    '-c',
+    'model_reasoning_effort=xhigh',
+  ]);
+  assert.deepEqual(buildCliModelEffortArgs('agy', 'gemini-4-neon-high', 'max'), [
+    '--model',
+    'gemini-4-neon-high',
+    '--effort',
+    'max',
+  ]);
+  assert.deepEqual(buildCliModelEffortArgs('opencode', 'openai/gpt-5', 'medium'), [
+    '-m',
+    'openai/gpt-5',
+    '--variant',
+    'medium',
+  ]);
+  assert.deepEqual(buildCliModelEffortArgs('gemini', 'gemini-2.5-pro', 'high'), [
+    '--model',
+    'gemini-2.5-pro',
+  ]);
+
+  const claudeArgs = resolvePresetArgs('claude', '--verbose', 'Hello', '/tmp/mcp.json', {
+    cliModel: 'opus',
+    cliEffort: 'high',
+  });
+  assert.ok(claudeArgs.includes('--mcp-config'));
+  assert.ok(claudeArgs.includes('stream-json'));
+  assert.equal(claudeArgs[claudeArgs.indexOf('--model') + 1], 'opus');
+  assert.equal(claudeArgs[claudeArgs.indexOf('--effort') + 1], 'high');
+  assert.ok(claudeArgs.includes('--verbose'));
+
+  const codexArgs = resolvePresetArgs('codex', '', 'Build beat', '/tmp/mcp.json', {
+    cliModel: 'gpt-6.3-astra',
+    cliEffort: 'medium',
+  });
+  assert.equal(codexArgs[0], 'exec');
+  assert.equal(codexArgs[codexArgs.indexOf('-m') + 1], 'gpt-6.3-astra');
+  assert.ok(codexArgs.includes('model_reasoning_effort=medium'));
+  assert.equal(codexArgs.at(-1), 'Build beat');
+
+  const opencodeArgs = resolvePresetArgs('opencode', '--agent build', 'Fix bar', '/tmp/mcp.json', {
+    cliModel: 'openai/gpt-5',
+    cliEffort: 'low',
+  });
+  assert.equal(opencodeArgs[0], 'run');
+  assert.equal(opencodeArgs[opencodeArgs.indexOf('-m') + 1], 'openai/gpt-5');
+  assert.equal(opencodeArgs[opencodeArgs.indexOf('--variant') + 1], 'low');
+  assert.ok(opencodeArgs.includes('--agent'));
+  assert.equal(opencodeArgs.at(-1), 'Fix bar');
+
+  const customArgs = resolvePresetArgs(
+    'custom',
+    '--m {{model}} --e {{effort}} --mcp {{mcpConfig}} --p {{prompt}}',
+    'Go',
+    '/tmp/m.json',
+    { cliModel: 'my-model', cliEffort: 'high' },
+  );
+  assert.deepEqual(customArgs, [
+    '--m',
+    'my-model',
+    '--e',
+    'high',
+    '--mcp',
+    '/tmp/m.json',
+    '--p',
+    'Go',
+  ]);
+});
+
+test('discoverCliModels supports agy, codex cache, opencode timeout/noise filter, and claude settings', async () => {
+  const { discoverCliModels } = require('../desktop/agent-runtime.cjs');
+  const root = await mkdtemp(join(tmpdir(), 'drumaio-cli-discover-'));
+  const isWin = process.platform === 'win32';
+  const makeScript = async (name, body) => {
+    const jsPath = join(root, `${name}.cjs`);
+    await writeFile(jsPath, body, 'utf8');
+    if (isWin) {
+      const p = join(root, `${name}.cmd`);
+      await writeFile(p, `@echo off\r\n"${process.execPath}" "${jsPath}" %*\r\n`, 'utf8');
+      return p;
+    }
+    const p = join(root, name);
+    await writeFile(p, `#!/bin/sh\nexec "${process.execPath}" "${jsPath}" "$@"\n`, 'utf8');
+    await chmod(p, 0o755);
+    return p;
+  };
+
+  try {
+    // 1. agy models TSV output
+    const agyCmd = await makeScript(
+      'fake-agy',
+      "process.stdout.write('\\x1b[32mgemini-4-neon-high\\tGemini Neon (High)\\nclaude-opus-5-5-high\\tClaude Opus 5.5 (High)\\n\\x1b[0m');",
+    );
+    const agyRes = await discoverCliModels('agy', { command: agyCmd, homeDir: root, env: process.env });
+    assert.equal(agyRes.source, 'command');
+    assert.equal(agyRes.supportsEffort, true);
+    assert.deepEqual(agyRes.efforts, ['none', 'low', 'medium', 'high', 'xhigh', 'max']);
+    assert.deepEqual(
+      agyRes.models.map((m) => [m.id, m.label]),
+      [
+        ['gemini-4-neon-high', 'Gemini Neon (High)'],
+        ['claude-opus-5-5-high', 'Claude Opus 5.5 (High)'],
+      ],
+    );
+
+    // 2. codex models_cache.json + config.toml
+    const codexHome = join(root, 'codex-home');
+    await mkdir(codexHome, { recursive: true });
+    await writeFile(
+      join(codexHome, 'models_cache.json'),
+      JSON.stringify({
+        models: [
+          {
+            slug: 'gpt-6.3-astra',
+            display_name: 'GPT-6.3-Astra',
+            visibility: 'list',
+            default_reasoning_level: 'low',
+            supported_reasoning_levels: [
+              { effort: 'low', description: 'Fast' },
+              { effort: 'high', description: 'Deep' },
+            ],
+          },
+          {
+            slug: 'hidden-model',
+            display_name: 'Hidden',
+            visibility: 'hide',
+            supported_reasoning_levels: [{ effort: 'low' }],
+          },
+        ],
+      }),
+      'utf8',
+    );
+    await writeFile(
+      join(codexHome, 'config.toml'),
+      'model = "gpt-6.3-astra"\n[profiles.fast]\nmodel = "ignored"\n',
+      'utf8',
+    );
+    const codexRes = await discoverCliModels('codex', {
+      homeDir: root,
+      env: { ...process.env, CODEX_HOME: codexHome },
+    });
+    assert.equal(codexRes.source, 'cache');
+    assert.equal(codexRes.defaultModel, 'gpt-6.3-astra');
+    assert.equal(codexRes.supportsEffort, true);
+    assert.equal(codexRes.models.length, 1);
+    assert.equal(codexRes.models[0].id, 'gpt-6.3-astra');
+    assert.deepEqual(codexRes.models[0].efforts, ['low', 'high']);
+
+    // 3. opencode filters INFO logs and respects timeout
+    const opencodeCmd = await makeScript(
+      'fake-opencode',
+      "process.stdout.write('INFO 2026-12-20 service=models.dev refreshing\\nopenai/gpt-5\\nanthropic/claude-sonnet-4\\n');",
+    );
+    const ocRes = await discoverCliModels('opencode', {
+      command: opencodeCmd,
+      homeDir: root,
+      env: process.env,
+    });
+    assert.equal(ocRes.source, 'command');
+    assert.equal(ocRes.supportsEffort, true);
+    assert.deepEqual(ocRes.efforts, ['minimal', 'low', 'medium', 'high', 'max']);
+    assert.deepEqual(
+      ocRes.models.map((m) => m.id),
+      ['openai/gpt-5', 'anthropic/claude-sonnet-4'],
+    );
+
+    const slowOpencode = await makeScript('slow-opencode', 'setTimeout(() => {}, 10000);');
+    const started = Date.now();
+    const slowRes = await discoverCliModels('opencode', {
+      command: slowOpencode,
+      homeDir: root,
+      env: process.env,
+      timeoutMs: 300,
+    });
+    assert.ok(Date.now() - started < 3000, 'Hanging CLI must be killed promptly');
+    assert.equal(slowRes.source, 'none');
+    assert.ok(slowRes.error);
+
+    // 4. claude aliases + ~/.claude/settings.json model
+    const claudeDir = join(root, '.claude');
+    await mkdir(claudeDir, { recursive: true });
+    await writeFile(join(claudeDir, 'settings.json'), JSON.stringify({ model: 'claude-custom-1' }), 'utf8');
+    const claudeRes = await discoverCliModels('claude', { homeDir: root, env: process.env });
+    assert.equal(claudeRes.source, 'preset');
+    assert.equal(claudeRes.defaultModel, 'claude-custom-1');
+    assert.equal(claudeRes.supportsEffort, true);
+    assert.deepEqual(claudeRes.efforts, ['low', 'medium', 'high', 'xhigh', 'max']);
+    assert.ok(claudeRes.models.some((m) => m.id === 'claude-custom-1'));
+    assert.ok(claudeRes.models.some((m) => m.id === 'sonnet'));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('buildCliSpawnSpec unwraps Windows npm .cmd shims directly and falls back for custom .cmd files', async () => {
+  const { buildCliSpawnSpec } = require('../desktop/agent-runtime.cjs');
+  const root = await mkdtemp(join(tmpdir(), 'drumaio-cmd-unwrap-'));
+  try {
+    // 1. Direct .exe npm shim (like claude.cmd)
+    const exeDir = join(root, 'node_modules', '@anthropic-ai', 'claude-code', 'bin');
+    await mkdir(exeDir, { recursive: true });
+    const fakeExe = join(exeDir, 'claude.exe');
+    await writeFile(fakeExe, 'MZ', 'utf8');
+    const exeCmd = join(root, 'claude.cmd');
+    await writeFile(
+      exeCmd,
+      '@ECHO off\r\nSETLOCAL\r\n"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"   %*\r\n',
+      'utf8',
+    );
+    const exeSpec = buildCliSpawnSpec(exeCmd, ['-p', 'hello'], { platform: 'win32' });
+    assert.equal(exeSpec.command, fakeExe);
+    assert.deepEqual(exeSpec.args, ['-p', 'hello']);
+    assert.deepEqual(exeSpec.options, {});
+
+    // 2. Node .js npm shim
+    const pkgDir = join(root, 'node_modules', 'demo-cli');
+    await mkdir(pkgDir, { recursive: true });
+    const fakeJs = join(pkgDir, 'cli.js');
+    await writeFile(fakeJs, 'console.log("ok")', 'utf8');
+    const fakeNode = join(root, 'node.exe');
+    await writeFile(fakeNode, 'MZ', 'utf8');
+    const jsCmd = join(root, 'demo.cmd');
+    await writeFile(
+      jsCmd,
+      '@ECHO off\r\n"%_prog%"  "%dp0%\\node_modules\\demo-cli\\cli.js" %*\r\n',
+      'utf8',
+    );
+    const jsSpec = buildCliSpawnSpec(jsCmd, ['--help'], { platform: 'win32' });
+    assert.equal(jsSpec.command, fakeNode);
+    assert.deepEqual(jsSpec.args, [fakeJs, '--help']);
+    assert.deepEqual(jsSpec.options, {});
+
+    // 3. Custom / non-matching .cmd falls back to cmd.exe /d /s /c
+    const customCmd = join(root, 'custom.cmd');
+    await writeFile(customCmd, '@echo off\r\necho custom %*\r\n', 'utf8');
+    const customSpec = buildCliSpawnSpec(customCmd, ['hi'], {
+      platform: 'win32',
+      env: { ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
+    });
+    assert.equal(customSpec.command, 'C:\\Windows\\System32\\cmd.exe');
+    assert.deepEqual(customSpec.args.slice(0, 3), ['/d', '/s', '/c']);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('resolvePresetArgs supports systemPromptFile and promptViaStdin for claude', () => {
+  const { resolvePresetArgs } = require('../desktop/agent-runtime.cjs');
+  const args = resolvePresetArgs('claude', '', 'Very long prompt', '/tmp/mcp.json', {
+    systemPrompt: 'Long system instructions',
+    systemPromptFile: '/tmp/sysprompt.txt',
+    promptViaStdin: true,
+  });
+  assert.equal(args[0], '-p');
+  assert.equal(args[1], '--permission-mode');
+  assert.ok(!args.includes('Very long prompt'));
+  const fileIdx = args.indexOf('--append-system-prompt-file');
+  assert.ok(fileIdx >= 0);
+  assert.equal(args[fileIdx + 1], '/tmp/sysprompt.txt');
+  assert.ok(!args.includes('--append-system-prompt'));
+});
+
+test('decodeCliOutput decodes valid UTF-8 and falls back to GBK on Windows cmd.exe errors', () => {
+  const { decodeCliOutput } = require('../desktop/agent-runtime.cjs');
+  const utf8Buf = Buffer.from('错误：UTF-8 正常', 'utf8');
+  assert.equal(decodeCliOutput([utf8Buf], 'win32'), '错误：UTF-8 正常');
+  // GBK bytes for "命令行太长。"
+  const gbkBuf = Buffer.from([0xc3, 0xfc, 0xc1, 0xee, 0xd0, 0xd0, 0xcc, 0xab, 0xb3, 0xa4, 0xa1, 0xa3]);
+  assert.equal(decodeCliOutput([gbkBuf], 'win32'), '命令行太长。');
 });

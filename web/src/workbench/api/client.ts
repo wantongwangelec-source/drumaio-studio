@@ -60,13 +60,21 @@ export interface LibraryRestorePreview {
 import type { CellTechniques, DrumTechnique } from "../../drummer-shared/domain/techniques";
 import type { LoopRange } from "../../drummer-shared/types/pattern";
 import type { SourceTempo } from "../audio/sourceTimeline";
-import type { AgentCliPreset, AgentPublicSettings, AgentSettingsPatch, DetectedLocalCli } from "../ui-overlay/types";
+import type {
+  AgentCliPreset,
+  AgentPublicSettings,
+  AgentSettingsPatch,
+  CliModelDiscoveryResult,
+  DetectedLocalCli,
+} from "../ui-overlay/types";
 
 export interface AIAnalyzeCliOptions {
   provider?: "api" | "local-cli";
   cliPreset?: AgentCliPreset;
   cliCommand?: string;
   cliArgs?: string;
+  cliModel?: string;
+  cliEffort?: string;
 }
 
 export interface AICliStatusResponse {
@@ -215,7 +223,7 @@ export interface StemWaveformsResponse {
   stems: Record<string, string>;
 }
 
-export type AIAnalyzeStrategy = "vision" | "suggest";
+export type AIAnalyzeStrategy = "auto" | "vision" | "suggest" | "agent";
 
 export interface AISamplingMeta {
   mode: string;
@@ -229,7 +237,7 @@ export interface AISamplingMeta {
 
 export interface AIAnalyzeResponse {
   ok: boolean;
-  strategy?: "omr" | "omr_suggested" | "vision";
+  strategy?: "omr" | "omr_suggested" | "adt_suggested" | "vision" | "agent" | "adopted_parsed";
   name?: string;
   reason?: string;
   token?: string;
@@ -691,8 +699,19 @@ export const studioApi = {
     return getJson<AICliStatusResponse>("/api/ai/cli-status");
   },
 
+  async getAICliModels(
+    preset: string,
+    command = "",
+    refresh = false,
+  ): Promise<CliModelDiscoveryResult> {
+    const params = new URLSearchParams({ preset });
+    if (command.trim()) params.set("command", command.trim());
+    if (refresh) params.set("refresh", "1");
+    return getJson<CliModelDiscoveryResult>(`/api/ai/cli-models?${params.toString()}`);
+  },
+
   async saveAICliConfig(
-    patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs">,
+    patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs" | "cliModel" | "cliEffort">,
   ): Promise<AICliStatusResponse> {
     return postJson<AICliStatusResponse>("/api/ai/cli-config", patch);
   },
@@ -719,6 +738,8 @@ export const studioApi = {
       if (options.cliPreset) form.append("cli_preset", options.cliPreset);
       if (options.cliCommand !== undefined) form.append("cli_command", options.cliCommand);
       if (options.cliArgs !== undefined) form.append("cli_args", options.cliArgs);
+      if (options.cliModel !== undefined) form.append("cli_model", options.cliModel);
+      if (options.cliEffort !== undefined) form.append("cli_effort", options.cliEffort);
     }
     const res = await fetch("/api/ai/analyze", { method: "POST", body: form, signal: options?.signal });
     return parseJson(res);
@@ -745,6 +766,8 @@ export const studioApi = {
       if (options.cliPreset) form.append("cli_preset", options.cliPreset);
       if (options.cliCommand !== undefined) form.append("cli_command", options.cliCommand);
       if (options.cliArgs !== undefined) form.append("cli_args", options.cliArgs);
+      if (options.cliModel !== undefined) form.append("cli_model", options.cliModel);
+      if (options.cliEffort !== undefined) form.append("cli_effort", options.cliEffort);
     }
     const res = await fetch("/api/ai/analyze", { method: "POST", body: form, signal: options?.signal });
     return parseJson(res);

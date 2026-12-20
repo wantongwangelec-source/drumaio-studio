@@ -1,0 +1,11 @@
+# Proposal: Fix Windows Unicode OMR Crops, Unified ImportHub Analysis Flow, Print Highlight Height, NSIS Shortcut Preservation & WheelSelect Descenders
+
+## Summary
+
+Addresses five concrete bugs and UX issues reported on Windows and across the workbench:
+
+1. **Windows Unicode OMR Crops Failure**: Running `scripts/omr_crops.py` on song titles containing Chinese characters, spaces, or brackets fails on Windows because `cv2.imread`/`cv2.imwrite` fail silently on non-ASCII paths, `glob.glob` treats `[`/`]` as character classes, and subprocess stdout may use GBK encoding. We introduce a shared `scripts/studio/cv_io.py` (`imread_unicode` / `imwrite_unicode`), switch `omr_crops.py` to `Path.glob`, reconfigure stdout/stderr to UTF-8, and set `PYTHONUTF8=1` + `PYTHONIOENCODING=utf-8` for child Python processes.
+2. **Streamlined ImportHub URL + File Analysis Flow**: Instead of a separate top-row `Fetch` button plus a modal `TranscriptionChoiceModal` popup, ImportHub uses a single remembered route dropdown (`自动 / OMR / ADT / AI`, `#fetchRoute`) positioned right before the renamed primary action button（「开始分析」/「Start Analysis」, `#aiImportBtn`). Pasting a URL and clicking「开始分析」immediately starts download and analysis with the selected route. Uploading or dropping a PDF/video directly dispatches using the remembered route without popping up `TranscriptionChoiceModal`.
+3. **Performance Print Preview Blue Highlight Height**: `.wb-print-measures button` used `inset-block: 14% 18%`, making the blue selected-bar rectangle shorter than the staff system row and yellow playback cursor. Changing it to `inset-block: 0` aligns all three heights.
+4. **Windows NSIS Auto-Update Desktop Shortcut Preservation**: `desktop/nsis-update.ps1` now passes `--updated` and appends `--no-desktop-shortcut` (before `/D=`) whenever no existing `Drumaio Studio*.lnk` desktop shortcut is present, so auto-updates never recreate a shortcut the user deleted while first-time installs still create one.
+5. **WheelSelect English Descender Clipping**: Increase `line-height` and vertical padding on `.wb-wheel-sizer`, `.wb-wheel-trigger`, `.wb-wheel-trigger-label`, `.wb-wheel-option`, and native `select:not(.wb-wheel-native-proxy)` so lowercase descenders (`g`, `y`, `p`, `q`, `j`) render cleanly without bottom clipping.

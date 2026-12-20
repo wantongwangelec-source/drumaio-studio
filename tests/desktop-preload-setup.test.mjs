@@ -40,8 +40,10 @@ test('preload exposes only the named IPC operations and supports unsubscribing l
     ['writeAgentPolicy', 'agent-policy-write', payload], ['readAgentAudit', 'agent-audit-read'],
     ['readMcpStatus', 'mcp-status-read'], ['toggleMcp', 'mcp-toggle', false],
     ['readAgentSettings', 'agent-settings-read'], ['writeAgentSettings', 'agent-settings-write', payload],
-    ['detectLocalClis', 'agent-detect-clis'], ['sendAgentMessage', 'agent-send', payload],
+    ['detectLocalClis', 'agent-detect-clis'], ['discoverCliModels', 'agent-discover-cli-models', payload],
+    ['sendAgentMessage', 'agent-send', payload],
     ['cancelAgentRun', 'agent-cancel', 'r1'],
+    ['writeClipboardText', 'clipboard-write', 'hello clipboard'],
   ];
   for (const [name, channel, ...args] of commands) {
     assert.deepEqual(await bridge[name](...args), { channel, args });
@@ -75,6 +77,15 @@ test('preload exposes only the named IPC operations and supports unsubscribing l
     ['workbench-command-result', payload], ['agent-approval-response', payload],
   ]);
   assert.equal(bridge.invoke, undefined);
+});
+
+test('main.cjs allows clipboard write permissions and registers trusted clipboard-write IPC handler', async () => {
+  const fs = await import('node:fs/promises');
+  const mainSrc = await fs.readFile(new URL('../desktop/main.cjs', import.meta.url), 'utf8');
+  assert.match(mainSrc, /clipboard-sanitized-write/);
+  assert.match(mainSrc, /clipboard-write/);
+  assert.match(mainSrc, /ipcMain\.handle\('clipboard-write'/);
+  assert.match(mainSrc, /clipboard\.writeText/);
 });
 
 test('setup DOM localizes, reports incoming progress and lets the user retry a failed setup', async t => {

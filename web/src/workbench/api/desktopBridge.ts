@@ -12,6 +12,7 @@ import type {
   AgentPolicyState,
   AgentPublicSettings,
   AgentSettingsPatch,
+  CliModelDiscoveryResult,
   DetectedLocalCli,
   McpStatus,
   PolicyDecision,
@@ -30,7 +31,11 @@ export interface AISettings {
 import { isCursorStepMode, type CursorStepMode } from "../../drummer-shared/utils/cursor";
 import { sanitizeDrumMix, type DrumMixMap } from "../../drummer-shared/domain/drumMix";
 
-export type TranscriptionRoute = "auto" | "omr" | "adt";
+export type TranscriptionRoute = "auto" | "omr" | "adt" | "ai";
+
+export function isValidTranscriptionRoute(value: unknown): value is TranscriptionRoute {
+  return value === "auto" || value === "omr" || value === "adt" || value === "ai";
+}
 
 export type PdfImportMode = "ask" | "ai-vision" | "local-omr";
 
@@ -121,6 +126,7 @@ export interface DrumaioDesktopAPI {
   ) => () => void;
   readAISettings?: () => Promise<AISettings>;
   writeAISettings?: (value: AISettings) => Promise<boolean>;
+  writeClipboardText?: (text: string) => Promise<boolean | void>;
 
   // Workspace Live UI Overlay
   readWorkspaceUI?: () => Promise<WorkspaceUIState>;
@@ -164,6 +170,11 @@ export interface DrumaioDesktopAPI {
   readAgentSettings?: () => Promise<AgentPublicSettings>;
   writeAgentSettings?: (patch: AgentSettingsPatch) => Promise<AgentPublicSettings>;
   detectLocalClis?: () => Promise<DetectedLocalCli[]>;
+  discoverCliModels?: (payload: {
+    preset: AgentPublicSettings["cliPreset"] | string;
+    command?: string;
+    refresh?: boolean;
+  }) => Promise<CliModelDiscoveryResult>;
   sendAgentMessage?: (payload: {
     runId?: string;
     text: string;
@@ -232,7 +243,7 @@ export async function loadInitialPreferences(): Promise<{
       if (isValidLanguagePreference(prefs.language)) languagePref = prefs.language;
       if (prefs.theme) theme = prefs.theme;
       if (typeof prefs.naturalSpacing === "boolean") naturalSpacing = prefs.naturalSpacing;
-      if (prefs.defaultRoute === "auto" || prefs.defaultRoute === "omr" || prefs.defaultRoute === "adt") {
+      if (isValidTranscriptionRoute(prefs.defaultRoute)) {
         defaultRoute = prefs.defaultRoute;
       }
       if (typeof prefs.showDrumLabels === "boolean") showDrumLabels = prefs.showDrumLabels;
@@ -294,7 +305,7 @@ export async function loadInitialPreferences(): Promise<{
   }
   if (!defaultRoute && typeof localStorage !== "undefined") {
     const savedRoute = localStorage.getItem("drumaio.defaultRoute");
-    if (savedRoute === "auto" || savedRoute === "omr" || savedRoute === "adt") {
+    if (isValidTranscriptionRoute(savedRoute)) {
       defaultRoute = savedRoute;
     }
   }
@@ -350,7 +361,7 @@ export async function loadInitialPreferences(): Promise<{
     languagePref: effectivePref,
     theme: theme || "Light",
     naturalSpacing: Boolean(naturalSpacing),
-    defaultRoute: defaultRoute || "adt",
+    defaultRoute: defaultRoute || "auto",
     showDrumLabels: Boolean(showDrumLabels),
     barsPerRow: barsPerRow || "auto",
     cursorStep: cursorStep || "sixteenth",

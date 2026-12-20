@@ -482,9 +482,13 @@ def test_ai_cli_config_and_secret_preservation(tmp_path):
         'cliPreset': 'claude',
         'cliCommand': '',
         'cliArgs': '',
+        'cliModel': '',
+        'cliEffort': '',
         'endpoint': '',
         'model': '',
         'hasKey': False,
+        'mcpEnabled': True,
+        'activeSkills': [],
     }
 
     # Existing secrets and unrelated Agent settings are preserved and never returned
@@ -508,9 +512,13 @@ def test_ai_cli_config_and_secret_preservation(tmp_path):
         'cliPreset': 'codex',
         'cliCommand': 'codex',
         'cliArgs': '',
+        'cliModel': 'gpt-6.3-astra',
+        'cliEffort': 'high',
     })
     assert updated['cliPreset'] == 'codex'
     assert updated['cliCommand'] == 'codex'
+    assert updated['cliModel'] == 'gpt-6.3-astra'
+    assert updated['cliEffort'] == 'high'
     assert updated['hasKey'] is True
     assert 'encryptedKey' not in updated
 
@@ -527,6 +535,10 @@ def test_ai_cli_config_and_secret_preservation(tmp_path):
         ai_cli.write_agent_cli_config(tmp_path, {'cliCommand': 'bad\ncmd'})
     with pytest.raises(ValueError):
         ai_cli.write_agent_cli_config(tmp_path, {'cliArgs': 'bad\x00arg'})
+    with pytest.raises(ValueError):
+        ai_cli.write_agent_cli_config(tmp_path, {'cliModel': 'bad\nmodel'})
+    with pytest.raises(ValueError):
+        ai_cli.write_agent_cli_config(tmp_path, {'cliEffort': 'turbo'})
 
 
 def test_ai_cli_detection_command_building_and_win_cmd_spec(tmp_path, monkeypatch):
@@ -679,6 +691,8 @@ def test_ai_cli_endpoints_and_local_cli_analyze(client, monkeypatch):
     assert st_body['ok'] is True
     assert st_body['agentConfig']['cliPreset'] == 'codex'
     assert st_body['agentConfig']['hasKey'] is True
+    assert isinstance(st_body['agentConfig']['mcpEnabled'], bool)
+    assert isinstance(st_body['agentConfig']['activeSkills'], list)
     assert 'encryptedKey' not in st_body['agentConfig']
     assert st_body['detected'][0]['id'] == 'codex'
 
@@ -692,7 +706,7 @@ def test_ai_cli_endpoints_and_local_cli_analyze(client, monkeypatch):
     captured_temp_dirs = []
     valid_payload = candidate()
 
-    def fake_run_cli(preset, command, cli_args, prompt, images, *, cancel_event=None, timeout=300):
+    def fake_run_cli(preset, command, cli_args, prompt, images, *, cli_model='', cli_effort='', cancel_event=None, timeout=300):
         assert preset == 'codex'
         assert images
         return valid_payload
@@ -773,3 +787,403 @@ def test_ai_cli_endpoints_and_local_cli_analyze(client, monkeypatch):
         )
     assert killed == [99999]
     assert captured_temp_dirs and not captured_temp_dirs[0].exists()
+
+
+def test_ai_cli_model_effort_injection_and_discovery(client, tmp_path, monkeypatch):
+    from scripts import ai_cli
+
+    work_dir = tmp_path / 'imgs'
+    work_dir.mkdir()
+    img1 = work_dir / 'image_01.jpg'
+    img1.write_bytes(b'jpg1')
+
+    monkeypatch.setattr(ai_cli, 'resolve_cli_executable', lambda cmd, **kw: f'/usr/bin/{cmd}')
+
+    _, claude_args = ai_cli.build_cli_vision_command(
+        'claude', '', '', 'PROMPT', [img1], work_dir, cli_model='opus', cli_effort='high',
+    )
+    assert claude_args[claude_args.index('--model') + 1] == 'opus'
+    assert claude_args[claude_args.index('--effort') + 1] == 'high'
+    assert '--output-format' in claude_args
+
+    _, codex_args = ai_cli.build_cli_vision_command(
+        'codex', '', '--verbose', 'PROMPT', [img1], work_dir, cli_model='gpt-6.3-astra', cli_effort='xhigh',
+    )
+    assert codex_args[0] == 'exec'
+    assert codex_args[codex_args.index('-m') + 1] == 'gpt-6.3-astra'
+    assert 'model_reasoning_effort=xhigh' in codex_args
+    assert '--verbose' in codex_args
+    assert codex_args[-1] == 'PROMPT'
+
+    _, opencode_args = ai_cli.build_cli_vision_command(
+        'opencode', '', '', 'PROMPT', [img1], work_dir, cli_model='openai/gpt-5', cli_effort='medium',
+    )
+    assert opencode_args[0] == 'run'
+    assert opencode_args[opencode_args.index('-m') + 1] == 'openai/gpt-5'
+    assert opencode_args[opencode_args.index('--variant') + 1] == 'medium'
+
+    # Codex cache + config discovery
+    codex_home = tmp_path / 'codex_home'
+    codex_home.mkdir()
+    (codex_home / 'models_cache.json').write_text(json.dumps({
+        'models': [
+            {
+                'slug': 'gpt-6.3-astra',
+                'display_name': 'GPT-6.3-Astra',
+                'visibility': 'list',
+                'default_reasoning_level': 'low',
+                'supported_reasoning_levels': [{'effort': 'low'}, {'effort': 'high'}],
+            },
+            {'slug': 'hidden', 'visibility': 'hide'},
+        ],
+    }), encoding='utf-8')
+    (codex_home / 'config.toml').write_text('model = "gpt-6.3-astra"\n', encoding='utf-8')
+    codex_res = ai_cli.discover_cli_models('codex', home_dir=tmp_path, env={'CODEX_HOME': str(codex_home)})
+    assert codex_res['source'] == 'cache'
+    assert codex_res['defaultModel'] == 'gpt-6.3-astra'
+    assert codex_res['supportsEffort'] is True
+    assert [m['id'] for m in codex_res['models']] == ['gpt-6.3-astra']
+    assert codex_res['models'][0]['efforts'] == ['low', 'high']
+
+    # Claude preset + settings.json discovery
+    claude_dir = tmp_path / '.claude'
+    claude_dir.mkdir()
+    (claude_dir / 'settings.json').write_text(json.dumps({'model': 'claude-custom-x'}), encoding='utf-8')
+    claude_res = ai_cli.discover_cli_models('claude', home_dir=tmp_path, env={})
+    assert claude_res['source'] == 'preset'
+    assert claude_res['defaultModel'] == 'claude-custom-x'
+    assert any(m['id'] == 'claude-custom-x' for m in claude_res['models'])
+    assert any(m['id'] == 'sonnet' for m in claude_res['models'])
+
+    # FastAPI /api/ai/cli-models endpoint
+    monkeypatch.setattr(ai_cli, 'discover_cli_models', lambda preset, command='', **kw: {
+        'preset': preset,
+        'source': 'cache',
+        'models': [{'id': 'gpt-6.3-astra', 'label': 'GPT-6.3-Astra', 'efforts': ['low', 'high']}],
+        'defaultModel': 'gpt-6.3-astra',
+        'efforts': ['low', 'high'],
+        'supportsEffort': True,
+        'cached': False,
+    })
+    resp = client.get('/api/ai/cli-models?preset=codex&refresh=1')
+    assert resp.status_code == 200, resp.text
+    assert resp.json()['models'][0]['id'] == 'gpt-6.3-astra'
+
+
+def test_ai_transcribe_tools_subcommands_and_confinement(tmp_path):
+    import subprocess
+    import sys
+    import imageio_ffmpeg
+    from pypdf import PdfWriter
+
+    work = tmp_path / 'work'
+    work.mkdir()
+    tool_script = Path(__file__).resolve().parent.parent / 'scripts' / 'ai_transcribe_tools.py'
+
+    def run_tool(*args):
+        proc = subprocess.run(
+            [sys.executable, str(tool_script), '--work-dir', str(work), *args],
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            check=False,
+        )
+        assert proc.stdout.strip(), f'No stdout (rc={proc.returncode}, stderr={proc.stderr})'
+        return proc.returncode, json.loads(proc.stdout)
+
+    # 1. Path confinement rejects traversal outside work_dir
+    rc, bad = run_tool('validate-candidate', '../outside.json')
+    assert rc != 0
+    assert bad['ok'] is False
+
+    # 2. PDF probe & render-pdf
+    pdf_path = work / 'source.pdf'
+    writer = PdfWriter()
+    writer.add_blank_page(200, 200)
+    writer.add_blank_page(200, 200)
+    writer.add_blank_page(200, 200)
+    with pdf_path.open('wb') as f:
+        writer.write(f)
+    (work / 'source_meta.json').write_text(json.dumps({'filename': 'chart.pdf'}), encoding='utf-8')
+    rc, probed = run_tool('probe')
+    assert rc == 0 and probed['category'] == 'pdf' and probed['pageCount'] == 3
+    rc, rendered = run_tool('render-pdf', '--pages', '1,3', '--max-dim', '800')
+    assert rc == 0 and len(rendered['pages']) == 2
+    assert all(Path(item['path']).exists() for item in rendered['pages'])
+
+    # 3. Video probe, extract-frames (>24 supported), extract-audio
+    video_path = work / 'source.mp4'
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    subprocess.run(
+        [
+            ffmpeg, '-v', 'error', '-y',
+            '-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=10',
+            '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3',
+            '-t', '3', '-c:v', 'mpeg4', '-c:a', 'aac', '-shortest', str(video_path),
+        ],
+        check=True,
+    )
+    pdf_path.unlink()
+    (work / 'source_meta.json').write_text(json.dumps({'filename': 'demo.mp4'}), encoding='utf-8')
+    rc, vprobe = run_tool('probe')
+    assert rc == 0 and vprobe['category'] == 'video' and vprobe['hasAudio'] is True
+    rc, frames = run_tool('extract-frames', '--start', '0', '--end', '2.5', '--count', '26')
+    assert rc == 0 and len(frames['frames']) == 26
+    rc, aud = run_tool('extract-audio')
+    assert rc == 0 and aud['ok'] is True and Path(aud['path']).stat().st_size > 128
+
+    # 4. parse-score on JSON score with exact tuplets preserved
+    video_path.unlink()
+    score_data = {
+        'pattern': {
+            'id': 't',
+            'name': 'TripletScore',
+            'bars': 1,
+            'bpm': 110,
+            'timeSignature': [4, 4],
+            'drums': studio.DRUMS,
+            'grid': [[0] * 16 for _ in studio.DRUMS],
+            'barTuplets': {'0': [{'start': 0, 'len': 4, 'count': 3, 'hits': [
+                {'slot': 0, 'drums': {'Snare': 1}},
+                {'slot': 1, 'drums': {'Snare': 1}},
+                {'slot': 2, 'drums': {'Snare': 1}},
+            ]}]},
+            'createdAt': 0,
+            'updatedAt': 0,
+        },
+    }
+    (work / 'source.json').write_text(json.dumps(score_data), encoding='utf-8')
+    (work / 'source_meta.json').write_text(json.dumps({'filename': 'triplet.json'}), encoding='utf-8')
+    rc, parsed = run_tool('parse-score')
+    assert rc == 0 and parsed['ok'] is True and parsed['bars'] == 1
+    assert 1 in parsed['tupletBars']
+    assert (work / 'parsed_score.json').exists()
+
+    # 5. validate-candidate accepts valid JSON and rejects mismatched events
+    valid_c = candidate()
+    (work / 'good.json').write_text(json.dumps(valid_c), encoding='utf-8')
+    rc, v_ok = run_tool('validate-candidate', 'good.json')
+    assert rc == 0 and v_ok['ok'] is True
+    bad_c = candidate()
+    bad_c['events'] = []
+    (work / 'bad.json').write_text(json.dumps(bad_c), encoding='utf-8')
+    rc, v_bad = run_tool('validate-candidate', 'bad.json')
+    assert rc != 0 and v_bad['ok'] is False
+
+
+def test_route_a_auto_api_handles_score_audio_video_pdf(client, monkeypatch):
+    # 1. Structured score with exact tuplet -> adopt_parsed preserves tuplets losslessly
+    score_doc = {
+        'pattern': {
+            'id': 's1',
+            'name': 'ExactTuplet',
+            'bars': 1,
+            'bpm': 126,
+            'timeSignature': [4, 4],
+            'drums': studio.DRUMS,
+            'grid': [[0] * 16 for _ in studio.DRUMS],
+            'barTuplets': {'0': [{'start': 0, 'len': 4, 'count': 3, 'hits': [
+                {'slot': 0, 'drums': {'Snare': 1}},
+                {'slot': 1, 'drums': {'Snare': 1}},
+                {'slot': 2, 'drums': {'Snare': 1}},
+            ]}]},
+            'createdAt': 0,
+            'updatedAt': 0,
+        },
+    }
+
+    class MockClient:
+        def __init__(self, **kw):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            pass
+        def post(self, url, **kwargs):
+            body = json.dumps({'action': 'adopt_parsed', 'reason': 'Clean exact score'})
+            class Resp:
+                status_code = 200
+                content = body.encode('utf-8')
+                def json(self):
+                    return {'choices': [{'finish_reason': 'stop', 'message': {'content': body}}]}
+            return Resp()
+
+    monkeypatch.setattr(api.httpx, 'Client', MockClient)
+    r_score = client.post(
+        '/api/ai/analyze',
+        files={'file': ('tuplet.json', json.dumps(score_doc).encode('utf-8'), 'application/json')},
+        data={'endpoint': 'https://example.test/chat', 'model': 'm1', 'strategy': 'auto'},
+    )
+    assert r_score.status_code == 200, r_score.text
+    sj = r_score.json()
+    assert sj['strategy'] == 'adopted_parsed'
+    assert sj['token']
+    imp = client.post('/api/ai/import', json={'token': sj['token'], 'name': 'ExactTupletImported'})
+    assert imp.status_code == 200, imp.text
+    assert imp.json()['reviewStatus'] == 'candidate'
+    loaded = client.get('/api/song?name=ExactTupletImported').json()
+    assert loaded['bars'][0]['tuplets']
+
+    # 2. Audio file -> suggests local ADT without mutating music/
+    before_songs = set(p.name for p in (studio.ROOT / 'music').iterdir())
+    class AdtClient:
+        def __init__(self, **kw):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            pass
+        def post(self, url, **kwargs):
+            body = json.dumps({'action': 'delegate_local_adt', 'reason': 'Audio file needs ADT'})
+            class Resp:
+                status_code = 200
+                content = body.encode('utf-8')
+                def json(self):
+                    return {'choices': [{'finish_reason': 'stop', 'message': {'content': body}}]}
+            return Resp()
+
+    monkeypatch.setattr(api.httpx, 'Client', AdtClient)
+    monkeypatch.setattr(api, 'probe_source_meta', lambda raw, fn: {'category': 'audio', 'filename': fn, 'suffix': '.mp3', 'bytes': len(raw), 'durationSec': 12.0})
+    r_aud = client.post(
+        '/api/ai/analyze',
+        files={'file': ('groove.mp3', b'ID3fakeaudio', 'audio/mpeg')},
+        data={'endpoint': 'https://example.test/chat', 'model': 'm1', 'strategy': 'auto'},
+    )
+    assert r_aud.status_code == 200, r_aud.text
+    assert r_aud.json()['strategy'] == 'adt_suggested'
+    assert set(p.name for p in (studio.ROOT / 'music').iterdir()) == before_songs
+
+
+def test_route_b_local_cli_agent_commands_and_outcomes(client, tmp_path, monkeypatch):
+    from scripts import ai_cli
+
+    work_dir = tmp_path / 'agent_work'
+    work_dir.mkdir()
+    prev = work_dir / 'preview_01.jpg'
+    prev.write_bytes(b'jpg')
+    monkeypatch.setattr(ai_cli, 'resolve_cli_executable', lambda cmd, **kw: f'/usr/bin/{cmd}')
+
+    _, claude_args = ai_cli.build_cli_agent_command(
+        'claude', '', '', 'AGENT_PROMPT', [prev], work_dir, cli_model='opus', cli_effort='high',
+    )
+    assert claude_args[claude_args.index('--tools') + 1] == 'Read,Bash'
+    assert claude_args[claude_args.index('--allowedTools') + 1] == 'Read,Bash'
+    assert claude_args[claude_args.index('--add-dir') + 1] == str(work_dir)
+    assert claude_args[claude_args.index('--model') + 1] == 'opus'
+    assert claude_args[claude_args.index('--effort') + 1] == 'high'
+
+    _, codex_args = ai_cli.build_cli_agent_command(
+        'codex', '', '', 'AGENT_PROMPT', [prev], work_dir, cli_model='gpt-6.3-astra', cli_effort='medium',
+    )
+    assert codex_args[codex_args.index('-s') + 1] == 'workspace-write'
+    assert codex_args[codex_args.index('-m') + 1] == 'gpt-6.3-astra'
+    assert 'model_reasoning_effort=medium' in codex_args
+    assert '-i' in codex_args
+
+    _, agy_args = ai_cli.build_cli_agent_command(
+        'agy', '', '', 'AGENT_PROMPT', [prev], work_dir, cli_model='gemini-4-neon-high', cli_effort='max',
+    )
+    assert agy_args[agy_args.index('--add-dir') + 1] == str(work_dir)
+    assert agy_args[agy_args.index('--model') + 1] == 'gemini-4-neon-high'
+    assert agy_args[agy_args.index('--effort') + 1] == 'max'
+
+    # Test /api/ai/analyze with provider=local-cli and strategy=agent across all 4 actions
+    raw_file = studio.ROOT / 'agent-settings.json'
+    raw_file.write_text(json.dumps({'provider': 'local-cli', 'cliPreset': 'claude', 'cliModel': 'opus', 'cliEffort': 'high'}), encoding='utf-8')
+
+    # Outcome 1: delegate_local_adt
+    monkeypatch.setattr(api, 'probe_source_meta', lambda raw, fn: {'category': 'audio', 'filename': fn, 'suffix': '.mp3', 'bytes': len(raw)})
+    monkeypatch.setattr(ai_cli, 'run_cli_agent_json', lambda *a, **kw: ({'action': 'delegate_local_adt', 'reason': 'Live drum audio'}, None))
+    r1 = client.post('/api/ai/analyze', files={'file': ('live.mp3', b'ID3fake', 'audio/mpeg')}, data={'provider': 'local-cli', 'strategy': 'auto'})
+    assert r1.status_code == 200, r1.text
+    assert r1.json()['strategy'] == 'adt_suggested'
+
+    # Outcome 2: delegate_local_omr
+    monkeypatch.setattr(api, 'probe_source_meta', lambda raw, fn: {'category': 'video', 'filename': fn, 'suffix': '.mp4', 'bytes': len(raw)})
+    monkeypatch.setattr(api, '_sample_video_frames', lambda *a, **kw: [('frame 1', 'AAAA')])
+    monkeypatch.setattr(ai_cli, 'run_cli_agent_json', lambda *a, **kw: ({'action': 'delegate_local_omr', 'reason': 'Crisp engraved video'}, None))
+    r2 = client.post('/api/ai/analyze', files={'file': ('sheet.mp4', b'fake', 'video/mp4')}, data={'provider': 'local-cli', 'strategy': 'agent'})
+    assert r2.status_code == 200, r2.text
+    assert r2.json()['strategy'] == 'omr_suggested'
+
+    # Outcome 3: candidate returned directly
+    c_payload = candidate()
+    monkeypatch.setattr(api, '_extract_video_audio_mp3', lambda *a, **kw: None)
+    monkeypatch.setattr(ai_cli, 'run_cli_agent_json', lambda *a, **kw: ({'action': 'candidate', 'reason': 'Read all frames', **c_payload}, None))
+    r3 = client.post('/api/ai/analyze', files={'file': ('sheet.mp4', b'fake', 'video/mp4')}, data={'provider': 'local-cli', 'strategy': 'agent'})
+    assert r3.status_code == 200, r3.text
+    assert r3.json()['strategy'] == 'agent'
+    assert api.PENDING[r3.json()['token']]['result']['studio']['provenance']['cliModel'] == 'opus'
+    assert api.PENDING[r3.json()['token']]['result']['studio']['provenance']['cliEffort'] == 'high'
+
+    # Outcome 4: adopt_parsed with parsed_score dict from work_dir
+    parsed_doc = {
+        'pattern': {
+            'id': 'p',
+            'name': 'Parsed',
+            'bars': 1,
+            'bpm': 100,
+            'timeSignature': [4, 4],
+            'drums': studio.DRUMS,
+            'grid': [[0] * 16 for _ in studio.DRUMS],
+            'barTuplets': {'0': [{'start': 0, 'len': 4, 'count': 3, 'hits': [
+                {'slot': 0, 'drums': {'Kick': 1}},
+                {'slot': 2, 'drums': {'Kick': 1}},
+            ]}]},
+            'createdAt': 0,
+            'updatedAt': 0,
+        },
+        'format': 'json',
+    }
+    monkeypatch.setattr(ai_cli, 'run_cli_agent_json', lambda *a, **kw: ({'action': 'adopt_parsed', 'reason': 'Exact parse'}, parsed_doc))
+    r4 = client.post(
+        '/api/ai/analyze',
+        files={'file': ('p.json', json.dumps(parsed_doc).encode('utf-8'), 'application/json')},
+        data={'provider': 'local-cli', 'strategy': 'auto'},
+    )
+    assert r4.status_code == 200, r4.text
+    assert r4.json()['strategy'] == 'adopted_parsed'
+    assert r4.json()['token']
+
+
+def test_build_cli_spawn_spec_unwraps_windows_cmd_shims(tmp_path):
+    from scripts import ai_cli
+
+    exe_dir = tmp_path / 'node_modules' / '@anthropic-ai' / 'claude-code' / 'bin'
+    exe_dir.mkdir(parents=True)
+    fake_exe = exe_dir / 'claude.exe'
+    fake_exe.write_bytes(b'MZ')
+    exe_cmd = tmp_path / 'claude.cmd'
+    exe_cmd.write_text(
+        '@ECHO off\r\nSETLOCAL\r\n"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"   %*\r\n',
+        encoding='utf-8',
+    )
+    spawn_cmd, spawn_opts = ai_cli.build_cli_spawn_spec(str(exe_cmd), ['-p', 'hello'], platform='win32')
+    assert spawn_cmd == [str(fake_exe), '-p', 'hello']
+    assert spawn_opts == {}
+
+    pkg_dir = tmp_path / 'node_modules' / 'demo-cli'
+    pkg_dir.mkdir(parents=True)
+    fake_js = pkg_dir / 'cli.js'
+    fake_js.write_text('console.log("ok")', encoding='utf-8')
+    fake_node = tmp_path / 'node.exe'
+    fake_node.write_bytes(b'MZ')
+    js_cmd = tmp_path / 'demo.cmd'
+    js_cmd.write_text(
+        '@ECHO off\r\n"%_prog%"  "%dp0%\\node_modules\\demo-cli\\cli.js" %*\r\n',
+        encoding='utf-8',
+    )
+    js_spawn_cmd, js_spawn_opts = ai_cli.build_cli_spawn_spec(str(js_cmd), ['--help'], platform='win32')
+    assert js_spawn_cmd == [str(fake_node), str(fake_js), '--help']
+    assert js_spawn_opts == {}
+
+    custom_cmd = tmp_path / 'custom.cmd'
+    custom_cmd.write_text('@echo off\r\necho custom %*\r\n', encoding='utf-8')
+    fallback_cmd, _ = ai_cli.build_cli_spawn_spec(
+        str(custom_cmd),
+        ['hi'],
+        platform='win32',
+        env={'ComSpec': r'C:\Windows\System32\cmd.exe'},
+    )
+    assert isinstance(fallback_cmd, str)
+    assert '/d /s /c' in fallback_cmd

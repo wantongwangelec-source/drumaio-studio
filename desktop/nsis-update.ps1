@@ -43,7 +43,20 @@ try {
   Record-State 'installing'
   $dirArg = '/D=' + $taskConfig.installDir
   $writable = Test-DirWritable $taskConfig.installDir
-  $installerArgs = @('/S', $dirArg)
+  $hasDesktopShortcut = $false
+  foreach ($deskDir in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory'))) {
+    if ($deskDir -and (Test-Path -LiteralPath $deskDir)) {
+      if (Get-ChildItem -LiteralPath $deskDir -Filter 'Drumaio Studio*.lnk' -ErrorAction SilentlyContinue) {
+        $hasDesktopShortcut = $true
+        break
+      }
+    }
+  }
+  $installerArgs = @('/S', '--updated')
+  if (-not $hasDesktopShortcut) {
+    $installerArgs += '--no-desktop-shortcut'
+  }
+  $installerArgs += $dirArg
   if ($writable) {
     $inst = Start-Process -FilePath $taskConfig.candidate -ArgumentList $installerArgs -Wait -PassThru
   } else {

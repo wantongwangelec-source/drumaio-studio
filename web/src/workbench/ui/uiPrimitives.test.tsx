@@ -246,4 +246,51 @@ describe("Owned UI Primitives (Shadcn pattern + @base-ui/react)", () => {
     expect(wbCss).toMatch(/\.wb-wheel-trigger-label[\s\S]*?text-overflow:\s*ellipsis/);
     expect(wbCss).toMatch(/\.wb-split-btn-menu\s*\{[^}]*padding:\s*0\s+(8|9|10)px/);
   });
+
+  it("keeps focus outlines unclipped and prevents English descender clipping on single-line ellipsis labels", () => {
+    const wbCss = fs.readFileSync(path.resolve(__dirname, "../styles/workbench.css"), "utf-8");
+
+    // 1. Scrollable / clipped containers reserve breathing room for outer focus/open rings.
+    expect(wbCss).toMatch(
+      /@container\s+wb-toolbar\s*\(max-width:\s*1040px\)[\s\S]*?\.wb-toolbar-lead\s*\{[^}]*overflow-x:\s*auto[^}]*padding:\s*4px[^}]*margin:\s*-4px/
+    );
+    expect(wbCss).toMatch(/\.wb-song-rename-row\s*\{[^}]*overflow:\s*visible;/);
+    expect(wbCss).toMatch(/\.wb-song-list\s*\{[^}]*padding:\s*[3-9]\d*px\s+10px\s+12px;/);
+    expect(wbCss).toMatch(/\.wb-draft-pack-tabs\s*\{[^}]*padding:\s*3px\s+3px\s+4px;[^}]*margin:\s*-3px\s+-3px\s+-2px;/);
+    expect(wbCss).toMatch(/\.wb-draft-rhythm-grid\s*\{[^}]*padding:\s*3px;/);
+    expect(wbCss).toMatch(/\.wb-agent-steps-toggle:focus-visible\s*\{[^}]*box-shadow:\s*inset\s+0\s+0\s+0\s+2px\s+var\(--accent-glow\)/);
+    expect(wbCss).toMatch(/\.wb-wheel-trigger\.open,\s*\.wb-wheel-trigger:focus-visible\s*\{[^}]*box-shadow:\s*0\s+0\s+0\s+2px\s+var\(--accent-glow\)/);
+
+    // 2. Agent tool-call strip uses elevated (white in Light theme) background.
+    expect(wbCss).toMatch(/\.wb-agent-steps\s*\{[^}]*background:\s*var\(--ui-surface-elevated\);/);
+
+    // 3. Single-line ellipsis labels and their button hosts use line-height >= 1.4 and descender clearance.
+    const ruleBody = (selector: string): string => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const match = wbCss.match(new RegExp(`(?:^|\\r?\\n)${escaped}\\s*\\{([^}]*)\\}`));
+      expect(match, `Expected top-level rule for ${selector}`).not.toBeNull();
+      return match![1];
+    };
+
+    expect(ruleBody(".wb-agent-steps-toggle")).toMatch(/line-height:\s*1\.45;/);
+    expect(ruleBody(".wb-status-pill")).toMatch(/line-height:\s*1\.4;/);
+
+    for (const sel of [
+      ".wb-agent-steps-summary",
+      ".wb-agent-model-pill-text",
+      ".wb-context-label",
+      ".wb-cmd-label",
+      ".wb-cmd-detail",
+      ".wb-onboarding-toc-text",
+      ".wb-draft-rhythm-card-title",
+      ".wb-song-name",
+      ".wb-agent-mcp-url",
+      ".wb-hud-song",
+      ".wb-hud-status",
+    ]) {
+      const body = ruleBody(sel);
+      expect(body, `${sel} should set line-height >= 1.4`).toMatch(/line-height:\s*1\.45?;/);
+      expect(body, `${sel} should set padding-block: 1px`).toMatch(/padding-block:\s*1px;/);
+    }
+  });
 });

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, safeStorage, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, safeStorage, session, shell } = require('electron');
 const { spawn } = require('node:child_process');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { rmSync } = require('node:fs');
@@ -13,7 +13,7 @@ const { createSkillsManager } = require('./skills-manager.cjs');
 const { createToolRegistry } = require('./tool-registry.cjs');
 const { createMcpServer } = require('./mcp-server.cjs');
 const { createAgentSettings } = require('./agent-settings.cjs');
-const { createAgentRuntime, detectLocalClis } = require('./agent-runtime.cjs');
+const { createAgentRuntime, detectLocalClis, discoverCliModels } = require('./agent-runtime.cjs');
 
 let updates;
 let window, backend, origin, quitting = false, booting = false, cleanupDone = false;
@@ -191,6 +191,11 @@ ipcMain.handle('system-language', event => {
   if (!trusted(event)) throw Error('Forbidden');
   return app.getPreferredSystemLanguages()[0] || app.getLocale();
 });
+ipcMain.handle('clipboard-write', (event, text) => {
+  if (!trusted(event)) throw new Error('Forbidden');
+  clipboard.writeText(String(text ?? ''));
+  return true;
+});
 ipcMain.handle('retry-setup', event => { if (trusted(event)) void boot(); });
 const VALID_DRUM_MIX_NAMES = new Set([
   'China', 'Crash 1', 'Crash 2', 'Hi-Hat Open', 'Hi-Hat Closed',
@@ -219,7 +224,7 @@ ipcMain.handle('preferences-read', async event => {
       language: typeof raw.language === 'string' && VALID_LANGUAGE_CODES.has(raw.language) ? raw.language : undefined,
       theme: typeof raw.theme === 'string' && raw.theme.length <= 40 ? raw.theme : undefined,
       naturalSpacing: typeof raw.naturalSpacing === 'boolean' ? raw.naturalSpacing : undefined,
-      defaultRoute: ['auto', 'omr', 'adt'].includes(raw.defaultRoute) ? raw.defaultRoute : undefined,
+      defaultRoute: ['auto', 'omr', 'adt', 'ai'].includes(raw.defaultRoute) ? raw.defaultRoute : undefined,
       showDrumLabels: typeof raw.showDrumLabels === 'boolean' ? raw.showDrumLabels : undefined,
       barsPerRow: ['auto', '1', '2', '3', '4'].includes(raw.barsPerRow) ? raw.barsPerRow : undefined,
       cursorStep: ['sixteenth', 'beat', 'note'].includes(raw.cursorStep) ? raw.cursorStep : undefined,
@@ -241,7 +246,7 @@ ipcMain.handle('preferences-write', async (event, prefs) => {
   if (typeof prefs.language === 'string' && VALID_LANGUAGE_CODES.has(prefs.language)) next.language = prefs.language;
   if (typeof prefs.theme === 'string' && prefs.theme.length > 0 && prefs.theme.length <= 40) next.theme = prefs.theme;
   if (typeof prefs.naturalSpacing === 'boolean') next.naturalSpacing = prefs.naturalSpacing;
-  if (['auto', 'omr', 'adt'].includes(prefs.defaultRoute)) next.defaultRoute = prefs.defaultRoute;
+  if (['auto', 'omr', 'adt', 'ai'].includes(prefs.defaultRoute)) next.defaultRoute = prefs.defaultRoute;
   if (typeof prefs.showDrumLabels === 'boolean') next.showDrumLabels = prefs.showDrumLabels;
   if (['auto', '1', '2', '3', '4'].includes(prefs.barsPerRow)) next.barsPerRow = prefs.barsPerRow;
   if (['sixteenth', 'beat', 'note'].includes(prefs.cursorStep)) next.cursorStep = prefs.cursorStep;
@@ -358,6 +363,13 @@ ipcMain.handle('agent-detect-clis', event => {
   if (!trusted(event)) throw new Error('Forbidden');
   return detectLocalClis();
 });
+ipcMain.handle('agent-discover-cli-models', (event, payload) => {
+  if (!trusted(event)) throw new Error('Forbidden');
+  return discoverCliModels(payload?.preset, {
+    command: payload?.command,
+    forceRefresh: Boolean(payload?.refresh),
+  });
+});
 ipcMain.handle('agent-send', (event, payload) => {
   if (!trusted(event)) throw new Error('Forbidden');
   return agentRuntime.sendMessage(payload || {});
@@ -397,7 +409,7 @@ async function createWindow() {
   window.webContents.on('will-redirect', (event, url) => { if (!allowedUrl(url)) event.preventDefault(); });
   session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
     const reqUrl = details?.requestingUrl || contents.getURL();
-    callback(contents === window.webContents && ['media'].includes(permission) && allowedUrl(reqUrl));
+    callback(contents === window.webContents && ['media', 'clipboard-sanitized-write', 'clipboard-write'].includes(permission) && allowedUrl(reqUrl));
   });
   window.webContents.session.on('will-download', (_, item) => { item.setSaveDialogOptions({ defaultPath: join(app.getPath('documents'), item.getFilename()) }); });
   window.on('closed', () => {
