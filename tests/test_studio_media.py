@@ -194,7 +194,7 @@ def test_omr_media_processing_keeps_review_provenance_and_uses_the_printed_tempo
     tuplet = {"start": 4, "len": 4, "count": 3, "rows": ["Kick"],
               "hits": [{"slot": 1, "drums": {"Kick": 1}}]}
 
-    def recognize(_name, progress, allow_visual):
+    def recognize(_name, progress, allow_visual, **_kw):
         assert allow_visual
         progress(1, 1)
         return grid, 2, {"copiedBars": {2: 1}, "misalignedRows": [1], "rhythmBroken": [2],
@@ -224,6 +224,110 @@ def test_omr_media_processing_keeps_review_provenance_and_uses_the_printed_tempo
     assert studio.read_manifest(name)["reviewStatus"] == "pending"
     assert json.loads((folder / "beats.json").read_text())["bpm"] == 120
     assert video.exists()
+
+
+def test_pdf_omr_pipeline_saves_song_with_unresolved_bar_warnings(media, monkeypatch):
+    name = "PdfUnresolved"
+    folder = studio.song_dir(name)
+    folder.mkdir()
+    pdf_path = folder / "input.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4")
+    grid = [[0] * 32 for _ in studio.DRUMS]
+    grid[studio.DRUMS.index("Kick")][0] = 1
+    seen_skip = []
+    warning = "第 [2] 小节存在无法精确表示的音符，请对照原谱手动修订：Snare@4"
+
+    monkeypatch.setattr(studio, "render_pdf_pages", lambda *_a, **_k: [folder / "f0001.png"])
+
+    def fake_run(args, **_k):
+        (folder / "rows.json").write_text(
+            json.dumps([{"start": 1, "path": "", "ytop": 20, "ybot": 100, "sp": 10,
+                         "cells": [(0, 100, 1), (100, 200, 1)]}]),
+            encoding="utf-8",
+        )
+
+    monkeypatch.setattr(studio, "subprocess", SimpleNamespace(run=fake_run))
+    monkeypatch.setattr(
+        studio.omr_bars,
+        "build_grid",
+        lambda *_a, **_k: (
+            grid,
+            2,
+            {
+                "copiedBars": {},
+                "misalignedRows": [],
+                "rhythmBroken": [2],
+                "unresolvedBars": {"2": [("Snare", "4")]},
+                "warnings": [warning],
+                "barTuplets": {},
+            },
+        ),
+    )
+
+    def fake_open_hihat(_name, g, _total, bars_dir=None, *, skip_bars=()):
+        seen_skip.extend(skip_bars)
+        return g
+
+    monkeypatch.setattr(studio.omr_bars, "apply_open_hihat", fake_open_hihat)
+    studio.run_pdf_omr_pipeline(name, pdf_path)
+
+    assert studio.JOBS[name]["pct"] == 100
+    assert not studio.JOBS[name].get("error")
+    assert 2 in seen_skip
+    assert (folder / "omr_grid.json").exists()
+    assert (folder / "omr_manifest.json").exists()
+    saved = json.loads((folder / "omr_grid.json").read_text(encoding="utf-8"))
+    assert saved["unresolvedBars"] == {"2": [["Snare", "4"]]}
+    resp = media.get("/api/song", params={"name": name}).json()
+    assert resp["warnings"] == [warning]
+    assert resp["bars"][1]["rhythmBroken"] is True
+
+
+def test_save_persists_resolved_warnings_and_bar_rhythm_flags(media):
+    name = "ResolvedWarnings"
+    folder = studio.song_dir(name)
+    folder.mkdir()
+    grid = [[0] * 32 for _ in studio.DRUMS]
+    grid[studio.DRUMS.index("Kick")][0] = 1
+    grid[studio.DRUMS.index("Kick")][16] = 1
+    warning = "第 [2] 小节存在无法精确表示的音符，请对照原谱手动修订：Snare@4"
+    (folder / "omr_grid.json").write_text(
+        json.dumps({
+            "grid": grid,
+            "total": 2,
+            "drums": studio.DRUMS,
+            "source": "omr",
+            "rhythmBroken": [2],
+            "warnings": [warning],
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    studio.write_manifest(name, source="omr_studio", bars=2, reviewStatus="pending")
+
+    initial = media.get("/api/song", params={"name": name}).json()
+    assert initial["warnings"] == [warning]
+    assert initial["bars"][1]["rhythmBroken"] is True
+
+    save_resp = media.post("/api/save", json={
+        "name": name,
+        "grid": grid,
+        "total": 2,
+        "bpm": 120,
+        "offsetMs": 0,
+        "ts": 4,
+        "meter": [4, 4],
+        "barBpm": {},
+        "bars": [
+            {"imgBar": 1, "mr": 0, "ins": False, "rhythmBroken": False},
+            {"imgBar": 2, "mr": 0, "ins": False, "rhythmBroken": False},
+        ],
+        "warnings": [],
+    })
+    assert save_resp.status_code == 200 and save_resp.json()["ok"] is True
+
+    after = media.get("/api/song", params={"name": name}).json()
+    assert after["warnings"] == []
+    assert after["bars"][1]["rhythmBroken"] is False
 
 
 def test_adt_library_candidate_uses_pipeline_anchor_and_preserves_tempo_and_trim(media, monkeypatch):
@@ -333,3 +437,403 @@ def test_video_classifier_samples_center_frames_and_routes_chart_and_music(media
     monkeypatch.setattr(studio, "extract_audio", failed_extraction)
     studio.run_auto_pipeline("Route", video, 8)
     assert studio.JOBS["Route"]["error"] == "no audio track"
+
+
+def test_stem_waveforms_and_adt_cache_fallback(media, tmp_path):
+    import base64
+    import soundfile as sf
+
+    assert media.get("/api/stem-waveforms", params={"name": "../bad"}).status_code == 400
+    empty = media.get("/api/stem-waveforms", params={"name": "NoStems"}).json()
+    assert empty["stems"] == {} and empty["complete"] is False
+
+    sr = 1000
+    def write_wav(path, samples):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(str(path), np.asarray(samples, dtype=np.float32), sr)
+
+    # Song with direct music/<name>/drum_kit/ stems (0.2s silent, 0.2s loud).
+    name = "WaveSong"
+    kick_samples = np.concatenate([np.zeros(200), np.full(200, 0.5)])
+    snare_samples = np.concatenate([np.full(100, 0.25), np.zeros(300)])
+    write_wav(studio.drum_kit_dir(name) / "drums_(kick)_MDX23C.wav", kick_samples)
+    write_wav(studio.drum_kit_dir(name) / "drums_(snare)_MDX23C.wav", snare_samples)
+
+    resp = media.get("/api/stem-waveforms", params={"name": name, "rate": 100})
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["name"] == name
+    assert data["binsPerSecond"] == 100
+    assert data["complete"] is False
+    assert data["duration"] == pytest.approx(0.4, abs=0.01)
+    assert set(data["stems"].keys()) == {"kick", "snare"}
+
+    kick_bins = np.frombuffer(base64.b64decode(data["stems"]["kick"]), dtype=np.uint8)
+    snare_bins = np.frombuffer(base64.b64decode(data["stems"]["snare"]), dtype=np.uint8)
+    assert len(kick_bins) == 40
+    assert int(kick_bins[:18].max()) == 0
+    assert int(kick_bins[22:].min()) == 255
+    assert int(snare_bins[:8].min()) == 255
+    assert int(snare_bins[12:].max()) == 0
+
+    # ADT fallback: no music/<name>/drum_kit/, stems live under .cache/adt_studio/<name>/stems/<audio>/drum_kit/
+    adt_name = "AdtFallback"
+    adt_stems = tmp_path / ".cache" / "adt_studio" / adt_name / "stems" / "track"
+    write_wav(adt_stems / "drums.wav", kick_samples)
+    write_wav(adt_stems / "drum_kit" / "drums_(kick)_MDX23C.wav", kick_samples)
+    assert studio.stem_wav(adt_name, "kick") is not None
+    status = media.get("/api/stem-status", params={"name": adt_name}).json()
+    assert set(status["stems"]) == {"kick", "drums"}
+    assert media.get("/api/stem", params={"name": adt_name, "stem": "kick"}).status_code == 200
+    assert media.get("/api/stem", params={"name": adt_name, "stem": "drums"}).status_code == 200
+    adt_waves = media.get("/api/stem-waveforms", params={"name": adt_name, "rate": 100}).json()
+    assert set(adt_waves["stems"].keys()) == {"kick", "drums"}
+
+
+def test_delete_song_handles_pdf_uploads_dot_names_and_legacy_mp4(media, tmp_path):
+    name = "faint"
+    sdir = studio.song_dir(name)
+    sdir.mkdir(parents=True)
+    (sdir / "omr_grid.json").write_text('{"grid":[],"total":0,"drums":[]}', encoding="utf-8")
+    pdf_upload = tmp_path / ".cache" / "omr_uploads" / f"{name}.pdf"
+    pdf_upload.parent.mkdir(parents=True, exist_ok=True)
+    pdf_upload.write_bytes(b"%PDF-1.4")
+    frames = tmp_path / ".cache" / "omr" / name / "frames"
+    frames.mkdir(parents=True, exist_ok=True)
+    (frames / "p1.png").write_bytes(b"png")
+    omr_bars = tmp_path / ".cache" / "omr_bars" / name
+    omr_bars.mkdir(parents=True, exist_ok=True)
+    (omr_bars / "row1.png").write_bytes(b"png")
+    with studio.LOCK:
+        studio.JOBS[name] = {"stage": "done", "pct": 100}
+
+    assert any(item["name"] == name for item in media.get("/api/videos").json()["videos"])
+    assert name in studio._VIDEOS_SUMMARY_CACHE
+
+    res = media.post("/api/delete-song", json={"name": name})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["ok"] is True
+    assert not sdir.exists()
+    assert not pdf_upload.exists()
+    assert not (tmp_path / ".cache" / "omr" / name).exists()
+    assert not omr_bars.exists()
+    assert name not in studio.JOBS
+    assert name not in studio._VIDEOS_SUMMARY_CACHE
+    assert not any(item["name"] == name for item in media.get("/api/videos").json()["videos"])
+
+    dot_name = "01. Faint"
+    dot_dir = studio.song_dir(dot_name)
+    dot_dir.mkdir(parents=True)
+    (dot_dir / "omr_grid.json").write_text('{"grid":[],"total":0,"drums":[]}', encoding="utf-8")
+    dot_res = media.post("/api/delete-song", json={"name": dot_name})
+    assert dot_res.status_code == 200
+    assert dot_res.json()["ok"] is True
+    assert not dot_dir.exists()
+
+    legacy_mp4 = studio.root_video("LegacyClip")
+    legacy_mp4.write_bytes(b"mp4")
+    legacy_res = media.post("/api/delete-song", json={"name": "LegacyClip.mp4"})
+    assert legacy_res.status_code == 200
+    assert legacy_res.json()["ok"] is True
+    assert not legacy_mp4.exists()
+
+
+def test_delete_song_retries_windows_locks_and_reports_persistent_errors(media, tmp_path, monkeypatch):
+    import shutil
+    import time
+
+    real_rmtree = shutil.rmtree
+    monkeypatch.setattr(time, "sleep", lambda _secs: None)
+
+    locked_once = "LockedOnce"
+    once_dir = studio.song_dir(locked_once)
+    once_dir.mkdir(parents=True)
+    (once_dir / "omr_grid.json").write_text('{"grid":[],"total":0,"drums":[]}', encoding="utf-8")
+    attempts = {"count": 0}
+
+    def flaky_rmtree(path, *args, **kwargs):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            err = PermissionError(13, "sharing violation", str(path))
+            err.winerror = 32
+            raise err
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", flaky_rmtree)
+    res = media.post("/api/delete-song", json={"name": locked_once})
+    assert res.status_code == 200
+    assert res.json()["ok"] is True
+    assert attempts["count"] == 2
+    assert not once_dir.exists()
+
+    always_locked = "AlwaysLocked"
+    locked_dir = studio.song_dir(always_locked)
+    locked_dir.mkdir(parents=True)
+    (locked_dir / "omr_grid.json").write_text('{"grid":[],"total":0,"drums":[]}', encoding="utf-8")
+
+    def denied_rmtree(path, *args, **kwargs):
+        err = PermissionError(13, "access denied", str(path))
+        err.winerror = 5
+        raise err
+
+    monkeypatch.setattr(shutil, "rmtree", denied_rmtree)
+    fail_res = media.post("/api/delete-song", json={"name": always_locked})
+    assert fail_res.status_code == 500
+    body = fail_res.json()
+    assert body["ok"] is False
+    assert body["errors"]
+    assert "AlwaysLocked" in body["error"]
+
+
+def test_cancel_job_stops_pdf_omr_pipeline_and_clears_running_status(media, tmp_path, monkeypatch):
+    import threading
+    import time
+    from scripts import omr_bars
+
+    # 1. Basic cancel endpoint removes active job and blocks late status updates
+    name = "CancelPdf"
+    ctrl = studio._begin_job(name)
+    studio.set_status(name, "渲染 PDF 页面…", 10)
+    assert name in studio.JOBS
+    res = media.post("/api/cancel-job", json={"name": name})
+    assert res.status_code == 200
+    assert res.json() == {"ok": True, "cancelled": True, "name": name}
+    assert name not in studio.JOBS
+    studio.set_status(name, "late update", 50)
+    assert name not in studio.JOBS
+    assert not any(v["name"] == name for v in media.get("/api/videos").json()["videos"])
+    studio._end_job(name, ctrl)
+
+    # 2. Cancelling mid-flight PDF OMR pipeline aborts cleanly without writing omr_grid.json
+    mid_name = "MidCancelPdf"
+    pdf_path = tmp_path / "sample.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4")
+    sdir = studio.song_dir(mid_name)
+    sdir.mkdir(parents=True, exist_ok=True)
+    (sdir / "rows.json").write_text('[{"start":1,"path":"r1.png","cells":[[0,10,1]]}]', encoding="utf-8")
+
+    monkeypatch.setattr(studio, "render_pdf_pages", lambda _p, _f, **_kw: [tmp_path / "f0001.png"])
+
+    def fake_subproc(cmd, *, name, ctrl=None, **_kw):
+        return None
+
+    real_run_subproc = studio._run_cancellable_subprocess
+    monkeypatch.setattr(studio, "_run_cancellable_subprocess", fake_subproc)
+    entered = threading.Event()
+    finished = threading.Event()
+
+    def blocking_build_grid(_song, progress=None, cancel_event=None, proc_hooks=None):
+        entered.set()
+        while not cancel_event.is_set():
+            time.sleep(0.02)
+        raise studio.omr_bars.JobCancelled()
+
+    real_build_grid = studio.omr_bars.build_grid
+    monkeypatch.setattr(studio.omr_bars, "build_grid", blocking_build_grid)
+    studio._begin_job(mid_name)
+    studio.set_status(mid_name, "排队中（PDF OMR）", 1)
+
+    def runner():
+        studio.run_pdf_omr_pipeline(mid_name, pdf_path)
+        finished.set()
+
+    t = threading.Thread(target=runner, daemon=True)
+    t.start()
+    assert entered.wait(timeout=3)
+    cancel_res = media.post("/api/cancel-job", json={"name": mid_name})
+    assert cancel_res.status_code == 200
+    assert cancel_res.json()["cancelled"] is True
+    assert finished.wait(timeout=3)
+    assert not (sdir / "omr_grid.json").exists()
+    assert mid_name not in studio.JOBS
+
+    # 3. _run_cancellable_subprocess terminates an active child process quickly
+    sub_name = "SubCancel"
+    sub_ctrl = studio._begin_job(sub_name)
+    t0 = time.monotonic()
+
+    def trigger_cancel():
+        time.sleep(0.15)
+        sub_ctrl["event"].set()
+
+    threading.Thread(target=trigger_cancel, daemon=True).start()
+    with pytest.raises(studio.JobCancelled):
+        real_run_subproc(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            name=sub_name,
+            ctrl=sub_ctrl,
+        )
+    assert time.monotonic() - t0 < 3.0
+    studio._end_job(sub_name, sub_ctrl)
+
+    # 4. omr_bars.build_grid exits immediately with JobCancelled when cancel_event is set
+    ev = threading.Event()
+    ev.set()
+    with pytest.raises(studio.omr_bars.JobCancelled):
+        real_build_grid(
+            "AnySong",
+            rows_override=[{"start": 1, "path": str(tmp_path / "missing.png"), "cells": [[0, 10, 1]]}],
+            cache_dir=tmp_path / "cache",
+            cancel_event=ev,
+        )
+
+
+def test_upload_validates_extension_respects_custom_name_and_blocks_overwrite_without_replace(media, tmp_path, monkeypatch):
+    queued = []
+    monkeypatch.setattr(
+        studio,
+        "start_media_pipeline",
+        lambda name, mp4_path, step=8.0, route="auto", trim_to_drums=False: queued.append((name, route, step)) or route,
+    )
+    monkeypatch.setattr(studio, "_ingest_audio_upload", lambda name, suffix, data: queued.append((name, "audio", suffix)))
+    monkeypatch.setattr(studio, "run_pdf_omr_pipeline", lambda name, pdf_path: queued.append((name, "pdf", str(pdf_path))))
+
+    # Unsupported extensions must return 400 (never silently saved as .mp4)
+    for bad_name in ("sheet.png", "notes.txt"):
+        r_bad = media.post("/api/upload", files={"file": (bad_name, b"bytes")})
+        assert r_bad.status_code == 400, bad_name
+
+    # Custom name respected for video upload
+    r_custom = media.post(
+        "/api/upload",
+        data={"step": "8", "route": "omr", "name": "CustomVideo"},
+        files={"file": ("clip.mp4", b"mp4-bytes", "video/mp4")},
+    )
+    assert r_custom.status_code == 200, r_custom.text
+    assert r_custom.json()["name"] == "CustomVideo"
+    assert ("CustomVideo", "omr", 8.0) in queued
+
+    # Existing song conflict returns 409 unless replace=true
+    existing = studio.song_dir("ExistingSong")
+    existing.mkdir(parents=True, exist_ok=True)
+    (existing / "omr_grid.json").write_text('{"grid":[],"total":0,"drums":[]}', encoding="utf-8")
+
+    r_conflict = media.post(
+        "/api/upload",
+        data={"step": "8", "route": "auto"},
+        files={"file": ("ExistingSong.mp3", b"mp3-bytes", "audio/mpeg")},
+    )
+    assert r_conflict.status_code == 409
+    assert r_conflict.json().get("conflict") is True
+
+    r_named_conflict = media.post(
+        "/api/upload",
+        data={"step": "8", "route": "auto", "name": "ExistingSong"},
+        files={"file": ("other.mp3", b"mp3-bytes", "audio/mpeg")},
+    )
+    assert r_named_conflict.status_code == 409
+    assert r_named_conflict.json().get("conflict") is True
+
+    r_replace = media.post(
+        "/api/upload",
+        data={"step": "8", "route": "auto", "name": "ExistingSong", "replace": "true"},
+        files={"file": ("other.mp3", b"mp3-bytes", "audio/mpeg")},
+    )
+    assert r_replace.status_code == 200, r_replace.text
+    assert r_replace.json()["name"] == "ExistingSong"
+
+
+def test_fetch_url_allows_blank_name_and_cancel_releases_fetch_lock(media, tmp_path, monkeypatch):
+    import threading
+    from scripts.studio import fetch as fetch_mod
+
+    with fetch_mod.FETCH_LOCK:
+        fetch_mod.FETCH_STATE["active"] = False
+        fetch_mod.FETCH_STATE["last"] = 0.0
+        fetch_mod.FETCH_STATE["name"] = None
+
+    calls = []
+    done = threading.Event()
+
+    def fake_run_fetch(url, name, platform=None, route="auto", step=8.0):
+        calls.append((url, name, platform, route, step))
+        with fetch_mod.FETCH_LOCK:
+            fetch_mod.FETCH_STATE["active"] = False
+            fetch_mod.FETCH_STATE["name"] = None
+            fetch_mod.FETCH_STATE["last"] = 0.0
+        done.set()
+
+    monkeypatch.setattr(studio, "run_fetch", fake_run_fetch)
+    monkeypatch.setattr(fetch_mod, "resolve_video_title", lambda *_a, **_kw: None)
+
+    r_bili = media.post(
+        "/api/fetch-url",
+        json={"url": "https://www.bilibili.com/video/BV1xx411c7mD", "name": "", "route": "omr"},
+    )
+    assert r_bili.status_code == 200, r_bili.text
+    assert "BV1xx411c7mD" in r_bili.json()["name"]
+    assert r_bili.json()["route"] == "omr"
+    assert done.wait(2.0)
+
+    done.clear()
+    with fetch_mod.FETCH_LOCK:
+        fetch_mod.FETCH_STATE["last"] = 0.0
+    r_yt = media.post(
+        "/api/fetch-url",
+        json={"url": "https://youtu.be/dQw4w9WgXcQ", "name": "   ", "route": "adt"},
+    )
+    assert r_yt.status_code == 200, r_yt.text
+    assert "dQw4w9WgXcQ" in r_yt.json()["name"]
+    assert r_yt.json()["route"] == "adt"
+    assert done.wait(2.0)
+
+    # Cancelling an active fetch releases FETCH_STATE immediately (no 429 on retry)
+    ctrl = studio._begin_job("FetchingSong")
+    studio.set_status("FetchingSong", "下载视频中…", 20)
+    with fetch_mod.FETCH_LOCK:
+        fetch_mod.FETCH_STATE["active"] = True
+        fetch_mod.FETCH_STATE["name"] = "FetchingSong"
+        fetch_mod.FETCH_STATE["last"] = 9999999999.0
+
+    r_cancel = media.post("/api/cancel-job", json={"name": "FetchingSong"})
+    assert r_cancel.status_code == 200
+    assert fetch_mod.FETCH_STATE["active"] is False
+    assert fetch_mod.FETCH_STATE["last"] == 0.0
+    studio._end_job("FetchingSong", ctrl)
+
+    done.clear()
+    r_retry = media.post(
+        "/api/fetch-url",
+        json={"url": "https://www.bilibili.com/video/BV1yy411c7mE", "name": "RetrySong", "route": "auto"},
+    )
+    assert r_retry.status_code == 200, r_retry.text
+    assert done.wait(2.0)
+
+
+def test_fetch_http_download_and_ytdlp_cancel_promptly(media, tmp_path, monkeypatch):
+    import threading
+    import time
+    from scripts.studio import fetch as fetch_mod
+
+    name = "YtCancelSong"
+    ctrl = studio._begin_job(name)
+    monkeypatch.setattr(
+        fetch_mod,
+        "ytdlp_command",
+        lambda *_a, **_k: [sys.executable, "-c", "import time; time.sleep(30)"],
+    )
+
+    t0 = time.monotonic()
+
+    def trigger_cancel():
+        time.sleep(0.2)
+        media.post("/api/cancel-job", json={"name": name})
+
+    t = threading.Thread(target=trigger_cancel, daemon=True)
+    t.start()
+    with pytest.raises(studio.JobCancelled):
+        fetch_mod.ytdlp_fetch_once(
+            "https://www.bilibili.com/video/BV1xx411c7mD",
+            name,
+            str(tmp_path / "x.%(ext)s"),
+            tmp_path / "x.mp4",
+            [],
+            "bilibili",
+            tmp_path,
+            studio.set_status,
+            studio=studio,
+        )
+    assert time.monotonic() - t0 < 3.0
+    t.join(timeout=3.0)
+    studio._end_job(name, ctrl)

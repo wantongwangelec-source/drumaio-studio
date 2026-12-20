@@ -11,8 +11,8 @@ const HEIGHT = 1080;
 const LEFT = Math.round(WIDTH * 0.035);
 const SCORE_WIDTH = WIDTH - LEFT * 2;
 const SCALE = SCORE_WIDTH / SCORE_SYSTEM_WIDTH;
-// Mild vertical compaction (~12.5%) keeps notation crisp without distortion while fitting 6 complete stave rows in 1080p.
-const VERTICAL_ASPECT = 0.875;
+// Preserve true 1:1 notation aspect ratio so noteheads and open hi-hat circles are never squashed.
+const VERTICAL_ASPECT = 1;
 const STAVE_HEIGHT = Math.round(SCORE_SYSTEM_HEIGHT * SCALE * VERTICAL_ASPECT);
 const ROW_HEIGHT = Math.round(STAVE_HEIGHT * 1.03);
 const CURSOR_WIDTH = Math.round(WIDTH / 82);
@@ -38,7 +38,7 @@ export function scoreVideoMimeType(): string | undefined {
     "video/webm;codecs=vp8,opus", "video/webm"].find((type) => MediaRecorder.isTypeSupported(type));
 }
 
-type ScoreImage = { image: HTMLImageElement; metrics: BarNotationMetrics[] };
+type ScoreImage = { image: HTMLImageElement; metrics: BarNotationMetrics[]; viewHeight: number };
 
 async function rasterizeSvg(host: HTMLElement, font: string): Promise<HTMLImageElement> {
   const svg = host.querySelector("svg");
@@ -68,13 +68,14 @@ export async function recordScoreVideo(options: {
   mix: PerformanceMix;
   mimeType: string;
   signal: AbortSignal;
+  audioContext?: AudioContext;
 }): Promise<{ stop: () => void; result: Promise<Blob> }> {
   const { canvas, song, systems, naturalSpacing, legend, position, stem, mix, mimeType, signal } = options;
   canvas.width = WIDTH;
   canvas.height = HEIGHT;
   const painter = canvas.getContext("2d", { alpha: false });
   if (!painter) throw new Error("Canvas unavailable");
-  const context = new AudioContext();
+  const context = options.audioContext ?? new AudioContext();
   let video: MediaStream | undefined;
   const audio = context.createMediaStreamDestination();
   const bus = context.createGain();
@@ -117,7 +118,10 @@ export async function recordScoreVideo(options: {
       const metrics = renderScoreSystem(host, systems[index], song.drums, {
         width: SCORE_SYSTEM_WIDTH, height: SCORE_SYSTEM_HEIGHT, spacingMode: naturalSpacing ? "natural" : "grid",
       });
-      rows.set(index, { image: await rasterizeSvg(host, font), metrics });
+      const svg = host.querySelector("svg");
+      const viewBoxHeight = Number(svg?.getAttribute("viewBox")?.trim().split(/\s+/)[3]);
+      const viewHeight = Number.isFinite(viewBoxHeight) && viewBoxHeight > 0 ? viewBoxHeight : SCORE_SYSTEM_HEIGHT;
+      rows.set(index, { image: await rasterizeSvg(host, font), metrics, viewHeight });
     };
     const legendImage = legend.length ? await (async () => {
       const host = document.createElement("div");
@@ -183,12 +187,13 @@ export async function recordScoreVideo(options: {
         if (top >= HEIGHT) break;
         const row = rows.get(ri);
         if (!row) continue;
-        painter.drawImage(row.image, LEFT, top, SCORE_WIDTH, STAVE_HEIGHT);
+        const drawHeight = row.viewHeight * SCALE;
+        painter.drawImage(row.image, LEFT, top, SCORE_WIDTH, drawHeight);
         if (ri !== activeRow) continue;
         const index = system.findIndex(({ startBar, endBar }) => barIndex >= startBar && barIndex <= endBar);
         const x = scoreCursorX(system[index], row.metrics[index], barIndex, cellIndex + cellFraction);
         painter.fillStyle = `rgba(${SCORE_CURSOR_RGB}, 0.5)`;
-        painter.fillRect(LEFT + x * SCALE - CURSOR_WIDTH / 2, top, CURSOR_WIDTH, STAVE_HEIGHT);
+        painter.fillRect(LEFT + x * SCALE - CURSOR_WIDTH / 2, top, CURSOR_WIDTH, drawHeight);
       }
     };
 
@@ -228,6 +233,7 @@ export async function recordScoreVideo(options: {
       requireBacking: true,
       beforeStart: () => {
         signal.throwIfAborted();
+        if (context.state === "suspended") void context.resume().catch(() => {});
         recorder.start(1000);
         signal.addEventListener("abort", stop, { once: true });
       },

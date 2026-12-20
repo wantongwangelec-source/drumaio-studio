@@ -1,6 +1,7 @@
 """Video URL fetchers (Bilibili direct API, SnapAny, yt-dlp) with rate control."""
 import hashlib
 import hmac
+import inspect
 import json
 import os
 import re
@@ -23,8 +24,18 @@ BILI_VIEW_API = "https://api.bilibili.com/x/web-interface/view"
 BILI_PLAY_API = "https://api.bilibili.com/x/player/playurl"
 
 FETCH_LOCK = threading.Lock()
-FETCH_STATE = {"active": False, "last": 0.0}
+FETCH_STATE = {"active": False, "last": 0.0, "name": None}
 FETCH_MIN_INTERVAL = 8.0
+
+
+def _call_with_optional_studio(fn, *args, studio=None, **kwargs):
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "studio" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        kwargs["studio"] = studio
+    return fn(*args, **kwargs)
 
 
 def video_platform(url):
@@ -85,7 +96,9 @@ def snapany_resolve(url):
     return m.get("resource_url"), None
 
 
-def http_download(media_url, dst, name, label, set_status):
+def http_download(media_url, dst, name, label, set_status, check_cancel=None):
+    if check_cancel:
+        check_cancel(name)
     req = urllib.request.Request(
         media_url,
         headers={"User-Agent": BILI_UA, "Referer": "https://www.bilibili.com/"},
@@ -94,6 +107,8 @@ def http_download(media_url, dst, name, label, set_status):
         total = int(r.headers.get("Content-Length") or 0)
         got = 0
         while True:
+            if check_cancel:
+                check_cancel(name)
             chunk = r.read(262144)
             if not chunk:
                 break
@@ -103,8 +118,12 @@ def http_download(media_url, dst, name, label, set_status):
                 set_status(name, label, min(95, 5 + int(got / total * 90)))
 
 
-def snapany_fetch(url, name, out, root, set_status):
+def snapany_fetch(url, name, out, root, set_status, studio=None):
+    check_cancel = getattr(studio, "check_job_cancelled", None)
+    cancelled_exc = getattr(studio, "JobCancelled", None)
     try:
+        if check_cancel:
+            check_cancel(name)
         set_status(name, "解析视频…（snapany）", 5)
         video_url, audio_url = snapany_resolve(url)
         if not video_url:
@@ -112,14 +131,21 @@ def snapany_fetch(url, name, out, root, set_status):
         if audio_url:
             vtmp = out.with_name(f"{out.stem}.v.mp4")
             atmp = out.with_name(f"{out.stem}.a.m4a")
-            http_download(video_url, vtmp, name, "下载视频中（snapany）", set_status)
-            http_download(audio_url, atmp, name, "下载音频中（snapany）", set_status)
+            if check_cancel:
+                http_download(video_url, vtmp, name, "下载视频中（snapany）", set_status, check_cancel=check_cancel)
+                http_download(audio_url, atmp, name, "下载音频中（snapany）", set_status, check_cancel=check_cancel)
+            else:
+                http_download(video_url, vtmp, name, "下载视频中（snapany）", set_status)
+                http_download(audio_url, atmp, name, "下载音频中（snapany）", set_status)
+            if check_cancel:
+                check_cancel(name)
             set_status(name, "合并音视频…", 97)
             part = out.with_name(f"{out.stem}.part.mp4")
-            subprocess.run(
-                ["ffmpeg", "-v", "error", "-y", "-i", str(vtmp), "-i", str(atmp), "-c", "copy", str(part)],
-                cwd=root, check=True,
-            )
+            cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(vtmp), "-i", str(atmp), "-c", "copy", str(part)]
+            if studio is not None and hasattr(studio, "_run_cancellable_subprocess"):
+                studio._run_cancellable_subprocess(cmd, name=name, cwd=root, check=True)
+            else:
+                subprocess.run(cmd, cwd=root, check=True)
             os.replace(part, out)
             for t in (vtmp, atmp):
                 try:
@@ -128,10 +154,15 @@ def snapany_fetch(url, name, out, root, set_status):
                     pass
         else:
             part = out.with_name(f"{out.stem}.part.mp4")
-            http_download(video_url, part, name, "下载视频中（snapany）", set_status)
+            if check_cancel:
+                http_download(video_url, part, name, "下载视频中（snapany）", set_status, check_cancel=check_cancel)
+            else:
+                http_download(video_url, part, name, "下载视频中（snapany）", set_status)
             os.replace(part, out)
         return out.exists() and out.stat().st_size > 0
-    except Exception:
+    except Exception as e:
+        if cancelled_exc and isinstance(e, cancelled_exc):
+            raise
         return False
 
 
@@ -155,7 +186,12 @@ def ytdlp_command(url, tmpl, cookie, platform, client=None):
     return cmd
 
 
-def ytdlp_fetch_once(url, name, tmpl, out, cookie, platform, root, set_status, client=None):
+def ytdlp_fetch_once(url, name, tmpl, out, cookie, platform, root, set_status, client=None, studio=None):
+    check_cancel = getattr(studio, "check_job_cancelled", None)
+    cancelled_exc = getattr(studio, "JobCancelled", None)
+    kill_tree = getattr(studio, "_kill_process_tree", None)
+    if check_cancel:
+        check_cancel(name)
     site = "YouTube" if platform == "youtube" else "Bilibili"
     label = f"下载视频中（{site}{' cookies' if cookie else ''}）"
     set_status(name, "解析视频…" + ("（cookies）" if cookie else ""), 5)
@@ -164,13 +200,39 @@ def ytdlp_fetch_once(url, name, tmpl, out, cookie, platform, root, set_status, c
         cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="ignore",
     )
-    for line in proc.stdout:
-        m = re.search(r"\[download\]\s+([0-9.]+)%", line)
-        if m:
-            set_status(name, label, min(95, 5 + int(float(m.group(1)) * 0.9)))
-        elif "[Merger]" in line or "Merging" in line:
-            set_status(name, "合并音视频…", 97)
-    proc.wait()
+    unregister = None
+    if studio is not None and hasattr(studio, "_ensure_job_control") and hasattr(studio, "_proc_hooks"):
+        ctrl = studio._ensure_job_control(name)
+        register, unregister = studio._proc_hooks(ctrl)
+        register(proc)
+    try:
+        if check_cancel:
+            check_cancel(name)
+        for line in proc.stdout:
+            if check_cancel:
+                check_cancel(name)
+            m = re.search(r"\[download\]\s+([0-9.]+)%", line)
+            if m:
+                set_status(name, label, min(95, 5 + int(float(m.group(1)) * 0.9)))
+            elif "[Merger]" in line or "Merging" in line:
+                set_status(name, "合并音视频…", 97)
+        proc.wait()
+        if check_cancel:
+            check_cancel(name)
+    except Exception as e:
+        if cancelled_exc and isinstance(e, cancelled_exc):
+            if kill_tree:
+                kill_tree(proc)
+            else:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+            raise
+        raise
+    finally:
+        if unregister:
+            unregister(proc)
     if not out.exists():
         stage_dir = out.parent
         cands = [p for p in stage_dir.glob(name + ".*") if p.suffix != ".mp4"]
@@ -179,13 +241,17 @@ def ytdlp_fetch_once(url, name, tmpl, out, cookie, platform, root, set_status, c
     return out.exists()
 
 
-def ytdlp_fetch(url, name, tmpl, out, cookie, platform, root, set_status):
+def ytdlp_fetch(url, name, tmpl, out, cookie, platform, root, set_status, studio=None):
     if platform == "youtube":
         for client in ("web_embedded", "mweb", None):
-            if ytdlp_fetch_once(url, name, tmpl, out, cookie, platform, root, set_status, client):
+            if _call_with_optional_studio(
+                ytdlp_fetch_once, url, name, tmpl, out, cookie, platform, root, set_status, client, studio=studio
+            ):
                 return True
         return False
-    return ytdlp_fetch_once(url, name, tmpl, out, cookie, platform, root, set_status)
+    return _call_with_optional_studio(
+        ytdlp_fetch_once, url, name, tmpl, out, cookie, platform, root, set_status, studio=studio
+    )
 
 
 def bili_page_part(url):
@@ -323,8 +389,12 @@ def bili_api(api, params, sessdata=None):
     return json.loads(urllib.request.urlopen(req, timeout=30).read().decode("utf-8"))
 
 
-def bilibili_fetch(url, name, out, root, set_status):
+def bilibili_fetch(url, name, out, root, set_status, studio=None):
+    check_cancel = getattr(studio, "check_job_cancelled", None)
+    cancelled_exc = getattr(studio, "JobCancelled", None)
     try:
+        if check_cancel:
+            check_cancel(name)
         set_status(name, "解析视频…（B站直连）", 5)
         vid = bilibili_video_id(url)
         if not vid:
@@ -359,14 +429,21 @@ def bilibili_fetch(url, name, out, root, set_status):
             if audio_url:
                 vtmp = out.with_name(f"{out.stem}.v.mp4")
                 atmp = out.with_name(f"{out.stem}.a.m4a")
-                http_download(video_url, vtmp, name, "下载视频中（B站直连）", set_status)
-                http_download(audio_url, atmp, name, "下载音频中（B站直连）", set_status)
+                if check_cancel:
+                    http_download(video_url, vtmp, name, "下载视频中（B站直连）", set_status, check_cancel=check_cancel)
+                    http_download(audio_url, atmp, name, "下载音频中（B站直连）", set_status, check_cancel=check_cancel)
+                else:
+                    http_download(video_url, vtmp, name, "下载视频中（B站直连）", set_status)
+                    http_download(audio_url, atmp, name, "下载音频中（B站直连）", set_status)
+                if check_cancel:
+                    check_cancel(name)
                 set_status(name, "合并音视频…", 97)
                 part = out.with_name(f"{out.stem}.part.mp4")
-                subprocess.run(
-                    ["ffmpeg", "-v", "error", "-y", "-i", str(vtmp), "-i", str(atmp), "-c", "copy", str(part)],
-                    cwd=root, check=True,
-                )
+                cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(vtmp), "-i", str(atmp), "-c", "copy", str(part)]
+                if studio is not None and hasattr(studio, "_run_cancellable_subprocess"):
+                    studio._run_cancellable_subprocess(cmd, name=name, cwd=root, check=True)
+                else:
+                    subprocess.run(cmd, cwd=root, check=True)
                 os.replace(part, out)
                 for t in (vtmp, atmp):
                     try:
@@ -375,17 +452,25 @@ def bilibili_fetch(url, name, out, root, set_status):
                         pass
             else:
                 part = out.with_name(f"{out.stem}.part.mp4")
-                http_download(video_url, part, name, "下载视频中（B站直连）", set_status)
+                if check_cancel:
+                    http_download(video_url, part, name, "下载视频中（B站直连）", set_status, check_cancel=check_cancel)
+                else:
+                    http_download(video_url, part, name, "下载视频中（B站直连）", set_status)
                 os.replace(part, out)
             return out.exists() and out.stat().st_size > 0
         durl = data.get("durl")
         if durl:
             part = out.with_name(f"{out.stem}.part.mp4")
-            http_download(durl[0]["url"], part, name, "下载视频中（B站直连）", set_status)
+            if check_cancel:
+                http_download(durl[0]["url"], part, name, "下载视频中（B站直连）", set_status, check_cancel=check_cancel)
+            else:
+                http_download(durl[0]["url"], part, name, "下载视频中（B站直连）", set_status)
             os.replace(part, out)
             return out.exists() and out.stat().st_size > 0
         return False
-    except Exception:
+    except Exception as e:
+        if cancelled_exc and isinstance(e, cancelled_exc):
+            raise
         return False
 
 
@@ -408,6 +493,9 @@ def run_fetch(url, name, studio, platform=None, route="auto", step=8.0):
             except OSError:
                 pass
 
+    check_cancel = getattr(studio, "check_job_cancelled", None)
+    cancelled_exc = getattr(studio, "JobCancelled", None)
+    cancelled = False
     try:
         cookie_name = "youtube_cookies.txt" if platform == "youtube" else "bili_cookies.txt"
         ck = next(
@@ -415,18 +503,32 @@ def run_fetch(url, name, studio, platform=None, route="auto", step=8.0):
             None,
         )
         ok = False
+        if check_cancel:
+            check_cancel(name)
         if platform == "bilibili":
             clean()
-            ok = bilibili_fetch(url, name, staged_out, root, set_status)
+            ok = _call_with_optional_studio(bilibili_fetch, url, name, staged_out, root, set_status, studio=studio)
+        if check_cancel:
+            check_cancel(name)
         if not ok and ck:
             clean()
-            ok = ytdlp_fetch(url, name, tmpl, staged_out, ["--cookies", str(ck)], platform, root, set_status)
+            ok = _call_with_optional_studio(
+                ytdlp_fetch, url, name, tmpl, staged_out, ["--cookies", str(ck)], platform, root, set_status, studio=studio
+            )
+        if check_cancel:
+            check_cancel(name)
         if not ok and platform == "bilibili":
             clean()
-            ok = snapany_fetch(url, name, staged_out, root, set_status)
+            ok = _call_with_optional_studio(snapany_fetch, url, name, staged_out, root, set_status, studio=studio)
+        if check_cancel:
+            check_cancel(name)
         if not ok:
             clean()
-            ok = ytdlp_fetch(url, name, tmpl, staged_out, [], platform, root, set_status)
+            ok = _call_with_optional_studio(
+                ytdlp_fetch, url, name, tmpl, staged_out, [], platform, root, set_status, studio=studio
+            )
+        if check_cancel:
+            check_cancel(name)
         if not ok or not staged_out.exists():
             engines = "B站直连 / snapany / yt-dlp" if platform == "bilibili" else "yt-dlp"
             raise RuntimeError(f"下载失败（{engines} 未成功）")
@@ -450,9 +552,17 @@ def run_fetch(url, name, studio, platform=None, route="auto", step=8.0):
         else:
             threading.Thread(target=studio.run_auto_pipeline, args=(name, mp4, step), daemon=True).start()
     except Exception as e:
+        if cancelled_exc and isinstance(e, cancelled_exc):
+            cancelled = True
+            with getattr(studio, "LOCK", threading.Lock()):
+                getattr(studio, "JOBS", {}).pop(name, None)
+            return
         set_status(name, "下载失败", 100, error=str(e))
     finally:
         clean()
         with FETCH_LOCK:
-            FETCH_STATE["active"] = False
-            FETCH_STATE["last"] = time.time()
+            if FETCH_STATE.get("name") in (None, name):
+                FETCH_STATE["active"] = False
+                FETCH_STATE["name"] = None
+                if not cancelled:
+                    FETCH_STATE["last"] = time.time()

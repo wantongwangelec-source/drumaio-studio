@@ -978,7 +978,7 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
       fireEvent.click(within(videoDialog).getByRole("button", { name: /Close|关闭/ }));
       fireEvent.click(firstAudition);
 
-      // Mouse-wheel fine tuning on #bpmIn (120 -> 121 -> 126) and #offIn (-150 -> -140 -> -190)
+      // Mouse-wheel fine tuning on #bpmIn (120 -> 121 -> 126) and drum offset #offIn (150 -> 160 -> 110)
       const bpmIn = container.querySelector("#bpmIn") as HTMLInputElement;
       fireEvent.wheel(bpmIn, { deltaY: -100 });
       expect(Number(bpmIn.value)).toBe(121);
@@ -987,9 +987,9 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
 
       const offIn = container.querySelector("#offIn") as HTMLInputElement;
       fireEvent.wheel(offIn, { deltaY: -100 });
-      expect(Number(offIn.value)).toBe(-140);
+      expect(Number(offIn.value)).toBe(160);
       fireEvent.wheel(offIn, { deltaY: 100, shiftKey: true });
-      expect(Number(offIn.value)).toBe(-190);
+      expect(Number(offIn.value)).toBe(110);
     } finally {
       startSpy.mockRestore();
       stopSpy.mockRestore();
@@ -1224,18 +1224,18 @@ describe("Narrow-viewport chrome alignment with Drummer header & transport", () 
     expect(children[children.length - 1]).toHaveAttribute("data-toolbar-id", "transport");
   });
 
-  it("cycles both volume readouts through Drummer presets and shows Shuffle without brackets", () => {
+  it("cycles both volume readouts through Drummer presets and omits the redundant Shuffle badge", () => {
     const onDrumVolChange = vi.fn();
     const onBgmVolChange = vi.fn();
-    const { getByRole, getByText, queryByText } = renderToolbar({
+    const { container, getByRole, queryByText } = renderToolbar({
       drumVol: 1, bgmVol: 0.3, grooveFeel: "shuffle-8", onDrumVolChange, onBgmVolChange,
     });
     fireEvent.click(getByRole("button", { name: /drum volume.*100%/i }));
     fireEvent.click(getByRole("button", { name: /backing track volume.*30%/i }));
     expect(onDrumVolChange).toHaveBeenCalledWith(0);
     expect(onBgmVolChange).toHaveBeenCalledWith(0.5);
-    expect(getByText("Shuffle 𝅘𝅥𝅮𝅘𝅥𝅮=𝅘𝅥𝅘𝅥𝅮")).toBeVisible();
-    expect(queryByText("[Shuffle 𝅘𝅥𝅮𝅘𝅥𝅮=𝅘𝅥𝅘𝅥𝅮]")).toBeNull();
+    expect((container.querySelector("#grooveFeel") as HTMLSelectElement).value).toBe("shuffle-8");
+    expect(queryByText(/Shuffle 𝅘𝅥𝅮𝅘𝅥𝅮=𝅘𝅥𝅘𝅥𝅮/)).toBeNull();
   });
 
   it("toggles drum and backing mute independently and restores their last audible levels", () => {
@@ -2030,9 +2030,9 @@ describe("Home hub, header trimming & export split button", () => {
 
       fireEvent.click(baseElement.querySelector("#fetchBtn")!);
       const status = baseElement.querySelector('#workbenchStatusBar [role="status"]') as HTMLElement;
-      // Still a modal (the user must not miss a failed import) AND persistent in the status bar,
-      // so the reason stays readable after the dialog is dismissed.
-      await waitFor(() => expect(alert).toHaveBeenCalled());
+      await waitFor(() => expect(baseElement.querySelector("#importErrorBanner")).toBeInTheDocument());
+      expect(baseElement.querySelector("#importErrorBanner")).toHaveTextContent(/Unsupported URL/);
+      expect(alert).not.toHaveBeenCalled();
       expect(status).toHaveTextContent(/Unsupported URL/);
       expect(status).toHaveAttribute("data-kind", "error");
     } finally {
@@ -2381,7 +2381,9 @@ describe("Home hub, header trimming & export split button", () => {
       fireEvent.change(nameInput, { target: { value: "Lemon" } });
       fireEvent.click(baseElement.querySelector("#fetchBtn")!);
 
-      await waitFor(() => expect(alert).toHaveBeenCalled());
+      await waitFor(() => expect(baseElement.querySelector("#importErrorBanner")).toBeInTheDocument());
+      expect(baseElement.querySelector("#importErrorBanner")).toHaveTextContent(/Unsupported URL/);
+      expect(alert).not.toHaveBeenCalled();
       // Inputs remain populated after a failed submit so user can adjust and retry
       expect(urlInput.value).toBe("https://example.com/bad");
       expect(nameInput.value).toBe("Lemon");
@@ -2479,13 +2481,12 @@ describe("Home hub, header trimming & export split button", () => {
     fireEvent.click(songRow);
     await waitFor(() => expect(container.querySelectorAll(".wb-bar-card").length).toBe(2));
 
-    // Sidebar item places menu button on top-right, moves bar count into meta row, and drops OMR/Audio/Video badges
+    // Sidebar item keeps single-line fixed-height row without meta row or OMR/Audio/Video badges
     const topRight = songRow.querySelector(".wb-song-top-right")!;
     expect(topRight).toBeInTheDocument();
     expect(topRight).not.toHaveTextContent(/2\s*(小节|bars)/);
-    const songMeta = songRow.querySelector(".wb-song-meta")!;
-    expect(songMeta).toHaveTextContent(/2\s*(小节|bars)/);
-    expect(songMeta).not.toHaveTextContent(/\b(OMR|ADT|Audio|Video)\b/);
+    expect(songRow.querySelector(".wb-song-meta")).toBeNull();
+    expect(songRow).not.toHaveTextContent(/\b(OMR|ADT|Audio|Video)\b/);
     expect(songRow).not.toHaveTextContent(/\b2b\b/);
     expect(songRow.querySelector(".wb-song-actions")).toBeNull();
     const menuBtn = topRight.querySelector(".wb-song-menu-btn") as HTMLButtonElement;
@@ -3267,11 +3268,11 @@ describe("Marquee & selection blank-area dismiss", () => {
     expect(onToggleSource).toHaveBeenCalledOnce();
   });
 
-  it("centers performance score system rows via CSS aspect variable and keeps measure hitboxes flush without click shrink", () => {
+  it("centers performance score system rows without squashing and keeps measure hitboxes flush without click shrink", () => {
     const printSvgRule = cssRule(".wb-print-system svg");
-    expect(printSvgRule).toMatch(/aspect-ratio:\s*var\(--score-system-aspect,\s*1188\s*\/\s*130\)/);
+    expect(printSvgRule).toMatch(/aspect-ratio:\s*var\(--score-system-aspect,\s*1188\s*\/\s*160\)/);
     const stageRule = cssRule(".wb-performance-stage");
-    expect(stageRule).toMatch(/--score-system-aspect:\s*1188\s*\/\s*114/);
+    expect(stageRule).not.toMatch(/--score-system-aspect:\s*1188\s*\/\s*114/);
     const measureBtnRule = cssRule(".wb-print-measures button");
     expect(measureBtnRule).toMatch(/padding:\s*0/);
     expect(measureBtnRule).toMatch(/border-radius:\s*0/);
@@ -3316,17 +3317,17 @@ describe("Marquee & selection blank-area dismiss", () => {
     );
 
     const meterWrap = container.querySelector(".wb-bar-timing-controls .wb-meter-picker")!;
-    const bpmField = container.querySelector(".wb-bar-timing-controls .wb-bar-bpm-field")!;
+    const bpmWrap = container.querySelector(".wb-bar-timing-controls .wb-bar-bpm-wrap")!;
     const bpmInput = container.querySelector(".wb-bar-bpm-input") as HTMLInputElement;
     expect(meterWrap).toHaveClass("is-override");
-    expect(bpmField).not.toHaveClass("is-override");
-    expect(bpmInput.getAttribute("step")).toBe("1");
+    expect(bpmWrap).not.toHaveClass("is-override");
+    expect(bpmInput.getAttribute("step")).toBe("0.5");
 
     // Mouse wheel up from default globalBpm (120) steps by +1 BPM -> 121
     fireEvent.wheel(bpmInput, { deltaY: -100 });
     expect(onBarBpmChange).toHaveBeenLastCalledWith(2, 121);
 
-    // When custom barBpm is set, BPM field gains is-override so it stays permanently visible, and wheel down steps by -1 -> 137
+    // When custom barBpm is set, BPM wrap gains is-override so it stays permanently visible, and wheel down steps by -1 -> 137
     rerender(
       <BarCard
         lang="zh"
@@ -3359,17 +3360,17 @@ describe("Marquee & selection blank-area dismiss", () => {
       />,
     );
     expect(container.querySelector(".wb-bar-timing-controls .wb-meter-picker")).not.toHaveClass("is-override");
-    expect(container.querySelector(".wb-bar-timing-controls .wb-bar-bpm-field")).toHaveClass("is-override");
+    expect(container.querySelector(".wb-bar-timing-controls .wb-bar-bpm-wrap")).toHaveClass("is-override");
     expect(container.querySelector(".wb-bar-bpm-input")).toHaveClass("is-override");
     fireEvent.wheel(container.querySelector(".wb-bar-bpm-input")!, { deltaY: 100 });
     expect(onBarBpmChange).toHaveBeenLastCalledWith(2, 137);
 
-    // CSS contract: non-override items hide until hover, while .is-override items stay permanently visible & ordered first
+    // CSS contract: non-override items hide until hover, while .is-override items stay permanently visible WITHOUT reordering BPM behind meter
     expect(cssRule(".wb-bar-timing-controls > *")).toMatch(/opacity:\s*0/);
     const overrideRule = cssRule(".wb-bar-timing-controls > .is-override");
     expect(overrideRule).toMatch(/opacity:\s*1/);
     expect(overrideRule).toMatch(/pointer-events:\s*auto/);
-    expect(overrideRule).toMatch(/order:\s*-1/);
+    expect(overrideRule).not.toMatch(/order:\s*-1/);
   });
 
   it("allows dragging the Agent dock left edge to resize width and persists drumaio.agentDockWidth", async () => {
@@ -3559,5 +3560,154 @@ describe("Marquee & selection blank-area dismiss", () => {
     expect(
       container.querySelector(`.grid-cell[data-bar-idx="0"][data-drum-idx="${snareRow}"][data-cell-idx="0"]`),
     ).toHaveAttribute("data-state", "3");
+  });
+
+  it("keeps URL fetch row on top above divider and supports unified intake (image->AI, MIDI conflict, drop audio, unsupported error)", async () => {
+    localStorage.clear();
+    const song = makeSongFixture();
+    const importedScores: string[] = [];
+    const fetchPayloads: Array<Record<string, unknown>> = [];
+    const attachAudioCalls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/api/videos") {
+          return Response.json({ videos: [{ name: "DemoBeat", bars: 2, hasVideo: true, hasAudio: true, source: "omr" }] });
+        }
+        if (url.startsWith("/api/song")) {
+          return Response.json({
+            ...song,
+            timeSignature: song.meter,
+            tempo: { bpm: song.bpm, ts: song.ts, offsetMs: song.offsetMs },
+            bars: song.bars.map((b, bi) => ({ ...b, grid: song.grid.map((r) => r.slice(bi * 16, bi * 16 + 16)) })),
+          });
+        }
+        if (url === "/api/import-score") {
+          const form = init?.body as FormData;
+          importedScores.push(String(form.get("name") || ""));
+          return Response.json({ ok: true, name: String(form.get("name") || "") });
+        }
+        if (url === "/api/fetch-url") {
+          fetchPayloads.push(JSON.parse(String(init?.body || "{}")));
+          return Response.json({ ok: true, name: "BV1xx411c7mD", route: "omr" });
+        }
+        if (url === "/api/upload-audio") {
+          attachAudioCalls.push(String((init?.body as FormData).get("name") || ""));
+          return Response.json({ ok: true });
+        }
+        return Response.json({ ok: true });
+      }),
+    );
+
+    const { container, getByRole, findByText } = render(<App />);
+    await findByText("DemoBeat");
+
+    // URL fetch row stays ABOVE divider and primary action row
+    const rows = Array.from(container.querySelectorAll(".wb-import-hub-panel > *"));
+    const urlRowIdx = rows.findIndex((el) => el.classList.contains("wb-import-url-row"));
+    const dividerIdx = rows.findIndex((el) => el.classList.contains("wb-import-divider"));
+    const actionsIdx = rows.findIndex((el) => el.classList.contains("wb-import-actions"));
+    expect(urlRowIdx).toBeGreaterThanOrEqual(0);
+    expect(dividerIdx).toBeGreaterThan(urlRowIdx);
+    expect(actionsIdx).toBeGreaterThan(dividerIdx);
+
+    // Video song context menu offers AI Vision
+    fireEvent.click(container.querySelector(".wb-song-menu-btn")!);
+    expect(getByRole("menuitem", { name: /AI 视觉扒谱|AI Vision/ })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    // Image upload opens AIImportModal directly
+    const img = new File(["png"], "sheet.png", { type: "image/png" });
+    fireEvent.change(container.querySelector("#fileIn")!, { target: { files: [img] } });
+    await waitFor(() => expect(document.querySelector("#aiImportModal")).toBeInTheDocument());
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    // Unsupported file displays #importErrorBanner
+    const badFile = new File(["x"], "notes.txt", { type: "text/plain" });
+    fireEvent.change(container.querySelector("#fileIn")!, { target: { files: [badFile] } });
+    await waitFor(() => expect(container.querySelector("#importErrorBanner")).toBeInTheDocument());
+
+    // MIDI name conflict opens intake modal for rename
+    const midi = new File(["MThd"], "DemoBeat.mid", { type: "audio/midi" });
+    fireEvent.change(container.querySelector("#fileIn")!, { target: { files: [midi] } });
+    await waitFor(() => expect(document.querySelector("#importIntakeModal")).toBeInTheDocument());
+    expect(document.querySelector("#intakeNameIn")).toHaveAttribute("value", "DemoBeat (2)");
+    fireEvent.change(document.querySelector("#intakeNameIn")!, { target: { value: "DemoBeat v2" } });
+    fireEvent.click(document.querySelector("#intakeSubmitBtn")!);
+    await waitFor(() => expect(importedScores).toEqual(["DemoBeat v2"]));
+
+    // URL fetch route picker allows selecting OMR with blank name
+    fireEvent.click(container.querySelector("#brandHome")!);
+    await waitFor(() => expect(container.querySelector("#fetchRoute")).toBeInTheDocument());
+    fireEvent.change(container.querySelector("#fetchRoute")!, { target: { value: "omr" } });
+    fireEvent.change(container.querySelector("#fetchUrl")!, { target: { value: "https://www.bilibili.com/video/BV1xx411c7mD" } });
+    fireEvent.click(container.querySelector("#fetchBtn")!);
+    await waitFor(() =>
+      expect(fetchPayloads).toEqual([
+        { url: "https://www.bilibili.com/video/BV1xx411c7mD", name: "", route: "omr", step: 8 },
+      ]),
+    );
+
+    // Drop audio onto open score disambiguates Attach Backing vs New ADT
+    fireEvent.click(await findByText("DemoBeat"));
+    await waitFor(() => expect(container.querySelectorAll(".wb-bar-card")).toHaveLength(2));
+    const mp3 = new File(["mp3"], "backing.mp3", { type: "audio/mpeg" });
+    fireEvent.drop(container.querySelector("#drumaio-spa-ready")!, {
+      dataTransfer: { types: ["Files"], files: [mp3] },
+    });
+    await waitFor(() => expect(document.querySelector("#intakeAttachAudioBtn")).toBeInTheDocument());
+    fireEvent.click(document.querySelector("#intakeAttachAudioBtn")!);
+    await waitFor(() => expect(document.querySelector("#confirmActionOk")).toBeInTheDocument());
+    fireEvent.click(document.querySelector("#confirmActionOk")!);
+    await waitFor(() => expect(attachAudioCalls).toEqual(["DemoBeat"]));
+  });
+
+  it("places BPM before meter with clear button, allows typing 135 without snapping to 20, supports quick-fix warnings, and shows single unsaved pill", async () => {
+    localStorage.clear();
+    const song = makeSongFixture();
+    song.warnings = ["第 [2] 小节存在无法精确表示的音符：Snare@4"];
+    song.bars[1].rhythmBroken = true;
+    stubFetchWithWarnings(song.warnings, song);
+
+    const { container, findByText } = render(<App />);
+    fireEvent.click(await findByText("DemoBeat"));
+    await waitFor(() => expect(container.querySelectorAll(".wb-bar-card")).toHaveLength(2));
+
+    // BPM draft typing "1" -> "13" -> "135" never snaps to 20
+    const bpmIn = container.querySelector("#bpmIn") as HTMLInputElement;
+    fireEvent.focus(bpmIn);
+    fireEvent.change(bpmIn, { target: { value: "1" } });
+    expect(bpmIn.value).toBe("1");
+    fireEvent.change(bpmIn, { target: { value: "135" } });
+    fireEvent.blur(bpmIn);
+    expect(bpmIn.value).toBe("135");
+
+    // Only one unsaved indicator in status bar (no duplicate in status text)
+    expect(container.querySelectorAll(".wb-hud-dirty")).toHaveLength(1);
+    expect(container.querySelector('#workbenchStatusBar [role="status"]')?.textContent ?? "").not.toMatch(/Unsaved|未保存/);
+
+    // Bar 2 warning icon sits in right .wb-bar-tools and BPM sits before Meter
+    const bar2 = container.querySelector('.wb-bar-card[data-bar="2"]')!;
+    const controls = Array.from(bar2.querySelectorAll(".wb-bar-timing-controls > *"));
+    expect(controls[0]).toHaveClass("wb-bar-bpm-wrap");
+    expect(controls[1]).toHaveClass("wb-meter-picker");
+    expect(bar2.querySelector(".wb-bar-tools .wb-bar-warn-btn")).toBeInTheDocument();
+
+    // Quick fix removes warning & rhythmBroken flag
+    fireEvent.click(bar2.querySelector(".wb-bar-tools .wb-bar-warn-btn")!);
+    const fixBtn = await waitFor(() => {
+      const btn = container.querySelector(".wb-notice-fix-btn") as HTMLButtonElement;
+      expect(btn).toBeInTheDocument();
+      return btn;
+    });
+    expect(container.querySelector(".wb-jump-group")).toBeInTheDocument();
+    fireEvent.click(fixBtn);
+    await waitFor(() => expect(bar2.querySelector(".wb-bar-warn-btn")).not.toBeInTheDocument());
+
+    // Clicking beat ruler seeks column without selecting drum row 0
+    const beatCell = container.querySelectorAll('.wb-bar-card[data-bar="1"] .drum-grid-beat-cell')[4]!;
+    fireEvent.click(beatCell);
+    expect(container.querySelector(".grid-cell.selected")).not.toBeInTheDocument();
   });
 });

@@ -2,9 +2,10 @@ import React, { useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Download, Link2, Loader2, Radio, Sparkles, Upload, X } from "lucide-react";
 import { tPair, tr, type Lang } from "../i18n";
 import { Button, Input } from "../ui";
+import { WheelSelect } from "./WheelSelect";
 
 export const ACCEPTED_MEDIA_AND_SCORE_FILES =
-  ".mp3,.wav,.m4a,.aac,.flac,.ogg,.opus,.mp4,.mov,.mkv,.webm,.pdf,.musicxml,.xml,.mxl,.gp3,.gp4,.gp5,.gpx,.gp,.gp6,.mid,.midi,.zip,.dmo,.json,.gtp,.gp7,.gp8";
+  ".mp3,.wav,.m4a,.aac,.flac,.ogg,.opus,.mp4,.mov,.mkv,.webm,.avi,.pdf,.jpg,.jpeg,.png,.webp,.musicxml,.xml,.mxl,.gp3,.gp4,.gp5,.gpx,.gp,.gp6,.mid,.midi,.zip,.dmo,.json,.gtp,.gp7,.gp8";
 
 export interface ImportJobBanner {
   name: string;
@@ -21,10 +22,14 @@ export interface ImportHubProps {
   step?: number;
   embedded?: boolean;
   activeJob?: ImportJobBanner | null;
+  importError?: string | null;
+  onDismissError?: () => void;
   quickOpenSongName?: string | null;
   onQuickOpenSong?: (name: string) => void;
   onOpenImportedSong?: (name: string) => void;
   onDismissJob?: () => void;
+  onCancelJob?: (name: string) => void | Promise<void>;
+  cancellingJob?: boolean;
   onStepChange?: (step: number) => void;
   onRouteChange?: (route: "auto" | "omr" | "adt") => void;
   onFetchUrl: (
@@ -35,6 +40,8 @@ export interface ImportHubProps {
   ) => Promise<boolean | void>;
   onUploadFile: (file: File, step: number, route: "auto" | "omr" | "adt") => Promise<void>;
   onOpenAIImport: () => void;
+  aiConfigured?: boolean;
+  onSelectAIFile?: (file: File) => void;
   onNewScore?: () => void;
   onOpenLanReceive?: () => void;
 }
@@ -45,25 +52,33 @@ export const ImportHub: React.FC<ImportHubProps> = ({
   step = 8,
   embedded = false,
   activeJob = null,
+  importError = null,
+  onDismissError,
   quickOpenSongName,
   onQuickOpenSong,
   onOpenImportedSong,
   onDismissJob,
+  onCancelJob,
+  cancellingJob = false,
   onFetchUrl,
   onUploadFile,
   onOpenAIImport,
+  aiConfigured = false,
+  onSelectAIFile,
   onNewScore,
   onOpenLanReceive,
 }) => {
   const [url, setUrl] = useState("");
   const [name, setName] = useState("");
+  const [fetchRoute, setFetchRoute] = useState<"auto" | "omr" | "adt">("auto");
   const fileRef = useRef<HTMLInputElement>(null);
+  const aiFileRef = useRef<HTMLInputElement>(null);
 
   const locked = busy || activeJob?.status === "running";
 
   const handleFetch = async () => {
     if (!url.trim() || locked) return;
-    const ok = await onFetchUrl(url.trim(), name.trim(), "auto", step);
+    const ok = await onFetchUrl(url.trim(), name.trim(), fetchRoute, step);
     if (ok !== false) {
       setUrl("");
       setName("");
@@ -75,7 +90,7 @@ export const ImportHub: React.FC<ImportHubProps> = ({
       {embedded && <p>{tr(lang, "selectSongHint")}</p>}
 
       <div className="wb-ingest wb-import-hub-panel">
-        <div className="wb-ingest-row">
+        <div className="wb-ingest-row wb-import-url-row">
           <div className="wb-input-with-icon">
             <span className="wb-input-icon" aria-hidden="true">
               <Link2 size={13} />
@@ -98,9 +113,23 @@ export const ImportHub: React.FC<ImportHubProps> = ({
             disabled={locked}
             className="name-in wb-import-name"
             value={name}
-            placeholder={tr(lang, "scoreName")}
+            placeholder={tr(lang, "scoreNameOptional")}
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && void handleFetch()}
+          />
+          <WheelSelect
+            id="fetchRoute"
+            className="wb-fetch-route"
+            wide={false}
+            disabled={locked}
+            value={fetchRoute}
+            ariaLabel={tPair(lang, "链接识别方式", "URL recognition route")}
+            options={[
+              { value: "auto", label: tr(lang, "routeAuto") },
+              { value: "omr", label: "OMR" },
+              { value: "adt", label: "ADT" },
+            ]}
+            onChange={(v) => setFetchRoute(v as "auto" | "omr" | "adt")}
           />
           <Button
             id="fetchBtn"
@@ -113,6 +142,8 @@ export const ImportHub: React.FC<ImportHubProps> = ({
             {tr(lang, "fetch")}
           </Button>
         </div>
+
+        <div className="wb-import-divider" aria-hidden="true" />
 
         <div className="wb-ingest-row wb-import-actions">
           {onNewScore && <Button id="newScoreBtn" size="sm" disabled={locked} onClick={onNewScore}>
@@ -146,6 +177,19 @@ export const ImportHub: React.FC<ImportHubProps> = ({
               {tPair(lang, `打开「${quickOpenSongName}」`, `Open "${quickOpenSongName}"`)}
             </Button>
           )}
+          <input
+            ref={aiFileRef}
+            id="aiFileIn"
+            type="file"
+            accept=".jpg,.jpeg,.png,.webp,.pdf,.mp4,.mov,.mkv,.webm,.avi"
+            disabled={locked}
+            hidden
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = "";
+              if (f && !locked) onSelectAIFile?.(f);
+            }}
+          />
           <Button
             id="aiImportBtn"
             className="wb-import-ai-slot"
@@ -153,15 +197,50 @@ export const ImportHub: React.FC<ImportHubProps> = ({
             disabled={locked}
             title={tPair(
               lang,
-              "使用你配置的视觉大模型直接识谱（支持图片、PDF 及动态鼓谱视频关键帧去重与伴奏提取），绝不静默切换为规则 OMR",
-              "Transcribe images, PDFs, or drum-sheet videos directly with your configured AI vision model (with keyframe dedup & backing audio extraction); never silently switches to OMR",
+              "使用视觉大模型识谱（图片 / PDF / 鼓谱视频）",
+              "Transcribe images, PDFs, or videos with AI vision",
             )}
-            onClick={onOpenAIImport}
+            onClick={() => {
+              if (aiConfigured && onSelectAIFile) {
+                aiFileRef.current?.click();
+                return;
+              }
+              onOpenAIImport();
+            }}
           >
             <Sparkles size={13} aria-hidden="true" />
             {tr(lang, "aiImport")}
           </Button>
         </div>
+
+        {importError && activeJob?.status !== "running" && (
+          <div
+            id="importErrorBanner"
+            className="wb-import-progress"
+            data-status="error"
+            role="alert"
+          >
+            <div className="wb-import-progress-head">
+              <div className="wb-import-progress-title">
+                <AlertCircle size={14} className="wb-import-icon-err" aria-hidden="true" />
+                <span className="wb-error">{importError}</span>
+              </div>
+              {onDismissError && (
+                <div className="wb-import-progress-actions">
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    aria-label={tr(lang, "close")}
+                    title={tr(lang, "close")}
+                    onClick={onDismissError}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </Button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {activeJob && (
           <div
@@ -187,9 +266,22 @@ export const ImportHub: React.FC<ImportHubProps> = ({
               </div>
               <div className="wb-import-progress-actions">
                 {activeJob.status === "running" && (
-                  <span className="wb-import-progress-pct">
-                    {Math.max(0, Math.min(100, Math.round(activeJob.pct)))}%
-                  </span>
+                  <>
+                    <span className="wb-import-progress-pct">
+                      {Math.max(0, Math.min(100, Math.round(activeJob.pct)))}%
+                    </span>
+                    {onCancelJob && (
+                      <Button
+                        id="importCancelBtn"
+                        size="xs"
+                        variant="ghost"
+                        disabled={cancellingJob}
+                        onClick={() => void onCancelJob(activeJob.name)}
+                      >
+                        {cancellingJob ? tPair(lang, "正在取消…", "Cancelling…") : tr(lang, "cancel")}
+                      </Button>
+                    )}
+                  </>
                 )}
                 {activeJob.status === "done" && onOpenImportedSong && (
                   <Button

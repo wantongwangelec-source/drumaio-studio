@@ -20,6 +20,9 @@ MAX_AUDIO_BYTES = 200 * 1024 * 1024
 DOCUMENT_FILES = {"document_source.json": "document", "document_studio.json": "studio"}
 PENDING = {}
 IMPORT_LOCK = threading.RLock()
+_WRITE_LOCK = threading.RLock()
+_TRANSIENT_WINERRORS = (5, 32)
+_REPLACE_RETRY_DELAYS = (0.01, 0.025, 0.05, 0.1, 0.2, 0.4, None)
 
 
 class ImportFailure(Exception):
@@ -28,16 +31,41 @@ class ImportFailure(Exception):
         self.status = status
 
 
+def replace_with_retry(src, dst, *, delays=_REPLACE_RETRY_DELAYS):
+    """Replace dst with src, retrying transient Windows sharing/AV locks."""
+    for delay in delays:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as exc:
+            winerror = getattr(exc, "winerror", None)
+            if delay is None or winerror not in _TRANSIENT_WINERRORS:
+                raise
+            if winerror == 5 and os.name == "nt":
+                dst_path = Path(dst)
+                if dst_path.exists() and not os.access(dst_path, os.W_OK):
+                    try:
+                        os.chmod(dst_path, 0o666)
+                    except OSError:
+                        pass
+            time.sleep(delay)
+
+
 def atomic_write(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=".import-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-        os.replace(temporary, path)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+    with _WRITE_LOCK:
+        fd, temporary = tempfile.mkstemp(prefix=".import-", dir=path.parent)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+                f.flush()
+            replace_with_retry(temporary, path)
+        finally:
+            try:
+                Path(temporary).unlink(missing_ok=True)
+            except PermissionError:
+                pass
 
 
 def encoded(value):
@@ -277,6 +305,8 @@ def create_score(studio, name, filename, result):
                 if raw is not None:
                     (staged / fn).write_bytes(raw)
             (staged / "source_score.bin").write_bytes(result.get("raw", b""))
+            if Path(filename or "").suffix.lower() == ".pdf" and result.get("raw"):
+                (staged / f"{name}.source.pdf").write_bytes(result["raw"])
             if audio:
                 (staged / f"{name}.audio.mp3").write_bytes(audio)
             from scripts.omr_studio_original import capture_score, capture_first_audio

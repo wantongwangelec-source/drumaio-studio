@@ -8,7 +8,7 @@ corrected grid for downstream ADT packaging:
 Run (in the OMR venv, from repo root):
   .venv-adt/Scripts/python.exe scripts/omr_studio.py     # serves http://127.0.0.1:8731
 """
-import sys, json, time, os, asyncio, threading, subprocess, base64, zipfile, re, tempfile, urllib.parse, shutil
+import sys, json, time, os, stat, asyncio, threading, subprocess, base64, zipfile, re, tempfile, urllib.parse, shutil, uuid
 from statistics import median
 sys.path.insert(0, "scripts")
 from pathlib import Path
@@ -33,8 +33,120 @@ os.environ.setdefault("HF_HOME", str(ROOT / ".cache" / "models" / "huggingface")
 os.chdir(ROOT)
 PY = sys.executable
 app = FastAPI()
+_REAL_EVENT = threading.Event
 JOBS = {}          # name -> {stage, pct, error, paused}
+JOB_CONTROLS = {}  # name -> {"event": Event, "procs": set, "gen": int}
+_JOB_GEN = 0
 LOCK = threading.Lock()
+JobCancelled = omr_bars.JobCancelled
+
+
+def _kill_process_tree(proc):
+    if proc is None or proc.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+        except Exception:
+            pass
+    try:
+        proc.terminate()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=0.3)
+    except Exception:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def _begin_job(name):
+    global _JOB_GEN
+    with LOCK:
+        _JOB_GEN += 1
+        ctrl = {"event": _REAL_EVENT(), "procs": set(), "gen": _JOB_GEN}
+        JOB_CONTROLS[name] = ctrl
+        return ctrl
+
+
+def _ensure_job_control(name):
+    global _JOB_GEN
+    with LOCK:
+        ctrl = JOB_CONTROLS.get(name)
+        if ctrl is not None:
+            return ctrl
+        _JOB_GEN += 1
+        ctrl = {"event": _REAL_EVENT(), "procs": set(), "gen": _JOB_GEN}
+        JOB_CONTROLS[name] = ctrl
+        return ctrl
+
+
+def _end_job(name, ctrl):
+    with LOCK:
+        if JOB_CONTROLS.get(name) is ctrl:
+            JOB_CONTROLS.pop(name, None)
+
+
+def check_job_cancelled(name, ctrl=None):
+    with LOCK:
+        active = ctrl if ctrl is not None else JOB_CONTROLS.get(name)
+        if active is not None and active["event"].is_set():
+            raise JobCancelled()
+
+
+def _proc_hooks(ctrl):
+    def register(proc):
+        with LOCK:
+            ctrl["procs"].add(proc)
+
+    def unregister(proc):
+        with LOCK:
+            ctrl["procs"].discard(proc)
+
+    return register, unregister
+
+
+def _run_cancellable_subprocess(cmd, *, name, ctrl=None, check=True, timeout=None, **kwargs):
+    active = ctrl if ctrl is not None else _ensure_job_control(name)
+    check_job_cancelled(name, active)
+    if not hasattr(subprocess, "Popen"):
+        res = subprocess.run(cmd, check=check, timeout=timeout, **kwargs)
+        check_job_cancelled(name, active)
+        return res
+    proc = subprocess.Popen(cmd, **kwargs)
+    register, unregister = _proc_hooks(active)
+    register(proc)
+    try:
+        check_job_cancelled(name, active)
+        deadline = (time.monotonic() + timeout) if timeout is not None else None
+        while True:
+            rc = proc.poll()
+            if rc is not None:
+                break
+            if active["event"].is_set():
+                _kill_process_tree(proc)
+                raise JobCancelled()
+            if deadline is not None and time.monotonic() >= deadline:
+                _kill_process_tree(proc)
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            time.sleep(0.2)
+        if active["event"].is_set():
+            raise JobCancelled()
+        if check and rc != 0:
+            raise subprocess.CalledProcessError(rc, cmd)
+        return proc
+    except JobCancelled:
+        _kill_process_tree(proc)
+        raise
+    finally:
+        unregister(proc)
 
 # --- security: local-tool hardening -------------------------------------------
 # The studio binds 127.0.0.1, but that alone doesn't stop (a) path traversal
@@ -54,6 +166,54 @@ def valid_name(name):
     if name != Path(name).name:
         return None
     return name
+
+
+def _resolve_song_name(raw):
+    """Validate a song name, preserving dots in directory names while still
+    accepting legacy '<name>.mp4' inputs when '<name>' is the actual song."""
+    candidate = valid_name(raw)
+    if not candidate:
+        return None
+    if candidate.lower().endswith(".mp4") and not song_dir(candidate).exists():
+        stem = valid_name(Path(candidate).stem)
+        if stem:
+            return stem
+    return candidate
+
+
+def _clear_readonly_and_retry(func, path, _exc_info):
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+    except OSError:
+        pass
+    func(path)
+
+
+def _remove_path_with_retry(target: Path, delays=(0.05, 0.1, 0.2, 0.4, None)):
+    """Remove a file or directory with short retries for transient Windows locks."""
+    target = Path(target)
+    if not target.exists() and not target.is_symlink():
+        return False
+    for delay in delays:
+        try:
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target, onerror=_clear_readonly_and_retry)
+            else:
+                try:
+                    os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+                except OSError:
+                    pass
+                target.unlink(missing_ok=True)
+            return True
+        except PermissionError as exc:
+            if delay is None or getattr(exc, "winerror", None) not in (5, 32):
+                raise
+            time.sleep(delay)
+        except OSError:
+            if delay is None or not target.exists():
+                raise
+            time.sleep(delay)
+    return False
 
 
 def checked_loop_range(value, total):
@@ -107,6 +267,9 @@ _bili_api = _fetch.bili_api
 
 def set_status(name, stage, pct, error=None, paused=None):
     with LOCK:
+        ctrl = JOB_CONTROLS.get(name)
+        if ctrl is not None and ctrl["event"].is_set():
+            return
         JOBS[name] = {"stage": stage, "pct": pct, "error": error,
                       "paused": paused}
 
@@ -144,14 +307,21 @@ def _normalize_route(value):
 
 def start_media_pipeline(name, mp4_path, step=8.0, route="auto", trim_to_drums=False):
     norm = _normalize_route(route) or "auto"
+    ctrl = _begin_job(name)
     if norm == "omr":
-        target = run_pipeline
+        target = lambda n, p, s: run_pipeline(n, p, s)
     elif norm == "adt":
         def target(n, p, s):
-            mp3 = extract_audio(n, p)
-            run_adt_pipeline(n, mp3, trim_to_drums)
+            try:
+                mp3 = extract_audio(n, p)
+                run_adt_pipeline(n, mp3, trim_to_drums)
+            except JobCancelled:
+                with LOCK:
+                    JOBS.pop(n, None)
+            finally:
+                _end_job(n, ctrl)
     else:
-        target = run_auto_pipeline
+        target = lambda n, p, s: run_auto_pipeline(n, p, s)
     threading.Thread(target=target, args=(name, mp4_path, step), daemon=True).start()
     return norm
 
@@ -288,7 +458,8 @@ def write_manifest(name, **updates):
             data = {}
     data.update(updates)
     data["updatedAt"] = int(time.time() * 1000)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    from scripts.omr_studio_import import atomic_write, encoded
+    atomic_write(path, encoded(data))
     return data
 
 
@@ -302,13 +473,20 @@ def read_manifest(name):
         return {}
 
 
-def extract_audio(name, mp4_path):
+def extract_audio(name, mp4_path, ctrl=None):
     mp3 = audio_mp3(name)
     mp3.parent.mkdir(parents=True, exist_ok=True)
     if not mp3.exists():
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(mp4_path),
-                        "-vn", "-acodec", "libmp3lame", "-q:a", "4", str(mp3)],
-                       cwd=ROOT, check=True)
+        cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(mp4_path),
+               "-vn", "-acodec", "libmp3lame", "-q:a", "4", str(mp3)]
+        active = ctrl
+        if active is None:
+            with LOCK:
+                active = JOB_CONTROLS.get(name)
+        if active is not None:
+            _run_cancellable_subprocess(cmd, name=name, ctrl=active, cwd=ROOT, check=True)
+        else:
+            subprocess.run(cmd, cwd=ROOT, check=True)
     return mp3
 
 
@@ -450,10 +628,12 @@ def _pad_grid_to_drums(grid):
     return rows
 
 
-def run_adt_pipeline(name, audio_path, trim_to_drums=None):
+def run_adt_pipeline(name, audio_path, trim_to_drums=None, ctrl=None):
     """Audio → drummer_adt pipeline → omr_grid.json-shaped payload so
     the SAME editor/annotation flow applies. Rows are padded to len(DRUMS)."""
+    active = ctrl if ctrl is not None else _ensure_job_control(name)
     try:
+        check_job_cancelled(name, active)
         set_status(name, "ADT 排队中", 5)
         from drummer_adt.pipeline import run_pipeline as adt_run
 
@@ -462,6 +642,7 @@ def run_adt_pipeline(name, audio_path, trim_to_drums=None):
         grid_out = workdir / f"{Path(audio_path).stem}.json"
 
         def cb(phase, value):
+            check_job_cancelled(name, active)
             stage, base = _ADT_PHASES.get(phase, ("处理中", 50))
             nxt = {25: 45, 45: 65, 65: 85, 85: 97}.get(base, 97)
             set_status(name, stage, int(base + (nxt - base) * min(1.0, max(0.0, value))))
@@ -476,6 +657,7 @@ def run_adt_pipeline(name, audio_path, trim_to_drums=None):
             workdir=workdir, progress_cb=cb,
             trim_to_drums=bool(trim_to_drums),
         )
+        check_job_cancelled(name, active)
         pat = payload["pattern"]
         sdir = song_dir(name)
         sdir.mkdir(parents=True, exist_ok=True)
@@ -536,20 +718,34 @@ def run_adt_pipeline(name, audio_path, trim_to_drums=None):
             trimToDrums=bool(trim_to_drums),
         )
         set_status(name, "完成（ADT）", 100)
+    except JobCancelled:
+        with LOCK:
+            JOBS.pop(name, None)
     except Exception as e:
         set_status(name, "ADT 失败", 100, error=str(e))
+    finally:
+        _end_job(name, active)
 
 
-def run_auto_pipeline(name, mp4_path, step):
+def run_auto_pipeline(name, mp4_path, step, ctrl=None):
     """Route a video: scrolling drum chart → OMR; anything else (MV/live) →
     extract audio → ADT. The source video is KEPT after processing — the
     bar video-preview feature streams it (/api/video), so deleting it would
     silently break the preview for the song."""
+    active = ctrl if ctrl is not None else _ensure_job_control(name)
     try:
+        check_job_cancelled(name, active)
         set_status(name, "识别视频类型…", 3)
         kind = classify_video(mp4_path)
+        check_job_cancelled(name, active)
+    except JobCancelled:
+        with LOCK:
+            JOBS.pop(name, None)
+        _end_job(name, active)
+        return
     except Exception as e:
         set_status(name, "视频类型识别失败", 100, error=str(e))
+        _end_job(name, active)
         return
     if kind == "chart":
         set_status(name, "检测为动态鼓谱 → OMR", 6)
@@ -558,24 +754,39 @@ def run_auto_pipeline(name, mp4_path, step):
         set_status(name, "检测为音乐视频 → ADT", 6)
         try:
             mp3 = extract_audio(name, mp4_path)
+            check_job_cancelled(name, active)
+        except JobCancelled:
+            with LOCK:
+                JOBS.pop(name, None)
+            _end_job(name, active)
+            return
         except Exception as e:
             set_status(name, "提取音频失败", 100, error=str(e))
+            _end_job(name, active)
             return
         run_adt_pipeline(name, mp3)
 
 
-def run_pipeline(name, mp4_path, step):
+def run_pipeline(name, mp4_path, step, ctrl=None):
+    active = ctrl if ctrl is not None else _ensure_job_control(name)
     try:
+        check_job_cancelled(name, active)
         set_status(name, "抽帧（视频采样）", 10)
-        subprocess.run([PY, str(CODE_ROOT / "scripts/omr_video.py"), str(mp4_path), "--step", str(step),
-                        "--frames-only"],
-                       cwd=ROOT, check=True)
+        _run_cancellable_subprocess(
+            [PY, str(CODE_ROOT / "scripts/omr_video.py"), str(mp4_path), "--step", str(step),
+             "--frames-only"],
+            name=name, ctrl=active, cwd=ROOT, check=True,
+        )
+        check_job_cancelled(name, active)
         set_status(name, "提取音频", 45)
         mp3 = extract_audio(name, mp4_path)
         deleted_mp4 = False  # 保留源视频：小节视频预览要用
+        check_job_cancelled(name, active)
         set_status(name, "切割小节（行优先 + 编号对齐）", 55)
-        subprocess.run([PY, str(CODE_ROOT / "scripts/omr_crops.py"), name, "--step", str(step)],
-                       cwd=ROOT, check=True)
+        _run_cancellable_subprocess(
+            [PY, str(CODE_ROOT / "scripts/omr_crops.py"), name, "--step", str(step)],
+            name=name, ctrl=active, cwd=ROOT, check=True,
+        )
         sdir = song_dir(name)
         header_meta = {}
         hdr_path = sdir / "omr_header.json"
@@ -620,13 +831,19 @@ def run_pipeline(name, mp4_path, step):
         set_status(name, "逐行识别鼓谱", 70)
 
         def _omr_progress(done, total_rows):
+            check_job_cancelled(name, active)
             pct = 70 + int((done / max(1, total_rows)) * 18)  # 70 → 88
             set_status(name, f"逐行识别鼓谱（{done}/{total_rows} 行）", pct)
 
-        grid, total, omr_info = omr_bars.build_grid(
-            name, progress=_omr_progress, allow_visual=det_meter in (None, CPB // 4),
-        )
+        build_kwargs = {"progress": _omr_progress, "allow_visual": det_meter in (None, CPB // 4)}
+        if "cancel_event" in __import__("inspect").signature(omr_bars.build_grid).parameters:
+            build_kwargs["cancel_event"] = active["event"]
+            build_kwargs["proc_hooks"] = _proc_hooks(active)
+        grid, total, omr_info = omr_bars.build_grid(name, **build_kwargs)
+        check_job_cancelled(name, active)
         visual_bars = set(omr_info.get("visualBars") or [])
+        unresolved_map = omr_info.get("unresolvedBars") or {}
+        unresolved_set = {int(b) for b in unresolved_map}
         if det_bpm:
             set_status(name, "音频辅助校正开闭镲", 89)
         refined_grid, audio_diag = apply_audio_hh_state(
@@ -634,12 +851,13 @@ def run_pipeline(name, mp4_path, step):
             start_sec=det_start_sec, leading_bars=None, audio_hash=None,
         )
         if refined_grid is not grid:
-            for b in visual_bars:
+            for b in visual_bars | unresolved_set:
                 start = (b - 1) * CPB
                 for drum in ("Hi-Hat Open", "Hi-Hat Closed"):
                     row = DRUMS.index(drum)
                     refined_grid[row][start:start + CPB] = grid[row][start:start + CPB]
-        grid = omr_bars.apply_open_hihat(name, refined_grid, total, skip_bars=visual_bars)
+        grid = omr_bars.apply_open_hihat(name, refined_grid, total, skip_bars=visual_bars | unresolved_set)
+        check_job_cancelled(name, active)
         section_bar_bpm = {}
         if beats_payload and beats_payload.get("downbeats") and det_bpm:
             tempo_map = _compute_song_section_tempo_map(
@@ -660,6 +878,7 @@ def run_pipeline(name, mp4_path, step):
                                        (omr_info.get("copiedBars") or {}).items()},
                         "misalignedRows": omr_info.get("misalignedRows") or [],
                         "rhythmBroken": omr_info.get("rhythmBroken") or [],
+                        "unresolvedBars": {str(k): v for k, v in unresolved_map.items()},
                         "barTuplets": omr_info.get("barTuplets") or {},
                         "warnings": omr_info.get("warnings") or [],
                         **({"barBpm": section_bar_bpm, "barBpmMode": "section-aligned"} if section_bar_bpm else {}),
@@ -679,8 +898,13 @@ def run_pipeline(name, mp4_path, step):
             reviewStatus="pending",
         )
         set_status(name, "完成", 100)
+    except JobCancelled:
+        with LOCK:
+            JOBS.pop(name, None)
     except Exception as e:
         set_status(name, "失败", 100, error=str(e))
+    finally:
+        _end_job(name, active)
 
 
 def render_pdf_pages(pdf_path, frames_dir, max_pages=48):
@@ -721,13 +945,16 @@ def render_pdf_pages(pdf_path, frames_dir, max_pages=48):
     return rendered
 
 
-def run_pdf_omr_pipeline(name, pdf_path):
+def run_pdf_omr_pipeline(name, pdf_path, ctrl=None):
     """PDF sheet -> page PNGs -> paged row/bar crop -> Audiveris OMR -> omr_grid.json."""
+    active = ctrl if ctrl is not None else _ensure_job_control(name)
     try:
+        check_job_cancelled(name, active)
         pdf_path = Path(pdf_path)
         set_status(name, "渲染 PDF 页面…", 10)
         frames_dir = ROOT / ".cache" / "omr" / name / "frames"
         render_pdf_pages(pdf_path, frames_dir)
+        check_job_cancelled(name, active)
         sdir = song_dir(name)
         sdir.mkdir(parents=True, exist_ok=True)
         stored_pdf = source_pdf(name)
@@ -735,11 +962,11 @@ def run_pdf_omr_pipeline(name, pdf_path):
             shutil.copy2(pdf_path, stored_pdf)
 
         set_status(name, "切割小节（PDF 谱面）", 40)
-        subprocess.run(
+        _run_cancellable_subprocess(
             [PY, str(CODE_ROOT / "scripts/omr_crops.py"), name, "--paged"],
-            cwd=ROOT,
-            check=True,
+            name=name, ctrl=active, cwd=ROOT, check=True,
         )
+        check_job_cancelled(name, active)
         rows_path = sdir / "rows.json"
         if not rows_path.exists() or not json.loads(rows_path.read_text(encoding="utf-8")):
             raise RuntimeError("未在 PDF 中检测到五线谱小节，请确认 PDF 为清晰鼓谱或改用「AI 扒谱」视觉识别")
@@ -747,11 +974,19 @@ def run_pdf_omr_pipeline(name, pdf_path):
         set_status(name, "逐行 Audiveris OMR 识别内容", 60)
 
         def _omr_progress(done, total_rows):
+            check_job_cancelled(name, active)
             pct = 60 + int((done / max(1, total_rows)) * 34)
             set_status(name, f"逐行 Audiveris OMR 识别内容（{done}/{total_rows} 行）", pct)
 
-        grid, total, omr_info = omr_bars.build_grid(name, progress=_omr_progress)
-        grid = omr_bars.apply_open_hihat(name, grid, total)
+        build_kwargs = {"progress": _omr_progress}
+        if "cancel_event" in __import__("inspect").signature(omr_bars.build_grid).parameters:
+            build_kwargs["cancel_event"] = active["event"]
+            build_kwargs["proc_hooks"] = _proc_hooks(active)
+        grid, total, omr_info = omr_bars.build_grid(name, **build_kwargs)
+        check_job_cancelled(name, active)
+        unresolved_map = omr_info.get("unresolvedBars") or {}
+        unresolved_set = {int(b) for b in unresolved_map}
+        grid = omr_bars.apply_open_hihat(name, grid, total, skip_bars=unresolved_set)
         header_meta = {}
         hdr_path = sdir / "omr_header.json"
         if hdr_path.exists():
@@ -769,6 +1004,7 @@ def run_pdf_omr_pipeline(name, pdf_path):
             "copiedBars": {str(k): v for k, v in (omr_info.get("copiedBars") or {}).items()},
             "misalignedRows": omr_info.get("misalignedRows") or [],
             "rhythmBroken": omr_info.get("rhythmBroken") or [],
+            "unresolvedBars": {str(k): v for k, v in unresolved_map.items()},
             "barTuplets": omr_info.get("barTuplets") or {},
             "warnings": omr_info.get("warnings") or [],
             **({"bpm": _round_bpm(bpm_hint)} if bpm_hint else {}),
@@ -787,8 +1023,13 @@ def run_pdf_omr_pipeline(name, pdf_path):
             reviewStatus="pending",
         )
         set_status(name, "完成（PDF OMR）", 100)
+    except JobCancelled:
+        with LOCK:
+            JOBS.pop(name, None)
     except Exception as e:
         set_status(name, "PDF 识谱失败", 100, error=str(e))
+    finally:
+        _end_job(name, active)
 
 
 def multirest_map(name):
@@ -1463,6 +1704,7 @@ def _cached_song_summary(name: str, mp4, manifest: dict):
         "scoreTitle": _score_metadata(name).get("scoreTitle") or None,
         "processed": grid.exists(),
         "hasAudio": has_audio(name),
+        "hasPdf": source_pdf(name).exists(),
         "scoreFormat": manifest.get("scoreFormat"),
         "annotated": ann.exists(),
         "bars": bars,
@@ -1524,6 +1766,7 @@ def videos():
 
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus"}
 PDF_EXTS = {".pdf"}
+VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi"}
 
 
 @app.get("/api/library-backup")
@@ -1685,31 +1928,67 @@ async def upload_backing_audio(file: UploadFile = File(...), name: str = Form(..
 
 def _ingest_audio_upload(name, suffix, data):
     """Persist an uploaded audio file as music/<name>/<name>.audio.mp3
-    (transcoding non-mp3 via ffmpeg) and kick off the ADT pipeline."""
+    (transcoding non-mp3 via ffmpeg in a cancellable background thread) and kick off ADT."""
     mp3 = audio_mp3(name)
     mp3.parent.mkdir(parents=True, exist_ok=True)
+    ctrl = _begin_job(name)
     if suffix == ".mp3":
         mp3.write_bytes(data)
-    else:
-        tmp = mp3.with_suffix(suffix)
-        tmp.write_bytes(data)
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(tmp),
-                        "-vn", "-acodec", "libmp3lame", "-q:a", "4", str(mp3)],
-                       cwd=ROOT, check=True)
-        tmp.unlink(missing_ok=True)
-    set_status(name, "排队中（ADT）", 1)
-    threading.Thread(target=run_adt_pipeline, args=(name, mp3), daemon=True).start()
+        set_status(name, "排队中（ADT）", 1)
+        threading.Thread(target=run_adt_pipeline, args=(name, mp3), daemon=True).start()
+        return
+    tmp = mp3.with_suffix(suffix)
+    tmp.write_bytes(data)
+    set_status(name, "音频转码中…", 2)
+
+    def _transcode_and_run():
+        try:
+            _run_cancellable_subprocess(
+                ["ffmpeg", "-v", "error", "-y", "-i", str(tmp),
+                 "-vn", "-acodec", "libmp3lame", "-q:a", "4", str(mp3)],
+                name=name, ctrl=ctrl, cwd=ROOT, check=True,
+            )
+            tmp.unlink(missing_ok=True)
+            set_status(name, "排队中（ADT）", 4)
+            run_adt_pipeline(name, mp3)
+        except JobCancelled:
+            tmp.unlink(missing_ok=True)
+            with LOCK:
+                JOBS.pop(name, None)
+            _end_job(name, ctrl)
+        except Exception as e:
+            tmp.unlink(missing_ok=True)
+            set_status(name, "音频转码失败", 100, error=str(e))
+            _end_job(name, ctrl)
+
+    threading.Thread(target=_transcode_and_run, daemon=True).start()
 
 
 @app.post("/api/upload")
-async def upload(file: UploadFile, step: float = Form(8.0), route: str = Form("auto")):
-    name = valid_name(Path(file.filename or "").stem)
-    if not name:
+async def upload(
+    file: UploadFile,
+    step: float = Form(8.0),
+    route: str = Form("auto"),
+    name: str = Form(""),
+    replace: bool = Form(False),
+):
+    resolved_name = valid_name((name or "").strip() or Path(file.filename or "").stem)
+    if not resolved_name:
         return JSONResponse({"ok": False, "error": "文件名不合法"}, status_code=400)
     norm_route = _normalize_route(route)
     if norm_route is None:
         return JSONResponse({"ok": False, "error": f"不支持的识谱方式：{route}"}, status_code=400)
     suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in AUDIO_EXTS | PDF_EXTS | VIDEO_EXTS:
+        return JSONResponse(
+            {"ok": False, "error": f"不支持的文件格式：{suffix or '(无后缀)'}。请使用音视频或 PDF 文件，图片请通过 AI 扒谱导入"},
+            status_code=400,
+        )
+    if not replace and (song_dir(resolved_name).exists() or root_video(resolved_name).exists()):
+        return JSONResponse(
+            {"ok": False, "error": f"曲库中已存在「{resolved_name}」，请修改名称或开启覆盖", "conflict": True},
+            status_code=409,
+        )
     data = await file.read()
     if suffix in AUDIO_EXTS:
         if norm_route == "omr":
@@ -1718,33 +1997,34 @@ async def upload(file: UploadFile, step: float = Form(8.0), route: str = Form("a
                 status_code=400,
             )
         # 音频 → ADT 流程
-        _ingest_audio_upload(name, suffix, data)
-        return {"ok": True, "name": name, "route": "adt"}
+        _ingest_audio_upload(resolved_name, suffix, data)
+        return {"ok": True, "name": resolved_name, "route": "adt"}
     if suffix in PDF_EXTS:
         if norm_route == "adt":
             return JSONResponse(
                 {"ok": False, "error": "PDF 鼓谱不支持 ADT 音频扒谱，请使用自动/OMR 或 AI 扒谱"},
                 status_code=400,
             )
-        pdf_file = ROOT / ".cache" / "omr_uploads" / f"{name}.pdf"
+        pdf_file = ROOT / ".cache" / "omr_uploads" / f"{resolved_name}.pdf"
         pdf_file.parent.mkdir(parents=True, exist_ok=True)
         pdf_file.write_bytes(data)
-        set_status(name, "排队中（PDF OMR）", 1)
-        threading.Thread(target=run_pdf_omr_pipeline, args=(name, pdf_file), daemon=True).start()
-        return {"ok": True, "name": name, "route": "omr"}
+        _begin_job(resolved_name)
+        set_status(resolved_name, "排队中（PDF OMR）", 1)
+        threading.Thread(target=run_pdf_omr_pipeline, args=(resolved_name, pdf_file), daemon=True).start()
+        return {"ok": True, "name": resolved_name, "route": "omr"}
     # 视频 → 尊重用户选择（auto 自动分类 / omr 强制识谱 / adt 强制音频扒谱）
-    mp4 = upload_video(name)
+    mp4 = upload_video(resolved_name)
     mp4.parent.mkdir(parents=True, exist_ok=True)
     mp4.write_bytes(data)
-    set_status(name, "排队中", 1)
-    start_media_pipeline(name, mp4, step=step, route=norm_route)
-    return {"ok": True, "name": name, "route": norm_route}
+    set_status(resolved_name, "排队中", 1)
+    start_media_pipeline(resolved_name, mp4, step=step, route=norm_route)
+    return {"ok": True, "name": resolved_name, "route": norm_route}
 
 
 @app.post("/api/process")
 async def process(req: Request):
     d = await req.json()
-    name = valid_name(Path(str(d.get("name") or "")).stem)
+    name = _resolve_song_name(d.get("name"))
     if not name:
         return JSONResponse({"ok": False, "error": "名称不合法"}, status_code=400)
     step = float(d.get("step", 8.0))
@@ -1764,6 +2044,7 @@ async def process(req: Request):
                     {"ok": False, "error": "纯音频曲目无视频画面，不支持 OMR 识谱"},
                     status_code=400,
                 )
+            _begin_job(name)
             set_status(name, "排队中（ADT）", 1)
             threading.Thread(target=run_adt_pipeline,
                              args=(name, audio_mp3(name), trim_to_drums), daemon=True).start()
@@ -1774,6 +2055,7 @@ async def process(req: Request):
                     {"ok": False, "error": "PDF 曲目不支持 ADT 音频扒谱，请使用 OMR 识谱"},
                     status_code=400,
                 )
+            _begin_job(name)
             set_status(name, "排队中（PDF OMR）", 1)
             threading.Thread(target=run_pdf_omr_pipeline,
                              args=(name, source_pdf(name)), daemon=True).start()
@@ -1845,8 +2127,8 @@ async def fetch_url(req: Request):
         name = safe_song_name(fallback_raw)
     if not name:
         return JSONResponse({"ok": False, "error": "需要视频链接和文件名"}, status_code=400)
-    if not auto_named and root_video(name).exists():
-        return JSONResponse({"ok": False, "error": "同名视频已存在"}, status_code=409)
+    if not auto_named and (root_video(name).exists() or song_dir(name).exists()):
+        return JSONResponse({"ok": False, "error": f"曲库中已存在「{name}」", "conflict": True}, status_code=409)
     now = time.time()
     with FETCH_LOCK:
         if FETCH_STATE["active"]:
@@ -1855,9 +2137,41 @@ async def fetch_url(req: Request):
         if wait > 0:
             return JSONResponse({"ok": False, "error": f"频控：请 {int(wait) + 1}s 后再试"}, status_code=429)
         FETCH_STATE["active"] = True
+        FETCH_STATE["name"] = name
+    _begin_job(name)
     set_status(name, "排队中", 1)
     threading.Thread(target=run_fetch, args=(url, name, platform, route, step), daemon=True).start()
     return {"ok": True, "name": name, "platform": platform, "route": route, "resolvedTitle": resolved_title}
+
+
+@app.post("/api/cancel-job")
+async def cancel_job(req: Request):
+    """Cancel an active background transcription/fetch/stem job for a song."""
+    d = await req.json()
+    name = _resolve_song_name(d.get("name"))
+    if not name:
+        return JSONResponse({"ok": False, "error": "名称不合法"}, status_code=400)
+    fetch_cancelled = False
+    with FETCH_LOCK:
+        if FETCH_STATE.get("name") == name:
+            FETCH_STATE["active"] = False
+            FETCH_STATE["name"] = None
+            FETCH_STATE["last"] = 0.0
+            fetch_cancelled = True
+    with LOCK:
+        ctrl = JOB_CONTROLS.get(name)
+        had_job = bool(ctrl or fetch_cancelled or (name in JOBS and JOBS[name].get("pct", 100) < 100))
+        if ctrl is not None:
+            ctrl["event"].set()
+            procs = list(ctrl["procs"])
+        else:
+            procs = []
+        JOBS.pop(name, None)
+    with _VIDEOS_SUMMARY_LOCK:
+        _VIDEOS_SUMMARY_CACHE.pop(name, None)
+    for proc in procs:
+        _kill_process_tree(proc)
+    return {"ok": True, "cancelled": had_job, "name": name}
 
 
 @app.get("/api/capabilities")
@@ -2150,7 +2464,10 @@ def song(name: str):
         m = m if m > 1 else 0  # mr=小节跨度；旧数据/OMR 脏值 1 归一为 0
         # rhythm-broken bars: visual-copied (badge) or still-unrepaired (red
         # flag for manual review). Super-res-fixed bars aren't broken anymore.
-        broken = (img_bar in rhythm_broken) and (img_bar not in copied)
+        if saved and i < len(saved) and "rhythmBroken" in saved[i]:
+            broken = bool(saved[i]["rhythmBroken"])
+        else:
+            broken = (img_bar in rhythm_broken) and (img_bar not in copied)
         bars.append({"bar": i + 1, "imgBar": img_bar, "img": (img_bar in has_img),
                      "mr": m, "ins": ins, "copied": img_bar in copied,
                      "rhythmBroken": broken,
@@ -2178,11 +2495,16 @@ def song(name: str):
             entry["cellTechniques"] = techniques[i]
         if i < len(stickings) and stickings[i]:
             entry["sticking"] = stickings[i]
+    resolved_warnings = (
+        list(stored["warnings"] or [])
+        if stored and "warnings" in stored
+        else (manifest.get("scoreWarnings", []) if grid_source(name) == "score" else warnings)
+    )
     return {"name": name, "total": total, "drums": DRUMS, "bars": bars,
             "timeSignature": signature,
             "dynamics": dyn_flat,
             "grooveFeel": _groove_feel(name),
-            "source": grid_source(name), "warnings": (manifest.get("scoreWarnings", []) if grid_source(name) == "score" else warnings),
+            "source": grid_source(name), "warnings": resolved_warnings,
             "cellsPerBar": cpb, "hasAudio": has_audio(name),
             "hasVideo": root_video(name).is_file(),
             "copiedCount": len(copied),
@@ -2384,24 +2706,74 @@ def drum_kit_dir(name):
     return song_dir(name) / "drum_kit"
 
 
+def _adt_stem_dirs(name):
+    """Cached stem directories produced by the ADT pipeline for a song."""
+    stems_root = ROOT / ".cache" / "adt_studio" / name / "stems"
+    if not stems_root.is_dir():
+        return []
+    return [d for d in sorted(stems_root.iterdir()) if d.is_dir()]
+
+
+def _drums_wav_path(name):
+    """Return music/<name>/drums.wav, or fall back to cached ADT drums.wav."""
+    primary = song_dir(name) / "drums.wav"
+    if primary.exists():
+        return primary
+    for sdir in _adt_stem_dirs(name):
+        cand = sdir / "drums.wav"
+        if cand.exists():
+            return cand
+    return None
+
+
 def stem_wav(name, label):
     """Resolve the Jarredou output wav for one stem label. The audio-separator
     package names files '<input-stem>_(<label>)_MDX23C-DrumSep-aufr33-jarredou.wav';
     the input stem is 'drums' so the prefix is 'drums_'."""
-    kit = drum_kit_dir(name)
-    if not kit.exists():
-        return None
-    matches = list(kit.glob(f"*({label})_*.wav"))
-    return matches[0] if matches else None
+    dirs = [drum_kit_dir(name), *(sdir / "drum_kit" for sdir in _adt_stem_dirs(name))]
+    for kit in dirs:
+        if not kit.exists():
+            continue
+        matches = list(kit.glob(f"*({label})_*.wav"))
+        if matches:
+            return matches[0]
+    return None
 
 
-def _separate_stems_thread(name, drums_only=False):
+def _compute_peak_envelope(wav_path: Path, bins_per_sec: int):
+    """Downsample a wav file into uint8 peak bins for offset alignment."""
+    import numpy as np
+    import soundfile as sf
+    with sf.SoundFile(str(wav_path)) as f:
+        sr = f.samplerate
+        total_frames = len(f)
+        if sr <= 0 or total_frames <= 0:
+            return b"", 0.0
+        duration = total_frames / sr
+        n_bins = max(1, int(round(duration * bins_per_sec)))
+        data = f.read(dtype="float32", always_2d=True)
+    mono = np.max(np.abs(data), axis=1)
+    edges = np.linspace(0, len(mono), n_bins + 1, dtype=np.int64)
+    peaks = np.zeros(n_bins, dtype=np.float32)
+    for i in range(n_bins):
+        a, b = edges[i], edges[i + 1]
+        if b > a:
+            peaks[i] = float(np.max(mono[a:b]))
+    max_peak = float(np.max(peaks)) if len(peaks) else 0.0
+    if max_peak > 1e-6:
+        peaks = np.clip(peaks / max_peak, 0.0, 1.0)
+    return (peaks * 255.0).round().astype(np.uint8).tobytes(), duration
+
+
+def _separate_stems_thread(name, drums_only=False, ctrl=None):
     """Background: Demucs drum separation -> Jarredou 6-stem split. Reports
     progress via set_status so pollJob can show it. Output wavs land in
     music/<name>/drum_kit/ (per the feature spec — stems live beside the song).
     drums_only stops after Demucs (the full separated drum track listeners
     asked for) and skips the slower Jarredou kit split."""
+    active = ctrl
     try:
+        check_job_cancelled(name, active)
         set_status(name, "分离鼓件：提取鼓轨（Demucs）", 5)
         # audio-separator's default model_file_dir is "/tmp/audio-separator-models/",
         # which on Windows resolves to a drive-relative C:\tmp\... that may differ
@@ -2424,6 +2796,7 @@ def _separate_stems_thread(name, drums_only=False):
                 return
             separate_drums(src, drums_wav)
 
+        check_job_cancelled(name, active)
         if drums_only:
             set_status(name, "完成", 100)
             return
@@ -2437,10 +2810,17 @@ def _separate_stems_thread(name, drums_only=False):
             return
         marker.unlink(missing_ok=True)
         separate_drum_kit(drums_wav, kit)
+        check_job_cancelled(name, active)
         marker.touch()
         set_status(name, "完成", 100)
+    except JobCancelled:
+        with LOCK:
+            JOBS.pop(name, None)
     except Exception as e:  # noqa: BLE001
         set_status(name, "分离失败", 0, error=str(e))
+    finally:
+        if active is not None:
+            _end_job(name, active)
 
 
 @app.get("/api/stem-status")
@@ -2452,10 +2832,39 @@ def stem_status(name: str):
     if not name:
         return JSONResponse({"err": "bad name"}, status_code=400)
     have = [l for l in STEM_LABELS if stem_wav(name, l)]
-    if (song_dir(name) / "drums.wav").exists():
+    if _drums_wav_path(name) is not None:
         have.append("drums")
     return {"name": name, "stems": have,
             "complete": len([l for l in have if l in STEM_LABELS]) == len(STEM_LABELS)}
+
+
+@app.get("/api/stem-waveforms")
+def stem_waveforms(name: str, rate: int = 200):
+    """Return base64-encoded uint8 peak envelopes for cached drum stems."""
+    name = valid_name(name)
+    if not name:
+        return JSONResponse({"err": "bad name"}, status_code=400)
+    bins_per_sec = max(50, min(500, int(rate or 200)))
+    stems = {}
+    duration = 0.0
+    for label in (*STEM_LABELS, "drums"):
+        wav = _drums_wav_path(name) if label == "drums" else stem_wav(name, label)
+        if not wav or not wav.exists():
+            continue
+        try:
+            env, dur = _compute_peak_envelope(wav, bins_per_sec)
+        except Exception:
+            continue
+        stems[label] = base64.b64encode(env).decode("ascii")
+        duration = max(duration, dur)
+    complete = all(label in stems for label in STEM_LABELS)
+    return {
+        "name": name,
+        "binsPerSecond": bins_per_sec,
+        "duration": duration,
+        "complete": complete,
+        "stems": stems,
+    }
 
 
 @app.post("/api/separate-stems")
@@ -2476,11 +2885,13 @@ async def separate_stems(req: Request):
                                 status_code=409)
     # if already complete, nothing to do
     if drums_only:
-        if (song_dir(name) / "drums.wav").exists():
+        if _drums_wav_path(name) is not None:
             return {"ok": True, "name": name, "cached": True}
     elif all(stem_wav(name, l) for l in STEM_LABELS):
         return {"ok": True, "name": name, "cached": True}
-    threading.Thread(target=_separate_stems_thread, args=(name, drums_only),
+    ctrl = _begin_job(name)
+    set_status(name, "排队中（分轨分离）", 1)
+    threading.Thread(target=_separate_stems_thread, args=(name, drums_only, ctrl),
                      daemon=True).start()
     return {"ok": True, "name": name, "cached": False}
 
@@ -2493,7 +2904,7 @@ def stem(name: str, stem: str):
     if not name or (stem != "drums" and stem not in STEM_LABELS):
         return JSONResponse({"err": "bad request"}, status_code=400)
     if stem == "drums":
-        wav = song_dir(name) / "drums.wav"
+        wav = _drums_wav_path(name)
     else:
         wav = stem_wav(name, stem)
     if wav and wav.exists():
@@ -2634,7 +3045,7 @@ _UNSET_SOURCE_TEMPO = object()
 def _write_annotated(name, grid, total, bpm=None, offsetMs=None, ts=None, barBpm=None,
                      bars=None, dynamics=None, subtitle=None, author=None,
                      score_title=None, system_breaks=None, groove_feel=None, meter=None, loop_range=None,
-                     source_tempo=_UNSET_SOURCE_TEMPO):
+                     source_tempo=_UNSET_SOURCE_TEMPO, warnings=None):
     from scripts.studio.meter import bar_widths, checked_meter, grid_stride
     # The meter decides the grid stride: `ts` alone still means an x/4 meter, so older clients
     # keep working, while `meter` carries the note value (6/8 stays 6/8).
@@ -2754,6 +3165,8 @@ def _write_annotated(name, grid, total, bpm=None, offsetMs=None, ts=None, barBpm
                 )
                 if valid_hands:
                     entry["sticking"] = valid_hands
+            if "rhythmBroken" in b:
+                entry["rhythmBroken"] = bool(b.get("rhythmBroken"))
             legacy = b.get("dynamics")
             if legacy:
                 for e in _normalize_dynamics(legacy, 1, cpb):
@@ -2767,6 +3180,8 @@ def _write_annotated(name, grid, total, bpm=None, offsetMs=None, ts=None, barBpm
     loop = checked_loop_range(loop_range, total)
     if loop:
         payload["loopRange"] = loop
+    if warnings is not None:
+        payload["warnings"] = [str(w) for w in warnings]
     payload["grooveFeel"] = _normalize_groove_feel(groove_feel) if groove_feel is not None else _groove_feel(name)
     payload.update(_normalize_score_metadata(subtitle, author, score_title))
     from scripts.omr_studio_import import atomic_write, encoded
@@ -2787,7 +3202,8 @@ async def save(req: Request):
                                subtitle=d.get("subtitle"), author=d.get("author"),
                                score_title=d.get("scoreTitle"), system_breaks=d.get("systemBreaks"),
                                groove_feel=d.get("grooveFeel"), meter=d.get("meter"), loop_range=d.get("loopRange"),
-                               source_tempo=d.get("sourceTempo", _UNSET_SOURCE_TEMPO))
+                               source_tempo=d.get("sourceTempo", _UNSET_SOURCE_TEMPO),
+                               warnings=d.get("warnings"))
     except ValueError as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
     write_manifest(name, annotatedGrid=str(ann.relative_to(ROOT)), reviewStatus="in_review")
@@ -2807,7 +3223,8 @@ async def export(req: Request):
                                subtitle=d.get("subtitle"), author=d.get("author"),
                                score_title=d.get("scoreTitle"), system_breaks=d.get("systemBreaks"),
                                groove_feel=d.get("grooveFeel"), meter=d.get("meter"), loop_range=d.get("loopRange"),
-                               source_tempo=d.get("sourceTempo", _UNSET_SOURCE_TEMPO))
+                               source_tempo=d.get("sourceTempo", _UNSET_SOURCE_TEMPO),
+                               warnings=d.get("warnings"))
         out, info = build_zip(name, grid, total,
                               bpm_override=d.get("bpm"), offset_override=d.get("offsetMs"),
                               bar_bpm=d.get("barBpm"))
@@ -2827,14 +3244,14 @@ async def delete_song(req: Request):
     annotation and all per-song caches. Irreversible — the frontend asks
     for explicit confirmation before calling."""
     d = await req.json()
-    name = valid_name(Path(str(d.get("name") or "")).stem)
+    name = _resolve_song_name(d.get("name"))
     if not name:
         return JSONResponse({"ok": False, "error": "名称不合法"}, status_code=400)
-    import shutil
     targets = [
         root_video(name),                        # music/<name>.mp4
         song_dir(name),                          # music/<name>/ (audio, grids, bars…)
         upload_video(name),                      # .cache/omr_uploads/<name>.mp4
+        ROOT / ".cache" / "omr_uploads" / f"{name}.pdf",  # uploaded PDF source
         ROOT / ".cache" / "adt_studio" / name,   # ADT workdir (stems/midi/beats)
         ROOT / ".cache" / "omr_bars" / name,     # Audiveris row cache
         ROOT / ".cache" / "omr" / name,          # video frames
@@ -2843,17 +3260,20 @@ async def delete_song(req: Request):
     removed, errors = [], []
     for t in targets:
         try:
-            if t.is_dir():
-                shutil.rmtree(t)
-                removed.append(str(t.relative_to(ROOT)))
-            elif t.exists():
-                t.unlink()
+            if _remove_path_with_retry(t):
                 removed.append(str(t.relative_to(ROOT)))
         except Exception as e:  # noqa: BLE001
             errors.append(f"{t.name}: {e}")
     with LOCK:
         JOBS.pop(name, None)
-    return {"ok": not errors, "removed": removed, "errors": errors}
+    with _VIDEOS_SUMMARY_LOCK:
+        _VIDEOS_SUMMARY_CACHE.pop(name, None)
+    if errors:
+        return JSONResponse(
+            {"ok": False, "error": "; ".join(errors), "removed": removed, "errors": errors},
+            status_code=500,
+        )
+    return {"ok": True, "removed": removed, "errors": []}
 
 
 @app.post("/api/rename")
@@ -2862,7 +3282,7 @@ async def rename_song(req: Request):
     new name. Mirrors the delete-song target list so nothing is orphaned.
     Refuses if the song is busy (processing) or the new name already exists."""
     d = await req.json()
-    old = valid_name(Path(str(d.get("old") or "")).stem)
+    old = _resolve_song_name(d.get("old"))
     new = valid_name(str(d.get("new") or ""))
     if not old or not new:
         return JSONResponse({"ok": False, "error": "名称不合法"}, status_code=400)
@@ -2881,6 +3301,7 @@ async def rename_song(req: Request):
     targets = [
         root_video(old),                              # music/<old>.mp4
         upload_video(old),                            # .cache/omr_uploads/<old>.mp4
+        ROOT / ".cache" / "omr_uploads" / f"{old}.pdf",  # uploaded PDF source
         ROOT / ".cache" / "adt_studio" / old,         # ADT workdir (stems/midi/beats)
         ROOT / ".cache" / "omr_bars" / old,           # Audiveris row cache
         ROOT / ".cache" / "omr" / old,                # video frames

@@ -10,10 +10,11 @@ import { scoreLegendEntries } from "../../utils/scoreLegend";
 import { buildScoreSystems, paginateScore, type PrintOrientation } from "../../utils/scoreSystems";
 import { PerformanceScoreHeader, PerformanceScoreSystem, type ScoreMetadataField, type ScorePosition } from "./PerformanceScore";
 import { PerformanceVideo } from "./PerformanceVideo";
+import { ChannelVolume } from "../ChannelVolume";
 import { DEFAULT_PERFORMANCE_MIX, type PerformanceMix } from "../../audio/performanceMix";
 
 export function PerformanceModal({ lang, song, naturalSpacing = false, cursorStep = "sixteenth", initialBar = 0, initialCell = 0, onSystemBreakChange,
-  playback, readPlaybackTime, onPlayback, onMetadataChange, onClose, mix = DEFAULT_PERFORMANCE_MIX }: {
+  playback, readPlaybackTime, onPlayback, onMetadataChange, onDrumVolChange, onBgmVolChange, onClose, mix = DEFAULT_PERFORMANCE_MIX }: {
   lang: Lang;
   song: SongPayload;
   naturalSpacing?: boolean;
@@ -26,21 +27,46 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
   onPlayback?: (action: "play" | "pause" | "stop", bar?: number, cell?: number, stem?: string) => void;
   mix?: PerformanceMix;
   onMetadataChange?: (field: ScoreMetadataField, value: string) => void;
+  onDrumVolChange?: (vol: number) => void;
+  onBgmVolChange?: (vol: number) => void;
   onClose: () => void;
 }) {
   const [mode, setMode] = useState<"score" | "pdf">("score");
   const [legendOn, setLegendOn] = useState(() => localStorage.getItem("studio.scoreLegend") === "1");
   const [legendLang, setLegendLang] = useState<Lang>(() => localStorage.getItem("studio.scoreLegendLang") === "en" ? "en" : "zh");
   const [orientation, setOrientation] = useState<PrintOrientation>(() => localStorage.getItem("studio.pdfOrientation") === "portrait" ? "portrait" : "landscape");
+  const [autoLayout, setAutoLayout] = useState<boolean>(() => {
+    const saved = localStorage.getItem("studio.scoreAutoLayout");
+    return saved === null ? naturalSpacing : saved === "1";
+  });
   const [wideThirtySeconds, setWideThirtySeconds] = useState(() => localStorage.getItem("studio.wide32nd") !== "0");
+  const [showBarBpm, setShowBarBpm] = useState(() => localStorage.getItem("studio.scoreBarBpm") !== "0");
   const [position, setPosition] = useState<ScorePosition>({ bar: Math.min(initialBar, Math.max(0, song.total - 1)), cell: initialCell });
   const [recording, setRecording] = useState(false);
   const [stem, setStem] = useState("");
+  const [localVolumes, setLocalVolumes] = useState<{ drum?: number; bgm?: number }>({});
+  const effectiveMix = useMemo<PerformanceMix>(() => ({
+    ...mix,
+    drumVolume: onDrumVolChange ? mix.drumVolume : (localVolumes.drum ?? mix.drumVolume),
+    backingVolume: onBgmVolChange ? mix.backingVolume : (localVolumes.bgm ?? mix.backingVolume),
+  }), [mix, localVolumes, onDrumVolChange, onBgmVolChange]);
+  const handleDrumVol = useCallback((vol: number) => {
+    if (onDrumVolChange) onDrumVolChange(vol);
+    else setLocalVolumes((prev) => ({ ...prev, drum: vol }));
+  }, [onDrumVolChange]);
+  const handleBgmVol = useCallback((vol: number) => {
+    if (onBgmVolChange) onBgmVolChange(vol);
+    else setLocalVolumes((prev) => ({ ...prev, bgm: vol }));
+  }, [onBgmVolChange]);
   const [recordControls, setRecordControls] = useState<HTMLDivElement | null>(null);
   const [recordStatus, setRecordStatus] = useState<HTMLDivElement | null>(null);
+  const exitVideoPreview = useRef<(() => boolean) | null>(null);
   const scoreHost = useRef<HTMLDivElement>(null);
   const pendingBarFocus = useRef<number | null>(null);
-  const systems = useMemo(() => buildScoreSystems(song, naturalSpacing, wideThirtySeconds), [song, naturalSpacing, wideThirtySeconds]);
+  const systems = useMemo(
+    () => buildScoreSystems(song, autoLayout, wideThirtySeconds, showBarBpm),
+    [song, autoLayout, wideThirtySeconds, showBarBpm],
+  );
   const pages = useMemo(() => paginateScore(systems, orientation), [systems, orientation]);
   const legend = useMemo(() => legendOn ? scoreLegendEntries(song, legendLang) : [], [song, legendOn, legendLang]);
   const cells = useMemo(() => barCellCounts(song), [song]);
@@ -102,9 +128,13 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
     setPosition({ bar: now.bar, cell: Math.floor(now.cell) });
     onPlayback?.("pause");
   };
+  const handleBack = useCallback(() => {
+    if (exitVideoPreview.current?.()) return;
+    onClose();
+  }, [onClose]);
   const row = (measures: typeof systems[number], print: boolean) => (
     <PerformanceScoreSystem key={measures[0].startBar} lang={lang} measures={measures} drums={song.drums}
-      naturalSpacing={naturalSpacing} selectedBar={measures === activeSystem ? active.bar : -1}
+      naturalSpacing={autoLayout} selectedBar={measures === activeSystem ? active.bar : -1}
       onSelectBar={onSystemBreakChange || onPlayback ? selectBar : undefined}
       restPosition={!print && !playing && measures === activeSystem ? position : undefined}
       readPosition={!print && playing && measures === activeSystem ? readPosition : undefined}
@@ -115,7 +145,7 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
     onOpenChange={(open) => { if (!open) onClose(); }} closeLabel={tPair(lang, "返回", "Back")}
     title={<span className="wb-sr-only">{`${tr(lang, "performancePrint")} — ${song.scoreTitle || song.name}`}</span>}
     headerExtra={<>
-      <Button size="sm" variant="ghost" className="wb-performance-back" onClick={onClose} aria-label={tPair(lang, "返回", "Back")}>
+      <Button size="sm" variant="ghost" className="wb-performance-back" onClick={handleBack} aria-label={tPair(lang, "返回", "Back")}>
         <ArrowLeft size={13} aria-hidden="true" />
         <span>{tPair(lang, "返回", "Back")}</span>
       </Button>
@@ -130,9 +160,19 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
       <Separator orientation="vertical" />
 
       <div className="wb-toolbar-group wb-performance-style-group" role="group" aria-label={tPair(lang, "鼓谱绘制风格", "Score drawing style")}>
+        <Button id="perfAutoLayoutBtn" size="sm" variant="toggle" active={autoLayout} aria-pressed={autoLayout} disabled={recording}
+          title={tPair(lang, "自动调节音符间距与小节宽度（不严格按 16 分均分）", "Automatically adapt note spacing and measure widths")}
+          onClick={() => { setAutoLayout(!autoLayout); localStorage.setItem("studio.scoreAutoLayout", autoLayout ? "0" : "1"); }}>
+          <span>{tPair(lang, "自动布局", "Auto layout")}</span>
+        </Button>
         <Button size="sm" variant="toggle" active={wideThirtySeconds} aria-pressed={wideThirtySeconds} disabled={recording}
           onClick={() => { setWideThirtySeconds(!wideThirtySeconds); localStorage.setItem("studio.wide32nd", wideThirtySeconds ? "0" : "1"); }}>
           <span>{tPair(lang, "32 分加宽", "Wide 32nd-note bars")}</span>
+        </Button>
+        <Button size="sm" variant="toggle" active={showBarBpm} aria-pressed={showBarBpm} disabled={recording}
+          title={tPair(lang, "显示或隐藏小节特殊 BPM 标记", "Show or hide per-bar BPM markers")}
+          onClick={() => { setShowBarBpm(!showBarBpm); localStorage.setItem("studio.scoreBarBpm", showBarBpm ? "0" : "1"); }}>
+          <span>{tPair(lang, "小节 BPM", "Bar BPM")}</span>
         </Button>
         {mode === "pdf" && (
           <div className="wb-segmented-bar" role="group" aria-label={tPair(lang, "纸张方向", "Page orientation")}>
@@ -219,7 +259,16 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
         </span>
         {mode === "score" && <div ref={setRecordStatus} className="wb-performance-status-slot" />}
       </div>
-      {mode === "score" && <div ref={setRecordControls} className="wb-performance-record-controls" />}
+      {mode === "score" && (
+        <div className="wb-performance-foot-right">
+          <div className="wb-performance-volumes">
+            <ChannelVolume lang={lang} channel="drum" value={effectiveMix.drumVolume} onChange={handleDrumVol} disabled={recording} />
+            <ChannelVolume lang={lang} channel="bgm" value={effectiveMix.backingVolume} onChange={handleBgmVol} disabled={recording || !song.hasAudio} />
+          </div>
+          <Separator orientation="vertical" />
+          <div ref={setRecordControls} className="wb-performance-record-controls" />
+        </div>
+      )}
     </div>}>
     <div ref={scoreHost} className="wb-performance-score" onKeyDown={(event) => {
       const target = event.target as HTMLElement;
@@ -233,9 +282,9 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
         changeBreak(Number(bar), false, true);
       }
     }}>
-      {mode === "score" ? <PerformanceVideo lang={lang} song={song} systems={systems} naturalSpacing={naturalSpacing} legend={legend}
-        controlsHost={recordControls} statusHost={recordStatus} position={active} onStateChange={setRecording} onBegin={() => { if (playing) pause(); }}
-        mix={mix} stem={stem} onStemChange={(next) => {
+      {mode === "score" ? <PerformanceVideo lang={lang} song={song} systems={systems} naturalSpacing={autoLayout} legend={legend}
+        controlsHost={recordControls} statusHost={recordStatus} exitPreviewRef={exitVideoPreview} position={active} onStateChange={setRecording} onBegin={() => { if (playing) pause(); }}
+        mix={effectiveMix} stem={stem} onStemChange={(next) => {
           setStem(next);
           if (playing) {
             const now = readPosition() ?? active;

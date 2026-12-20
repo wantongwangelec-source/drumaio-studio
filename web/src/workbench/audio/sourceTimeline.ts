@@ -5,6 +5,18 @@ export function backingTrackTime(gridSeconds: number, offsetMs: number): number 
   return gridSeconds - offsetMs / 1000;
 }
 
+/** Convert stored DMO `bgmConfig.offsetMs` to user-facing drum offset (negated, no `-0`). */
+export function toDrumOffsetMs(storedOffsetMs: number): number {
+  const n = -storedOffsetMs;
+  return n === 0 ? 0 : n;
+}
+
+/** Convert user-facing drum offset back to stored DMO `bgmConfig.offsetMs` (negated, no `-0`). */
+export function fromDrumOffsetMs(drumOffsetMs: number): number {
+  const n = -drumOffsetMs;
+  return n === 0 ? 0 : n;
+}
+
 export function backingTimeline(starts: number[], cells: number[], tempo: SourceTempo | undefined, offsetMs: number) {
   const origins = [backingTrackTime(0, offsetMs)];
   const ratios = cells.map((width, bar) => {

@@ -384,3 +384,392 @@ def test_ai_video_analyze_extracts_backing_audio_and_attaches_on_import(client, 
     imp2 = client.post('/api/ai/import', json={'token': b2['token'], 'name': 'SilentClip'})
     assert imp2.status_code == 200, imp2.text
     assert not (studio.song_dir('SilentClip') / 'SilentClip.audio.mp3').exists()
+
+
+def test_ai_analyze_existing_pdf_song_and_replace_import(client, monkeypatch):
+    from pypdf import PdfWriter
+
+    pdf_buf = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(100, 100)
+    writer.write(pdf_buf)
+    pdf_bytes = pdf_buf.getvalue()
+
+    sdir = studio.song_dir('faint')
+    sdir.mkdir(parents=True, exist_ok=True)
+    grid = [[0] * 16 for _ in studio.DRUMS]
+    (sdir / 'omr_grid.json').write_text(json.dumps({'grid': grid, 'total': 1, 'drums': studio.DRUMS}), encoding='utf-8')
+    (sdir / 'omr_manifest.json').write_text(json.dumps({'source': 'omr_studio', 'scoreFormat': 'pdf', 'bars': 1}), encoding='utf-8')
+    studio.source_pdf('faint').write_bytes(pdf_bytes)
+
+    result = candidate()
+    result.update(format='ai-candidate', studio={'warnings': ['candidate'], 'events': result['events']})
+    monkeypatch.setattr(api, 'analyze', lambda *a: result)
+
+    # Re-analyze existing stored PDF song without re-uploading the file
+    res = client.post(
+        '/api/ai/analyze',
+        data={'source_song': 'faint', 'endpoint': 'http://example.test/chat', 'model': 'vision'},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body['ok'] is True
+    assert body['strategy'] == 'vision'
+    token = body['token']
+
+    imp = client.post('/api/ai/import', json={'token': token, 'name': 'faint', 'replace': True})
+    assert imp.status_code == 200, imp.text
+    assert imp.json()['ok'] is True
+    assert imp.json()['name'] == 'faint'
+    assert studio.source_pdf('faint').exists()
+    faint_entry = next(v for v in client.get('/api/videos').json()['videos'] if v['name'] == 'faint')
+    assert faint_entry['hasPdf'] is True
+
+    # Creating a brand-new song from an uploaded PDF preserves <name>.source.pdf
+    res_new = client.post(
+        '/api/ai/analyze',
+        files={'file': ('new_sheet.pdf', pdf_bytes)},
+        data={'endpoint': 'http://example.test/chat', 'model': 'vision'},
+    )
+    assert res_new.status_code == 200, res_new.text
+    new_token = res_new.json()['token']
+    imp_new = client.post('/api/ai/import', json={'token': new_token, 'name': 'NewPdfAI'})
+    assert imp_new.status_code == 200, imp_new.text
+    assert studio.source_pdf('NewPdfAI').exists()
+    new_entry = next(v for v in client.get('/api/videos').json()['videos'] if v['name'] == 'NewPdfAI')
+    assert new_entry['hasPdf'] is True
+
+
+def test_ai_analyze_force_vision_skips_omr_routing_and_supports_existing_video_song(client, monkeypatch):
+    studio.root_video('ClipSong').write_bytes(b'fake-mp4')
+
+    def fail_classifier(*_a, **_kw):
+        raise AssertionError('must not call classifier when strategy=vision')
+
+    result = candidate()
+    result.update(format='ai-candidate', studio={'warnings': ['candidate'], 'events': result['events']})
+    monkeypatch.setattr(api, 'choose_ai_strategy', fail_classifier)
+    monkeypatch.setattr(api, 'analyze', lambda *a: result)
+    monkeypatch.setattr(api, '_extract_video_audio_mp3', lambda *_a, **_kw: None)
+
+    # 1. Uploaded video with strategy=vision skips OMR classifier completely
+    r_up = client.post(
+        '/api/ai/analyze',
+        files={'file': ('clip.mp4', b'fake-mp4', 'video/mp4')},
+        data={'endpoint': 'http://example.test/chat', 'model': 'vision', 'strategy': 'vision'},
+    )
+    assert r_up.status_code == 200, r_up.text
+    assert r_up.json()['strategy'] == 'vision'
+    assert r_up.json()['token']
+
+    # 2. Stored video song via source_song + strategy=vision
+    r_src = client.post(
+        '/api/ai/analyze',
+        data={'source_song': 'ClipSong', 'endpoint': 'http://example.test/chat', 'model': 'vision', 'strategy': 'vision'},
+    )
+    assert r_src.status_code == 200, r_src.text
+    assert r_src.json()['strategy'] == 'vision'
+    assert r_src.json()['token']
+
+
+def test_ai_cli_config_and_secret_preservation(tmp_path):
+    from scripts import ai_cli
+
+    # Defaults safely when agent-settings.json is absent
+    cfg = ai_cli.read_agent_cli_config(tmp_path)
+    assert cfg == {
+        'provider': 'openai-compatible',
+        'cliPreset': 'claude',
+        'cliCommand': '',
+        'cliArgs': '',
+        'endpoint': '',
+        'model': '',
+        'hasKey': False,
+    }
+
+    # Existing secrets and unrelated Agent settings are preserved and never returned
+    raw_file = tmp_path / 'agent-settings.json'
+    raw_file.write_text(
+        json.dumps({
+            'provider': 'local-cli',
+            'endpoint': 'https://example.test/v1/chat/completions',
+            'model': 'gpt-4o',
+            'encryptedKey': 'c2VjcmV0LWVuY3J5cHRlZA==',
+            'cliPreset': 'claude',
+            'cliCommand': '',
+            'cliArgs': '',
+            'mcpEnabled': False,
+            'activeSkills': ['beat-helper'],
+        }),
+        encoding='utf-8',
+    )
+
+    updated = ai_cli.write_agent_cli_config(tmp_path, {
+        'cliPreset': 'codex',
+        'cliCommand': 'codex',
+        'cliArgs': '',
+    })
+    assert updated['cliPreset'] == 'codex'
+    assert updated['cliCommand'] == 'codex'
+    assert updated['hasKey'] is True
+    assert 'encryptedKey' not in updated
+
+    stored = json.loads(raw_file.read_text(encoding='utf-8'))
+    assert stored['encryptedKey'] == 'c2VjcmV0LWVuY3J5cHRlZA=='
+    assert stored['mcpEnabled'] is False
+    assert stored['activeSkills'] == ['beat-helper']
+    assert stored['endpoint'] == 'https://example.test/v1/chat/completions'
+    assert stored['provider'] == 'local-cli'
+
+    with pytest.raises(ValueError):
+        ai_cli.write_agent_cli_config(tmp_path, {'cliPreset': 'invalid-cli'})
+    with pytest.raises(ValueError):
+        ai_cli.write_agent_cli_config(tmp_path, {'cliCommand': 'bad\ncmd'})
+    with pytest.raises(ValueError):
+        ai_cli.write_agent_cli_config(tmp_path, {'cliArgs': 'bad\x00arg'})
+
+
+def test_ai_cli_detection_command_building_and_win_cmd_spec(tmp_path, monkeypatch):
+    from scripts import ai_cli
+
+    assert ai_cli.pick_preferred_cli_path(
+        ['C:\\bin\\codex.bat', 'C:\\bin\\codex.cmd', 'C:\\bin\\codex.exe', 'C:\\bin\\codex.com'],
+        platform='win32',
+    ) == 'C:\\bin\\codex.exe'
+    assert ai_cli.pick_preferred_cli_path(
+        ['C:\\bin\\claude.bat', 'C:\\bin\\claude.cmd'],
+        platform='win32',
+    ) == 'C:\\bin\\claude.cmd'
+
+    work_dir = tmp_path / 'imgs'
+    work_dir.mkdir()
+    img1 = work_dir / 'image_01.jpg'
+    img2 = work_dir / 'image_02.jpg'
+    img1.write_bytes(b'jpg1')
+    img2.write_bytes(b'jpg2')
+
+    monkeypatch.setattr(ai_cli, 'resolve_cli_executable', lambda cmd, **kw: f'/usr/bin/{cmd}')
+
+    exe, codex_args = ai_cli.build_cli_vision_command('codex', '', '', 'PROMPT', [img1, img2], work_dir)
+    assert exe == '/usr/bin/codex'
+    assert codex_args[:6] == ['exec', '--skip-git-repo-check', '--ephemeral', '--json', '-s', 'read-only']
+    assert '-i' in codex_args and str(img1) in codex_args and str(img2) in codex_args
+    assert codex_args[-1] == 'PROMPT'
+
+    # Built-in preset ignores Agent-only cli_args containing {{mcpConfig}}
+    _, claude_args = ai_cli.build_cli_vision_command(
+        'claude', '', '--mcp-config {{mcpConfig}} -p {{prompt}}', 'PROMPT', [img1], work_dir,
+    )
+    assert '--tools' in claude_args and 'Read' in claude_args
+    assert '--allowedTools' in claude_args
+    assert '--add-dir' in claude_args and str(work_dir) in claude_args
+    assert '--output-format' in claude_args and 'stream-json' in claude_args
+    assert '--verbose' in claude_args
+    assert '--mcp-config' not in claude_args
+
+    for preset, flag in (
+        ('agy', 'stream-json'),
+        ('gemini', 'stream-json'),
+        ('opencode', 'json'),
+        ('qwen', 'stream-json'),
+        ('kimi', '--print'),
+        ('codebuddy', 'stream-json'),
+        ('iflow', '--yolo'),
+        ('qodercli', 'stream-json'),
+    ):
+        _, args = ai_cli.build_cli_vision_command(preset, '', '', 'PROMPT', [img1], work_dir)
+        assert flag in args, preset
+
+    # Custom preset expands {{images}}, {{imageDir}}, and {{prompt}}
+    _, custom_args = ai_cli.build_cli_vision_command(
+        'custom', 'my-vision', '--dir {{imageDir}} --img {{images}} --ask {{prompt}}', 'PROMPT', [img1, img2], work_dir,
+    )
+    assert custom_args == ['--dir', str(work_dir), '--img', str(img1), str(img2), '--ask', 'PROMPT']
+
+    # Windows .cmd shim returns a single verbatim string; .exe returns argv list
+    cmd_spec, _ = ai_cli.build_cli_spawn_spec(
+        'C:\\npm\\claude.cmd', ['-p', 'hello world'], platform='win32', env={'ComSpec': 'C:\\Windows\\System32\\cmd.exe'},
+    )
+    assert isinstance(cmd_spec, str)
+    assert cmd_spec.startswith('"C:\\Windows\\System32\\cmd.exe" /d /s /c "')
+
+    exe_spec, _ = ai_cli.build_cli_spawn_spec(
+        'C:\\bin\\codex.exe', ['exec', 'hello'], platform='win32',
+    )
+    assert exe_spec == ['C:\\bin\\codex.exe', 'exec', 'hello']
+
+
+def test_ai_cli_extract_text_and_json_formats():
+    from scripts import ai_cli
+
+    payload_dict = candidate()
+    payload_json = json.dumps(payload_dict)
+
+    # Claude stream-json result frame
+    claude_out = '\n'.join([
+        json.dumps({'type': 'system', 'subtype': 'init'}),
+        json.dumps({'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'working...'}]}}),
+        json.dumps({'type': 'result', 'result': payload_json}),
+    ])
+    assert ai_cli.extract_json_object(ai_cli.extract_cli_text(claude_out, preset='claude'))['pattern']['bars'] == 1
+
+    # Codex JSONL agent_message
+    codex_out = '\n'.join([
+        json.dumps({'type': 'thread.started'}),
+        json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': f'```json\n{payload_json}\n```'}}),
+        json.dumps({'type': 'turn.completed'}),
+    ])
+    assert ai_cli.extract_json_object(ai_cli.extract_cli_text(codex_out, preset='codex'))['complete'] is True
+
+    # Antigravity agy result + step_update
+    agy_out = '\n'.join([
+        json.dumps({'event': 'init'}),
+        json.dumps({'event': 'step_update', 'step_update': {'step_type': 'agent_response', 'text_delta': 'partial'}}),
+        json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': payload_json}}),
+    ])
+    assert ai_cli.extract_json_object(ai_cli.extract_cli_text(agy_out, preset='agy'))['pattern']['bpm'] == 120
+
+    # Gemini stream-json
+    gemini_out = json.dumps({'type': 'message', 'role': 'assistant', 'content': payload_json})
+    assert ai_cli.extract_json_object(ai_cli.extract_cli_text(gemini_out, preset='gemini'))['pattern']['bars'] == 1
+
+    # OpenCode JSON
+    opencode_out = json.dumps({'type': 'text', 'part': {'text': f'Result:\n{payload_json}'}})
+    assert ai_cli.extract_json_object(ai_cli.extract_cli_text(opencode_out, preset='opencode'))['pattern']['bars'] == 1
+
+    # Kimi stream-json
+    kimi_out = json.dumps({'role': 'assistant', 'content': payload_json})
+    assert ai_cli.extract_json_object(ai_cli.extract_cli_text(kimi_out, preset='kimi'))['pattern']['bars'] == 1
+
+    # Raw single-line drum JSON without type/event/role
+    assert ai_cli.extract_json_object(ai_cli.extract_cli_text(payload_json, preset='custom'))['pattern']['bars'] == 1
+
+    # Structured errors raise ValueError
+    with pytest.raises(ValueError, match='rate limit'):
+        ai_cli.extract_cli_text(json.dumps({'event': 'error', 'error': {'message': 'rate limit'}}), preset='agy')
+    with pytest.raises(ValueError, match='boom'):
+        ai_cli.extract_cli_text(json.dumps({'type': 'turn.failed', 'error': {'message': 'boom'}}), preset='codex')
+    with pytest.raises(ValueError, match='denied'):
+        ai_cli.extract_cli_text(json.dumps({'type': 'result', 'is_error': True, 'result': 'denied'}), preset='claude')
+
+
+def test_ai_cli_endpoints_and_local_cli_analyze(client, monkeypatch):
+    from scripts import ai_cli
+    real_run_cli = ai_cli.run_cli_vision_json
+
+    raw_file = studio.ROOT / 'agent-settings.json'
+    raw_file.write_text(
+        json.dumps({
+            'provider': 'local-cli',
+            'encryptedKey': 'c2VjcmV0',
+            'cliPreset': 'codex',
+            'cliCommand': '',
+            'cliArgs': '',
+        }),
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(ai_cli, 'detect_local_clis', lambda **kw: [
+        {'id': 'codex', 'available': True, 'command': '/usr/bin/codex'},
+        {'id': 'claude', 'available': False, 'command': ''},
+    ])
+
+    st = client.get('/api/ai/cli-status')
+    assert st.status_code == 200, st.text
+    st_body = st.json()
+    assert st_body['ok'] is True
+    assert st_body['agentConfig']['cliPreset'] == 'codex'
+    assert st_body['agentConfig']['hasKey'] is True
+    assert 'encryptedKey' not in st_body['agentConfig']
+    assert st_body['detected'][0]['id'] == 'codex'
+
+    sv = client.post('/api/ai/cli-config', json={'cliPreset': 'claude', 'cliCommand': 'claude', 'cliArgs': ''})
+    assert sv.status_code == 200, sv.text
+    assert sv.json()['agentConfig']['cliPreset'] == 'claude'
+    assert json.loads(raw_file.read_text(encoding='utf-8'))['encryptedKey'] == 'c2VjcmV0'
+
+    # Reset to codex and run /api/ai/analyze with provider=local-cli
+    ai_cli.write_agent_cli_config(studio.ROOT, {'cliPreset': 'codex', 'cliCommand': ''})
+    captured_temp_dirs = []
+    valid_payload = candidate()
+
+    def fake_run_cli(preset, command, cli_args, prompt, images, *, cancel_event=None, timeout=300):
+        assert preset == 'codex'
+        assert images
+        return valid_payload
+
+    monkeypatch.setattr(ai_cli, 'run_cli_vision_json', fake_run_cli)
+    r = client.post(
+        '/api/ai/analyze',
+        files={'file': ('page.jpg', picture())},
+        data={'provider': 'local-cli'},
+    )
+    assert r.status_code == 200, r.text
+    token = r.json()['token']
+    stored_pending = api.PENDING[token]['result']
+    assert stored_pending['studio']['provenance']['model'] == 'cli:codex'
+    assert stored_pending['studio']['provenance']['provider'] == 'local-cli'
+    assert stored_pending['studio']['provenance']['cliPreset'] == 'codex'
+
+    imp = client.post('/api/ai/import', json={'token': token, 'name': 'CliCandidate'})
+    assert imp.status_code == 200, imp.text
+    assert imp.json()['reviewStatus'] == 'candidate'
+
+    # Mismatched evidence is still rejected with HTTP 400
+    bad_payload = candidate()
+    bad_payload['events'] = []
+    monkeypatch.setattr(ai_cli, 'run_cli_vision_json', lambda *a, **kw: bad_payload)
+    r_bad = client.post(
+        '/api/ai/analyze',
+        files={'file': ('page.jpg', picture())},
+        data={'provider': 'local-cli', 'cli_preset': 'codex'},
+    )
+    assert r_bad.status_code == 400
+    assert 'evidence' in r_bad.json()['error'].lower()
+
+    # Temp directory cleanup and cancellation kill subprocess
+    import threading
+
+    cancel_ev = threading.Event()
+    killed = []
+    real_tmpdir = ai_cli.tempfile.TemporaryDirectory
+
+    class TrackingTmpDir:
+        def __init__(self, *args, **kwargs):
+            self._inner = real_tmpdir(*args, **kwargs)
+            self.name = self._inner.name
+            captured_temp_dirs.append(Path(self.name))
+        def __enter__(self):
+            return self._inner.__enter__()
+        def __exit__(self, *args):
+            return self._inner.__exit__(*args)
+
+    class HangingProc:
+        pid = 99999
+        returncode = None
+        stdout = io.BytesIO(b'')
+        stderr = io.BytesIO(b'')
+        def poll(self):
+            return self.returncode
+        def terminate(self):
+            self.returncode = -15
+        def kill(self):
+            self.returncode = -9
+        def wait(self, timeout=None):
+            return self.returncode
+
+    def fake_popen(*args, **kwargs):
+        cancel_ev.set()
+        return HangingProc()
+
+    monkeypatch.setattr(ai_cli, 'run_cli_vision_json', real_run_cli)
+    monkeypatch.setattr(ai_cli.tempfile, 'TemporaryDirectory', TrackingTmpDir)
+    monkeypatch.setattr(ai_cli, 'resolve_cli_executable', lambda cmd, **kw: '/usr/bin/codex')
+    monkeypatch.setattr(ai_cli.subprocess, 'Popen', fake_popen)
+    monkeypatch.setattr(ai_cli, '_kill_process_tree', lambda proc: killed.append(proc.pid))
+
+    with pytest.raises(ai_cli.CLIAnalysisCancelled):
+        ai_cli.run_cli_vision_json(
+            'codex', '', '', 'PROMPT', api.vision_images(picture(), 'score.jpg'), cancel_event=cancel_ev,
+        )
+    assert killed == [99999]
+    assert captured_temp_dirs and not captured_temp_dirs[0].exists()

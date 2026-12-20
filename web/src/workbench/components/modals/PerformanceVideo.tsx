@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Download, RotateCcw, Square, Video } from "lucide-react";
+import { Download, Square, Video } from "lucide-react";
 import type { ScoreLegendEntry, ScoreMeasure } from "../../../drummer-shared/utils/vexflowRenderer";
 import { studioApi, type SongPayload } from "../../api/client";
 import { tPair, type Lang } from "../../i18n";
@@ -11,7 +11,7 @@ import type { PerformanceMix } from "../../audio/performanceMix";
 
 type CaptureState = "idle" | "preparing" | "recording" | "finishing";
 
-export function PerformanceVideo({ lang, song, systems, naturalSpacing, legend, controlsHost, statusHost, position, onStateChange, onBegin, stem, onStemChange, mix, children }: {
+export function PerformanceVideo({ lang, song, systems, naturalSpacing, legend, controlsHost, statusHost, exitPreviewRef, position, onStateChange, onBegin, stem, onStemChange, mix, children }: {
   lang: Lang;
   song: SongPayload;
   systems: ScoreMeasure[][];
@@ -19,6 +19,7 @@ export function PerformanceVideo({ lang, song, systems, naturalSpacing, legend, 
   legend: ScoreLegendEntry[];
   controlsHost: HTMLDivElement | null;
   statusHost?: HTMLDivElement | null;
+  exitPreviewRef?: MutableRefObject<(() => boolean) | null>;
   position: ScorePosition;
   stem: string;
   onStemChange: (stem: string) => void;
@@ -37,6 +38,15 @@ export function PerformanceVideo({ lang, song, systems, naturalSpacing, legend, 
 
   useEffect(() => () => active.current?.abort(), []);
   useEffect(() => () => { if (video) URL.revokeObjectURL(video.url); }, [video]);
+  useEffect(() => {
+    if (!exitPreviewRef) return;
+    exitPreviewRef.current = () => {
+      if (!video) return false;
+      setVideo(null);
+      return true;
+    };
+    return () => { exitPreviewRef.current = null; };
+  }, [exitPreviewRef, video]);
   useEffect(() => {
     if (!song.hasAudio) return;
     let mounted = true;
@@ -59,12 +69,21 @@ export function PerformanceVideo({ lang, song, systems, naturalSpacing, legend, 
     setFailure("");
     setVideo(null);
     setState("preparing");
+    const AudioCtx = typeof window !== "undefined"
+      ? (window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext)
+      : undefined;
+    const audioContext = AudioCtx ? new AudioCtx() : undefined;
+    if (audioContext && audioContext.state === "suspended") {
+      void audioContext.resume().catch(() => {});
+    }
+    let handedOff = false;
     try {
       const { recordScoreVideo, scoreVideoMimeType } = await import("../../audio/performanceRecording");
       signal.throwIfAborted();
       const mimeType = scoreVideoMimeType();
       if (!mimeType) throw new Error(tPair(lang, "当前环境不支持视频录制", "Video recording is unavailable in this browser"));
-      const capture = await recordScoreVideo({ canvas: canvas.current, song, systems, naturalSpacing, legend, position, stem, mix, mimeType, signal });
+      handedOff = true;
+      const capture = await recordScoreVideo({ canvas: canvas.current, song, systems, naturalSpacing, legend, position, stem, mix, mimeType, signal, audioContext });
       stopCapture.current = capture.stop;
       if (!signal.aborted) setState("recording");
       const captured = await capture.result;
@@ -86,6 +105,7 @@ export function PerformanceVideo({ lang, song, systems, naturalSpacing, legend, 
       signal.throwIfAborted();
       setVideo({ url: URL.createObjectURL(blob), mp4: blob.type.startsWith("video/mp4"), indexed });
     } catch (error) {
+      if (!handedOff) void audioContext?.close().catch(() => {});
       if (!signal.aborted) setFailure(String((error as Error)?.message || error));
     } finally {
       active.current = null;
@@ -154,16 +174,12 @@ export function PerformanceVideo({ lang, song, systems, naturalSpacing, legend, 
             <span>{tPair(lang, "开始录制", "Start recording")}</span>
           </Button>
         )}
-        {video && <>
-          <a className="ui-btn ui-btn-sm primary" href={video.url} download={`${videoTitle}.${video.mp4 ? "mp4" : "webm"}`}>
+        {video && (
+          <a className="ui-btn ui-btn-sm wb-performance-download" href={video.url} download={`${videoTitle}.${video.mp4 ? "mp4" : "webm"}`}>
             <Download size={12} aria-hidden="true" />
             <span>{tPair(lang, "下载视频", "Download video")}</span>
           </a>
-          <Button size="sm" onClick={() => setVideo(null)}>
-            <RotateCcw size={12} aria-hidden="true" />
-            <span>{tPair(lang, "返回谱面", "Back to score")}</span>
-          </Button>
-        </>}
+        )}
       </>, controlsHost)}
       {statusHost ? createPortal(statusNode, statusHost) : statusNode}
       <canvas ref={canvas} hidden={state !== "recording"} aria-label={tPair(lang, "录制预览", "Recording preview")} />

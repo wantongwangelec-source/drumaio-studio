@@ -132,6 +132,8 @@ function buildCliSearchDirs({
     candidates.push(
       appData && join(appData, 'npm'),
       localAppData && join(localAppData, 'pnpm'),
+      localAppData && join(localAppData, 'Programs', 'OpenAI', 'Codex', 'bin'),
+      localAppData && join(localAppData, 'agy', 'bin'),
       localAppData && join(localAppData, 'Programs', 'claude'),
       localAppData && join(localAppData, 'Programs', 'Antigravity'),
       localAppData && join(localAppData, 'Programs', 'opencode'),

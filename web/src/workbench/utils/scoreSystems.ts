@@ -6,12 +6,17 @@ import { computeSystemBarWidths } from "./naturalSpacing";
 import { barNotationDynamics } from "../../drummer-shared/utils/notationDynamics";
 
 export const SCORE_SYSTEM_WIDTH = 1188;
-export const SCORE_SYSTEM_HEIGHT = 130;
+export const SCORE_SYSTEM_HEIGHT = 160;
 export const SCORE_CURSOR_RGB = "248, 222, 116";
 export type PrintOrientation = "landscape" | "portrait";
 const UNITS_PER_SYSTEM = 4;
 
-export function buildScoreSystems(song: SongPayload, naturalSpacing: boolean, wideThirtySeconds = true): ScoreMeasure[][] {
+export function buildScoreSystems(
+  song: SongPayload,
+  naturalSpacing: boolean,
+  wideThirtySeconds = true,
+  showBarBpm = true,
+): ScoreMeasure[][] {
   const breaks = new Set(song.systemBreaks);
   const effectiveBpm = (idx: number) => song.barBpm[String(idx + 1)] ?? song.bpm;
   const bars = Array.from({ length: song.total }, (_, index) => {
@@ -21,7 +26,7 @@ export function buildScoreSystems(song: SongPayload, naturalSpacing: boolean, wi
     const meter = meterAt(song, index);
     const currBpm = effectiveBpm(index);
     const prevBpm = index > 0 ? effectiveBpm(index - 1) : song.bpm;
-    const bpmChange = Math.abs(currBpm - prevBpm) > 1e-6 ? currBpm : undefined;
+    const bpmChange = showBarBpm && Math.abs(currBpm - prevBpm) > 1e-6 ? currBpm : undefined;
     return {
       startBar: index, endBar: index, grid, meter, cellsPerBar: cells,
       tuplets: song.bars[index]?.tuplets,
@@ -68,7 +73,7 @@ export function buildScoreSystems(song: SongPayload, naturalSpacing: boolean, wi
 }
 
 export function paginateScore(systems: ScoreMeasure[][], orientation: PrintOrientation): ScoreMeasure[][][] {
-  const capacity = orientation === "portrait" ? 11 : 6;
+  const capacity = orientation === "portrait" ? 10 : 5;
   const pages = systems.length ? [systems.slice(0, capacity - 1)] : [];
   for (let index = capacity - 1; index < systems.length; index += capacity) {
     pages.push(systems.slice(index, index + capacity));

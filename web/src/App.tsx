@@ -76,7 +76,9 @@ import {
   fillDrumRowInBar,
   insertBarAfter,
   insertBarBefore,
+  pasteBarIntoSong,
   transformDrumRowInBar,
+  type CopiedBarData,
   type EditorSnapshot,
 } from "./workbench/editor/history";
 import {
@@ -98,7 +100,7 @@ import {
   type LanguagePreference,
 } from "./workbench/i18n";
 import { meterLabel } from "./workbench/components/MeterPopover";
-import { sameMeter } from "./drummer-shared/domain/meter";
+import { barSteps, sameMeter } from "./drummer-shared/domain/meter";
 import { reflowSongMeter, setBarMeter } from "./drummer-shared/domain/meterReflow";
 import { themes } from "./drummer-shared/styles/themes";
 import { TopBar } from "./workbench/components/TopBar";
@@ -120,6 +122,7 @@ import {
   Kbd,
   ModalDialog,
   PortalContainerProvider,
+  Switch,
   TooltipProvider,
 } from "./workbench/ui";
 import { executeWorkbenchCommand, type WorkbenchCommandContext } from "./workbench/agent/commandBus";
@@ -130,8 +133,12 @@ import {
 import type {
   AgentApprovalDecision,
   AgentApprovalRequest,
+  AgentPublicSettings,
+  AgentSettingsPatch,
+  DetectedLocalCli,
   WorkspaceUIState,
 } from "./workbench/ui-overlay/types";
+import { isAIReady, type AIProviderMode } from "./workbench/utils/aiConfig";
 import {
   AIImportModal,
   FullScoreModal,
@@ -188,10 +195,53 @@ const SCORE_EXTS = new Set([
   "gp3", "gp4", "gp5", "gpx", "gp", "gp6", "gp7", "gp8", "gtp",
   "zip", "dmo", "json",
 ]);
+const AUDIO_EXTS = new Set(["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"]);
+const IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "webp"]);
+
+function fileExt(filename: string): string {
+  const parts = filename.split(".");
+  return parts.length > 1 ? parts.pop()!.toLowerCase() : "";
+}
+
+function fileStem(filename: string): string {
+  return filename.replace(/\.[^.]+$/, "").trim() || filename.trim();
+}
 
 function isScoreFile(filename: string): boolean {
-  const ext = filename.split(".").pop()?.toLowerCase() || "";
-  return SCORE_EXTS.has(ext);
+  return SCORE_EXTS.has(fileExt(filename));
+}
+
+function isAudioFile(filename: string): boolean {
+  return AUDIO_EXTS.has(fileExt(filename));
+}
+
+function isImageFile(filename: string): boolean {
+  return IMAGE_EXTS.has(fileExt(filename));
+}
+
+function suggestUniqueSongName(base: string, existingNames: Set<string>): string {
+  const trimmed = base.trim() || "Untitled";
+  if (!existingNames.has(trimmed)) return trimmed;
+  let i = 2;
+  while (existingNames.has(`${trimmed} (${i})`)) {
+    i += 1;
+  }
+  return `${trimmed} (${i})`;
+}
+
+type IntakeKind = "score-conflict" | "audio-conflict" | "audio-on-song" | "score-on-song";
+
+function extractWarningBarNumbers(text: string, totalBars: number): number[] {
+  const regex = /\[(\s*\d+(?:\s*,\s*\d+)*\s*)\]/g;
+  const out = new Set<number>();
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    for (const raw of match[1].split(",")) {
+      const n = Number(raw.trim());
+      if (Number.isInteger(n) && n >= 1 && n <= totalBars) out.add(n);
+    }
+  }
+  return Array.from(out);
 }
 
 const VIDEO_CHOICE_EXTS = new Set(["mp4", "mov", "mkv", "webm", "avi"]);
@@ -229,21 +279,24 @@ function renderWarningWithBarJumps(
     if (nums.length === 0) {
       nodes.push(match[0]);
     } else {
-      nodes.push("[");
-      nums.forEach((n, idx) => {
-        if (idx > 0) nodes.push(" ");
-        nodes.push(
-          <button
-            key={`${match!.index}-${n}-${idx}`}
-            type="button"
-            className="wb-jump-chip"
-            onClick={() => onJump(n - 1)}
-          >
-            #{n}
-          </button>,
-        );
-      });
-      nodes.push("]");
+      nodes.push(
+        <span key={`grp-${match.index}`} className="wb-jump-group">
+          {"["}
+          {nums.map((n, idx) => (
+            <React.Fragment key={`${match!.index}-${n}-${idx}`}>
+              {idx > 0 && " "}
+              <button
+                type="button"
+                className="wb-jump-chip"
+                onClick={() => onJump(n - 1)}
+              >
+                #{n}
+              </button>
+            </React.Fragment>
+          ))}
+          {"]"}
+        </span>,
+      );
     }
     lastIndex = match.index + match[0].length;
   }
@@ -268,18 +321,11 @@ function makeSnapshot(song: SongPayload): EditorSnapshot {
     dynamics: song.dynamics || [],
     systemBreaks: song.systemBreaks || [],
     loopRange: song.loopRange,
+    warnings: song.warnings || [],
   });
 }
 
-interface CopiedBarClipboard {
-  drums: string[];
-  cellsPerBar: number;
-  gridByDrum: Record<string, CellState[]>;
-  tuplets?: PatternTuplet[];
-  cellTechniques?: CellTechniques;
-  sticking?: BarSticking;
-  meter: TimeSignature;
-}
+type CopiedBarClipboard = CopiedBarData;
 
 export const App: React.FC = () => {
   const [languagePref, setLanguagePref] = useState<LanguagePreference>(() => {
@@ -370,6 +416,59 @@ export const App: React.FC = () => {
     step: number;
   } | null>(null);
   const [aiImportInitialFile, setAiImportInitialFile] = useState<File | null>(null);
+  const [aiImportSeed, setAiImportSeed] = useState<{
+    scoreName?: string;
+    sourceSong?: string | null;
+    forceVision?: boolean;
+  } | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [intakeState, setIntakeState] = useState<{
+    kind: IntakeKind;
+    file: File;
+    step: number;
+    nameDraft: string;
+    overwrite: boolean;
+  } | null>(null);
+  const [cancellingJob, setCancellingJob] = useState(false);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    cancelLabel: string;
+    danger?: boolean;
+    resolve: (confirmed: boolean) => void;
+  } | null>(null);
+  const confirmDialogRef = useRef<typeof confirmDialog>(null);
+  confirmDialogRef.current = confirmDialog;
+  const resolveConfirm = useCallback((confirmed: boolean) => {
+    const pending = confirmDialogRef.current;
+    confirmDialogRef.current = null;
+    setConfirmDialog(null);
+    pending?.resolve(confirmed);
+  }, []);
+  const requestConfirm = useCallback(
+    (opts: {
+      title: string;
+      message: string;
+      confirmLabel: string;
+      cancelLabel: string;
+      danger?: boolean;
+    }) =>
+      new Promise<boolean>((resolve) => {
+        const prev = confirmDialogRef.current;
+        if (prev) prev.resolve(false);
+        setConfirmDialog({ ...opts, resolve });
+      }),
+    [],
+  );
+  useEffect(() => {
+    return () => {
+      const pending = confirmDialogRef.current;
+      confirmDialogRef.current = null;
+      pending?.resolve(false);
+    };
+  }, []);
   const [showSource, setShowSource] = useState(false);
   const [followPlayback, setFollowPlayback] = useState(true);
   const [barsPerRow, setBarsPerRow] = useState<BarsPerRowMode>(() => {
@@ -407,6 +506,17 @@ export const App: React.FC = () => {
   const [copiedBar, setCopiedBar] = useState<CopiedBarClipboard | null>(null);
 
   const [aiSettings, setAISettings] = useState<AISettings>({ endpoint: "", model: "", key: "" });
+  const [agentSettings, setAgentSettings] = useState<AgentPublicSettings | null>(null);
+  const [detectedClis, setDetectedClis] = useState<DetectedLocalCli[]>([]);
+  const [aiProvider, setAIProvider] = useState<AIProviderMode | null>(() => {
+    if (typeof localStorage === "undefined") return null;
+    const saved = localStorage.getItem("drumaio.aiTranscribeProvider");
+    return saved === "api" || saved === "local-cli" ? saved : null;
+  });
+  const aiConfigured = useMemo(
+    () => isAIReady({ preferredProvider: aiProvider, aiSettings, agentSettings, detectedClis }),
+    [agentSettings, aiProvider, aiSettings, detectedClis],
+  );
   const [updateState, setUpdateState] = useState<UpdateState>({
     status: "idle",
     currentVersion: "",
@@ -794,6 +904,90 @@ export const App: React.FC = () => {
   // Desktop IPC bridge: AI settings, active updater, native .dmo open notifications, live UI overlay, approvals
   const loadSongByNameRef = useRef<(name: string, force?: boolean) => Promise<void>>(async () => {});
 
+  const handleSaveAIProvider = useCallback((next: AIProviderMode) => {
+    setAIProvider(next);
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem("drumaio.aiTranscribeProvider", next);
+    }
+  }, []);
+
+  const handleRefreshClis = useCallback(async (): Promise<DetectedLocalCli[] | void> => {
+    const bridge = getDesktopBridge();
+    if (bridge?.detectLocalClis) {
+      const clis = await bridge.detectLocalClis();
+      if (Array.isArray(clis)) {
+        setDetectedClis(clis);
+        return clis;
+      }
+      return;
+    }
+    const status = await studioApi.getAICliStatus();
+    if (Array.isArray(status?.detected)) {
+      setDetectedClis(status.detected);
+    }
+    if (status?.agentConfig && typeof status.agentConfig.cliPreset === "string") {
+      setAgentSettings(status.agentConfig);
+    }
+    return Array.isArray(status?.detected) ? status.detected : undefined;
+  }, []);
+
+  const handleSaveAICliSettings = useCallback(
+    async (
+      patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs">,
+    ): Promise<AgentPublicSettings | void> => {
+      const bridge = getDesktopBridge();
+      if (bridge?.writeAgentSettings) {
+        const updated = await bridge.writeAgentSettings(patch);
+        setAgentSettings(updated);
+        return updated;
+      }
+      const res = await studioApi.saveAICliConfig(patch);
+      if (Array.isArray(res?.detected)) {
+        setDetectedClis(res.detected);
+      }
+      if (res?.agentConfig && typeof res.agentConfig.cliPreset === "string") {
+        setAgentSettings(res.agentConfig);
+        return res.agentConfig;
+      }
+    },
+    [],
+  );
+
+  // Load shared Agent 工坊 CLI config & detected local CLIs (Electron IPC or dev:web Python API)
+  useEffect(() => {
+    let cancelled = false;
+    const bridge = getDesktopBridge();
+    if (bridge?.readAgentSettings || bridge?.detectLocalClis) {
+      if (bridge.readAgentSettings) {
+        void bridge.readAgentSettings().then((s) => {
+          if (!cancelled && s && typeof s.cliPreset === "string") {
+            setAgentSettings(s);
+          }
+        }).catch(() => {});
+      }
+      if (bridge.detectLocalClis) {
+        void bridge.detectLocalClis().then((clis) => {
+          if (!cancelled && Array.isArray(clis)) {
+            setDetectedClis(clis);
+          }
+        }).catch(() => {});
+      }
+    } else {
+      void studioApi.getAICliStatus().then((res) => {
+        if (cancelled) return;
+        if (Array.isArray(res?.detected)) {
+          setDetectedClis(res.detected);
+        }
+        if (res?.agentConfig && typeof res.agentConfig.cliPreset === "string") {
+          setAgentSettings(res.agentConfig);
+        }
+      }).catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   useEffect(() => {
     const bridge = getDesktopBridge();
     if (!bridge) return;
@@ -990,7 +1184,7 @@ export const App: React.FC = () => {
           savedRevRef.current = Math.max(savedRevRef.current, targetRev);
           const stillDirty = docRevRef.current !== savedRevRef.current;
           setDirty(stillDirty);
-          setStatusText(stillDirty ? tr(lang, "unsaved") : tr(lang, "saved"));
+          setStatusText(stillDirty ? "" : tr(lang, "saved"));
         }
         void refreshLibrary();
         return stillOpen;
@@ -1035,18 +1229,21 @@ export const App: React.FC = () => {
 
   const confirmDiscardIfDirty = useCallback(async (): Promise<boolean> => {
     if (!songRef.current || isTutorialDemoSong(songRef.current) || docRevRef.current === savedRevRef.current) return true;
-    const wantSave = window.confirm(
-      tPair(
+    const wantSave = await requestConfirm({
+      title: tPair(lang, "未保存的修改", "Unsaved changes"),
+      message: tPair(
         lang,
-        "当前鼓谱有未保存修改。点击「确定」先保存并切换，点击「取消」丢弃修改？",
-        "Current score has unsaved changes. Press OK to save before switching, or Cancel to discard.",
+        "当前鼓谱有未保存修改。点击「保存并切换」先保存，点击「丢弃修改」直接切换？",
+        "Current score has unsaved changes. Save before switching, or discard them?",
       ),
-    );
+      confirmLabel: tPair(lang, "保存并切换", "Save & Switch"),
+      cancelLabel: tPair(lang, "丢弃修改", "Discard"),
+    });
     if (wantSave) {
       return await persistCurrentSong() && docRevRef.current === savedRevRef.current;
     }
     return true;
-  }, [lang, persistCurrentSong]);
+  }, [lang, persistCurrentSong, requestConfirm]);
 
   const loadSongByName = useCallback(
     async (name: string, skipDirtyPrompt = false, canOpen?: () => boolean) => {
@@ -1268,7 +1465,7 @@ export const App: React.FC = () => {
       docRevRef.current += 1;
       setCurrentSong(next);
       setDirty(true);
-      setStatusText(tr(lang, "unsaved"));
+      setStatusText("");
     },
     [lang, setCurrentSong, setStatusText],
   );
@@ -1280,9 +1477,9 @@ export const App: React.FC = () => {
     if (!prevSnap) return;
     docRevRef.current += 1;
     // `ts` is the numerator of `meter`, so both come back together with the grid they belong to.
-    setCurrentSong({ ...song, ...prevSnap, ts: prevSnap.meter[0] });
+    setCurrentSong({ ...song, ...prevSnap, ts: prevSnap.meter[0], warnings: prevSnap.warnings ?? song.warnings });
     setDirty(true);
-    setStatusText(tr(lang, "unsaved"));
+    setStatusText("");
   }, [lang, setCurrentSong, setStatusText]);
 
   const handleRedo = useCallback(() => {
@@ -1291,9 +1488,9 @@ export const App: React.FC = () => {
     const nextSnap = historyRef.current.redo(makeSnapshot(song));
     if (!nextSnap) return;
     docRevRef.current += 1;
-    setCurrentSong({ ...song, ...nextSnap, ts: nextSnap.meter[0] });
+    setCurrentSong({ ...song, ...nextSnap, ts: nextSnap.meter[0], warnings: nextSnap.warnings ?? song.warnings });
     setDirty(true);
-    setStatusText(tr(lang, "unsaved"));
+    setStatusText("");
   }, [lang, setCurrentSong, setStatusText]);
 
   const handleCellChange = useCallback(
@@ -2130,18 +2327,24 @@ export const App: React.FC = () => {
     if (!cur) return;
     const cpb = cur.cellsPerBar;
     const barMeta = cur.bars[bi];
+    const cells = barSteps(cur, bi);
+    const meter: TimeSignature = barMeta?.meter ? [barMeta.meter[0], barMeta.meter[1]] : [cur.meter[0], cur.meter[1]];
     const gridByDrum: Record<string, CellState[]> = {};
     cur.drums.forEach((d, di) => {
-      gridByDrum[d] = cur.grid[di]?.slice(bi * cpb, (bi + 1) * cpb) || [];
+      gridByDrum[d] = cur.grid[di]?.slice(bi * cpb, bi * cpb + cells) || [];
     });
+    const oneBasedKey = String(bi + 1);
     setCopiedBar({
       drums: [...cur.drums],
       cellsPerBar: cpb,
+      cells,
       gridByDrum,
       tuplets: barMeta?.tuplets ? JSON.parse(JSON.stringify(barMeta.tuplets)) : undefined,
-      cellTechniques: { ...barMeta?.cellTechniques },
+      cellTechniques: barMeta?.cellTechniques ? { ...barMeta.cellTechniques } : undefined,
       sticking: barMeta?.sticking ? { ...barMeta.sticking } : undefined,
-      meter: barMeta?.meter ?? cur.meter,
+      meter,
+      barBpm: cur.barBpm?.[oneBasedKey],
+      sourceBarBpm: cur.sourceTempo?.barBpmOverrides?.[String(bi)],
     });
   }, []);
 
@@ -2149,35 +2352,49 @@ export const App: React.FC = () => {
     (bi: number) => {
       const clip = copiedBarRef.current;
       if (!clip) return;
+      mutateSong((p) => pasteBarIntoSong(p, bi, clip), true);
+    },
+    [mutateSong],
+  );
+
+  const handleQuickFixWarning = useCallback(
+    (warningIndex?: number) => {
       const cur = songRef.current;
       if (!cur) return;
-      const meter = cur.bars[bi]?.meter ?? cur.meter;
-      if (clip.meter[0] !== meter[0] || clip.meter[1] !== meter[1]) {
-        setStatusText(tPair(lang, "拍号不同，无法粘贴小节", "Cannot paste bar with different meter"));
-        return;
+      const targets = warningIndex !== undefined
+        ? (cur.warnings[warningIndex] !== undefined ? [cur.warnings[warningIndex]] : [])
+        : cur.warnings;
+      if (!targets.length) return;
+      const remainingCount = warningIndex !== undefined ? Math.max(0, cur.warnings.length - 1) : 0;
+      const barNums = new Set<number>();
+      for (const text of targets) {
+        for (const n of extractWarningBarNumbers(text, cur.total)) barNums.add(n - 1);
       }
-      mutateSong((p) => {
-        const cpb = p.cellsPerBar;
-        const nextGrid = p.grid.map((row, di) => {
-          const copy = [...row];
-          const src = clip.gridByDrum[p.drums[di]] || [];
-          for (let c = 0; c < cpb; c++) copy[bi * cpb + c] = src[c] ?? CELL_OFF;
-          return copy;
-        });
-        const nextBars = p.bars.map((b, i) =>
-          i === bi
-            ? {
-                ...b,
-                tuplets: clip.tuplets ? JSON.parse(JSON.stringify(clip.tuplets)) : [],
-                cellTechniques: { ...clip.cellTechniques },
-                sticking: clip.sticking ? { ...clip.sticking } : undefined,
-              }
+      mutateSong((prev) => {
+        const nextGrid = prev.grid.map((row) => [...row]);
+        const cpb = prev.cellsPerBar;
+        for (const bi of barNums) {
+          if (bi < 0 || bi >= prev.total) continue;
+          const width = barSteps(prev, bi);
+          for (let r = 0; r < nextGrid.length; r++) {
+            for (let c = width; c < cpb; c++) {
+              nextGrid[r][bi * cpb + c] = CELL_OFF;
+            }
+          }
+        }
+        const nextBars = prev.bars.map((b, bi) =>
+          warningIndex === undefined || barNums.has(bi)
+            ? { ...b, rhythmBroken: false }
             : b,
         );
-        return { ...p, grid: nextGrid, bars: nextBars };
+        const nextWarnings = warningIndex !== undefined
+          ? prev.warnings.filter((_, i) => i !== warningIndex)
+          : [];
+        return { ...prev, grid: nextGrid, bars: nextBars, warnings: nextWarnings };
       });
+      if (remainingCount === 0) setNoticesExpanded(false);
     },
-    [lang, mutateSong, setStatusText],
+    [mutateSong],
   );
 
   const insertBarAtOffset = useCallback(
@@ -2276,7 +2493,8 @@ export const App: React.FC = () => {
 
   const handleSeekCell = useCallback((bi: number, ci: number) => {
     setCursorPos({ bar: bi, cell: ci });
-    setSelectedCell((prev) => ({ bar: bi, drum: prev?.drum ?? 0, cell: ci }));
+    setSelectedCell(null);
+    setMarquee(null);
     const cur = songRef.current;
     if (playbackRef.current.playing && cur) {
       void audioRef.current?.start(cur, bi, ci, setPlayback);
@@ -2374,26 +2592,29 @@ export const App: React.FC = () => {
           await loadSongByName(res.new || newName, true);
         }
       } catch (e) {
-        window.alert(e instanceof Error ? e.message : String(e));
+        reportError(e);
       }
     },
-    [loadSongByName, refreshLibrary],
+    [loadSongByName, refreshLibrary, reportError],
   );
   const handleDeleteSongFromSidebar = useCallback(
     async (name: string) => {
       try {
-        await studioApi.deleteSong(name);
         if (songRef.current?.name === name) {
           audioRef.current?.stop();
+          audioRef.current?.invalidateBgm();
+        }
+        await studioApi.deleteSong(name);
+        if (songRef.current?.name === name) {
           replaceCurrentSong(null);
           setStatusText("");
         }
         await refreshLibrary();
       } catch (e) {
-        window.alert(e instanceof Error ? e.message : String(e));
+        reportError(e);
       }
     },
-    [refreshLibrary, replaceCurrentSong, setStatusText],
+    [refreshLibrary, replaceCurrentSong, reportError, setStatusText],
   );
   const handleRestoreOriginalFromSidebar = useCallback(
     async (name: string) => {
@@ -2402,10 +2623,10 @@ export const App: React.FC = () => {
         await refreshLibrary();
         await loadSongByName(name, true);
       } catch (e) {
-        window.alert(e instanceof Error ? e.message : String(e));
+        reportError(e);
       }
     },
-    [loadSongByName, refreshLibrary],
+    [loadSongByName, refreshLibrary, reportError],
   );
 
   useEffect(() => {
@@ -2554,7 +2775,7 @@ export const App: React.FC = () => {
       }
       if (e.key.toLowerCase() === "p" && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
-        auditionBarAt(selectedCell?.bar ?? playback.barIndex ?? 0);
+        auditionBarAt(selectedCell?.bar ?? cursorPos?.bar ?? playback.barIndex ?? 0);
         return;
       }
 
@@ -2772,12 +2993,12 @@ export const App: React.FC = () => {
         window.setTimeout(() => URL.revokeObjectURL(url), 60000);
         setStatusText(`${tPair(lang, "已导出", "Exported")} ${filename}`);
       } catch (e) {
-        window.alert(e instanceof Error ? e.message : String(e));
+        reportError(e);
       } finally {
         setBusyCount((c) => Math.max(0, c - 1));
       }
     },
-    [lang, persistCurrentSong],
+    [lang, persistCurrentSong, reportError],
   );
 
   const handleSaveExportDmo = useCallback(async () => {
@@ -2806,11 +3027,90 @@ export const App: React.FC = () => {
     }
   }, [lang, persistCurrentSong]);
 
+  const handleAttachAudioToCurrentSong = useCallback(
+    (file: File) => {
+      const cur = songRef.current;
+      if (!cur) return;
+      const targetName = cur.name;
+      const replacing = cur.hasAudio;
+      const runUpload = () => {
+        setBusyCount((c) => c + 1);
+        void studioApi
+          .uploadAudio(targetName, file, replacing)
+          .then(() => {
+            audioRef.current?.stop();
+            audioRef.current?.invalidateBgm();
+            const current = songRef.current;
+            if (current?.name === targetName) setCurrentSong({ ...current, hasAudio: true });
+            void refreshLibrary();
+            setStatusText(tPair(lang, "伴奏音频已更新（鼓谱编辑保留）", "Audio updated (edits preserved)"));
+          })
+          .catch((e) => reportError(e))
+          .finally(() => setBusyCount((c) => Math.max(0, c - 1)));
+      };
+      if (!replacing) {
+        runUpload();
+        return;
+      }
+      void requestConfirm({
+        title: tPair(lang, "替换伴奏音频", "Replace backing audio"),
+        message: tPair(
+          lang,
+          `替换「${targetName}」的伴奏音频？当前鼓谱编辑与偏移会保留。`,
+          `Replace backing audio for "${targetName}"? Score edits and offset will be preserved.`,
+        ),
+        confirmLabel: tPair(lang, "替换", "Replace"),
+        cancelLabel: tr(lang, "cancel"),
+      }).then((ok) => {
+        if (ok) runUpload();
+      });
+    },
+    [lang, refreshLibrary, reportError, requestConfirm, setCurrentSong, setStatusText],
+  );
+
+  const handleReplaceScoreOnCurrentSong = useCallback(
+    (file: File) => {
+      const cur = songRef.current;
+      if (!cur) return;
+      const targetName = cur.name;
+      setBusyCount((c) => c + 1);
+      void studioApi
+        .previewReplaceScore(targetName, file)
+        .then(async (preview) => {
+          const warnStr = preview.warnings?.length ? `\n${preview.warnings.join("\n")}` : "";
+          const ok = await requestConfirm({
+            title: tPair(lang, "替换鼓谱", "Replace score"),
+            message: tPair(
+              lang,
+              `将「${targetName}」替换为 ${file.name}（${preview.bars} 小节，${preview.bpm} BPM，${preview.ts}/4）？旧谱会自动备份。${warnStr}`,
+              `Replace "${targetName}" with ${file.name} (${preview.bars} bars, ${preview.bpm} BPM, ${preview.ts}/4)? Previous score will be backed up.${warnStr}`,
+            ),
+            confirmLabel: tPair(lang, "替换", "Replace"),
+            cancelLabel: tr(lang, "cancel"),
+          });
+          if (!ok) return;
+          const replaced = await studioApi.confirmReplaceScore(targetName, preview.token);
+          await refreshLibrary();
+          await loadSongByName(replaced.name || targetName, true);
+        })
+        .catch((e) => reportError(e))
+        .finally(() => setBusyCount((c) => Math.max(0, c - 1)));
+    },
+    [lang, loadSongByName, refreshLibrary, reportError, requestConfirm],
+  );
+
   const executeUploadFile = useCallback(
-    async (file: File, step: number, route: "auto" | "omr" | "adt") => {
+    async (
+      file: File,
+      step: number,
+      route: "auto" | "omr" | "adt",
+      opts?: { customName?: string; replace?: boolean },
+    ) => {
       if (importLockedRef.current) return;
+      setImportError(null);
       autoOpenedImportRef.current = null;
       const isScore = isScoreFile(file.name);
+      const displayName = opts?.customName?.trim() || file.name;
       const localStage =
         route === "omr"
           ? tPair(lang, "正在提交本地规则 OMR…", "Submitting to Local Rule-Based OMR…")
@@ -2818,21 +3118,27 @@ export const App: React.FC = () => {
             ? tPair(lang, "正在提交本地音频 ADT…", "Submitting to Local Audio ADT…")
             : tPair(lang, "正在上传音视频…", "Uploading media…");
       setSubmittingImport({
-        name: file.name,
+        name: displayName,
         stage: isScore
           ? tPair(lang, "正在导入鼓谱…", "Importing score…")
           : localStage,
       });
       setBusyCount((c) => c + 1);
-      setStatusText(`${tPair(lang, "正在上传", "Uploading")} ${file.name}…`);
+      setStatusText(`${tPair(lang, "正在上传", "Uploading")} ${displayName}…`);
+      const ctrl = new AbortController();
+      uploadAbortRef.current = ctrl;
       try {
         if (isScore) {
-          const res = await studioApi.importScore(file);
+          const res = await studioApi.importScore(file, opts?.customName?.trim() || "");
           setTrackedImportName(null);
           await refreshLibrary();
           if (res.name) await loadSongByName(res.name);
         } else {
-          const res = await studioApi.uploadMedia(file, step, route);
+          const res = await studioApi.uploadMedia(file, step, route, {
+            signal: ctrl.signal,
+            ...(opts?.customName?.trim() ? { name: opts.customName.trim() } : {}),
+            ...(opts?.replace ? { replace: true } : {}),
+          });
           setTrackedImportName(res.name);
           await refreshLibrary();
           setStatusText(
@@ -2846,9 +3152,17 @@ export const App: React.FC = () => {
           );
         }
       } catch (e) {
+        if (ctrl.signal.aborted || (e instanceof Error && e.name === "AbortError")) {
+          setStatusText(tPair(lang, "已取消上传", "Upload cancelled"));
+          return;
+        }
+        const msg = e instanceof Error ? e.message : String(e);
+        setImportError(msg);
         reportError(e);
-        window.alert(e instanceof Error ? e.message : String(e));
       } finally {
+        if (uploadAbortRef.current === ctrl) {
+          uploadAbortRef.current = null;
+        }
         setSubmittingImport(null);
         setBusyCount((c) => Math.max(0, c - 1));
       }
@@ -2857,8 +3171,35 @@ export const App: React.FC = () => {
   );
 
   const handleUploadFile = useCallback(
-    async (file: File, step: number, route: "auto" | "omr" | "adt") => {
+    async (
+      file: File,
+      step: number,
+      route: "auto" | "omr" | "adt",
+      opts?: { fromDrop?: boolean },
+    ) => {
       if (importLockedRef.current) return;
+      setImportError(null);
+      const existingNames = new Set(songsRef.current.map((s) => s.name));
+      const stem = fileStem(file.name);
+
+      if (isImageFile(file.name)) {
+        setAiImportInitialFile(file);
+        setAiImportSeed({ scoreName: stem, forceVision: true });
+        setModal("aiImport");
+        return;
+      }
+
+      if (opts?.fromDrop && songRef.current && !isTutorialDemoSong(songRef.current)) {
+        if (isAudioFile(file.name)) {
+          setIntakeState({ kind: "audio-on-song", file, step, nameDraft: stem, overwrite: false });
+          return;
+        }
+        if (isScoreFile(file.name)) {
+          setIntakeState({ kind: "score-on-song", file, step, nameDraft: stem, overwrite: false });
+          return;
+        }
+      }
+
       if (!isScoreFile(file.name) && route === "auto") {
         const kind = getMediaChoiceKind(file.name);
         if (kind) {
@@ -2869,20 +3210,71 @@ export const App: React.FC = () => {
           }
           if (remembered === "ai-vision") {
             setAiImportInitialFile(file);
+            setAiImportSeed({ scoreName: stem, forceVision: true });
             setModal("aiImport");
+            return;
+          }
+          if (existingNames.has(stem)) {
+            setPendingMediaChoice({ file, kind, step });
             return;
           }
           await executeUploadFile(file, step, mapChoiceToLocalRoute(remembered));
           return;
         }
       }
-      await executeUploadFile(file, step, route);
+
+      if (isScoreFile(file.name)) {
+        if (existingNames.has(stem)) {
+          setIntakeState({
+            kind: "score-conflict",
+            file,
+            step,
+            nameDraft: suggestUniqueSongName(stem, existingNames),
+            overwrite: false,
+          });
+          return;
+        }
+        await executeUploadFile(file, step, route);
+        return;
+      }
+
+      if (isAudioFile(file.name)) {
+        if (existingNames.has(stem)) {
+          setIntakeState({
+            kind: "audio-conflict",
+            file,
+            step,
+            nameDraft: suggestUniqueSongName(stem, existingNames),
+            overwrite: false,
+          });
+          return;
+        }
+        await executeUploadFile(file, step, route);
+        return;
+      }
+
+      if (getMediaChoiceKind(file.name)) {
+        await executeUploadFile(file, step, route);
+        return;
+      }
+
+      const msg = tPair(
+        lang,
+        `不支持的文件格式：${file.name}。请导入 DMO、MIDI、MusicXML、GP、PDF、图片或音视频文件。`,
+        `Unsupported file format: ${file.name}. Use DMO, MIDI, MusicXML, GP, PDF, image, or media files.`,
+      );
+      setImportError(msg);
+      reportError(msg);
     },
-    [executeUploadFile, pdfImportMode, videoImportMode],
+    [executeUploadFile, lang, pdfImportMode, reportError, videoImportMode],
   );
 
   const handleConfirmMediaChoice = useCallback(
-    (engine: TranscriptionEngineChoice, remember: boolean) => {
+    (
+      engine: TranscriptionEngineChoice,
+      remember: boolean,
+      meta?: { customName?: string; replace?: boolean },
+    ) => {
       if (!pendingMediaChoice) return;
       const choice = pendingMediaChoice;
       setPendingMediaChoice(null);
@@ -2896,12 +3288,41 @@ export const App: React.FC = () => {
       }
       if (engine === "ai-vision") {
         setAiImportInitialFile(choice.file);
+        setAiImportSeed({
+          scoreName: meta?.customName || fileStem(choice.file.name),
+          forceVision: true,
+        });
         setModal("aiImport");
+        if (!aiConfigured) {
+          setSettingsTab("ai");
+        }
         return;
       }
-      void executeUploadFile(choice.file, choice.step, mapChoiceToLocalRoute(engine));
+      void executeUploadFile(choice.file, choice.step, mapChoiceToLocalRoute(engine), meta);
     },
-    [executeUploadFile, handleChangePdfImportMode, handleChangeVideoImportMode, pendingMediaChoice],
+    [aiConfigured, executeUploadFile, handleChangePdfImportMode, handleChangeVideoImportMode, pendingMediaChoice],
+  );
+
+  const handleCancelImportJob = useCallback(
+    async (name?: string) => {
+      setCancellingJob(true);
+      try {
+        uploadAbortRef.current?.abort();
+        const target = name || runningSongJob?.name || trackedImportName;
+        if (target) {
+          await studioApi.cancelJob(target);
+        }
+        setTrackedImportName(null);
+        setSubmittingImport(null);
+        await refreshLibrary();
+        setStatusText(tPair(lang, "已取消扒谱", "Transcription cancelled"));
+      } catch (e) {
+        reportError(e);
+      } finally {
+        setCancellingJob(false);
+      }
+    },
+    [lang, refreshLibrary, reportError, runningSongJob?.name, setStatusText, trackedImportName],
   );
 
   const handleFetchUrl = useCallback(
@@ -2912,6 +3333,7 @@ export const App: React.FC = () => {
       step: number,
     ): Promise<boolean> => {
       if (importLockedRef.current) return false;
+      setImportError(null);
       autoOpenedImportRef.current = null;
       const label = name.trim() || url;
       setSubmittingImport({
@@ -2934,10 +3356,9 @@ export const App: React.FC = () => {
         );
         return true;
       } catch (e) {
-        // Keep the modal (a failed import must not be missed) and leave the reason in the status
-        // bar so it stays readable after the dialog is dismissed.
+        const msg = e instanceof Error ? e.message : String(e);
+        setImportError(msg);
         reportError(e);
-        window.alert(e instanceof Error ? e.message : String(e));
         return false;
       } finally {
         setSubmittingImport(null);
@@ -2953,10 +3374,10 @@ export const App: React.FC = () => {
         await studioApi.processVideo(name, step, route);
         await refreshLibrary();
       } catch (e) {
-        window.alert(e instanceof Error ? e.message : String(e));
+        reportError(e);
       }
     },
-    [refreshLibrary],
+    [refreshLibrary, reportError],
   );
 
   const selectionLabel = useMemo(() => {
@@ -3293,7 +3714,7 @@ export const App: React.FC = () => {
       const cur = songRef.current;
       if (!cur) return;
       const clip = copiedBarRef.current;
-      const canPaste = Boolean(clip && clip.cellsPerBar === cur.cellsPerBar);
+      const canPaste = Boolean(clip);
       const hasBreak = (cur.systemBreaks || []).includes(bi + 1);
       setSelectedCell((prev) => ({ bar: bi, drum: prev?.drum ?? 0, cell: prev?.cell ?? 0 }));
       const anchorRect =
@@ -3344,8 +3765,18 @@ export const App: React.FC = () => {
                 void studioApi.processVideo(item.name, 8, "adt").then(() => refreshLibrary());
               },
             },
+            {
+              id: "s-rerun-ai",
+              label: tPair(lang, "重新识别（AI 视觉扒谱）", "Re-run Recognition (AI Vision)"),
+              disabled: running,
+              onSelect: () => {
+                setAiImportInitialFile(null);
+                setAiImportSeed({ sourceSong: item.name, scoreName: item.name, forceVision: true });
+                setModal("aiImport");
+              },
+            },
           ]
-        : item.scoreFormat === "pdf"
+        : item.scoreFormat === "pdf" || item.hasPdf
           ? [
               {
                 id: "s-rerun-omr",
@@ -3354,6 +3785,16 @@ export const App: React.FC = () => {
                 onSelect: () => {
                   setTrackedImportName(item.name);
                   void studioApi.processVideo(item.name, 8, "omr").then(() => refreshLibrary());
+                },
+              },
+              {
+                id: "s-rerun-ai",
+                label: tPair(lang, "重新识别（AI 视觉扒谱）", "Re-run Recognition (AI Vision)"),
+                disabled: running,
+                onSelect: () => {
+                  setAiImportInitialFile(null);
+                  setAiImportSeed({ sourceSong: item.name, scoreName: item.name, forceVision: true });
+                  setModal("aiImport");
                 },
               },
             ]
@@ -3378,6 +3819,16 @@ export const App: React.FC = () => {
           ...(!isCurrentSong
             ? [{ id: "s-open", label: tPair(lang, "打开鼓谱", "Open Score"), onSelect: () => void loadSongByName(item.name) }]
             : []),
+          ...(running
+            ? [
+                {
+                  id: "s-cancel-job",
+                  label: tPair(lang, "取消识别", "Cancel Recognition"),
+                  danger: true,
+                  onSelect: () => void handleCancelImportJob(item.name),
+                },
+              ]
+            : []),
           { id: "s-ren", label: tr(lang, "rename"), shortcut: "F2", disabled: running, onSelect: () => setRenameTarget(item.name) },
           ...rerunItems,
           {
@@ -3385,9 +3836,15 @@ export const App: React.FC = () => {
             label: tr(lang, "restoreOriginal"),
             disabled: running || (!item.canRestore && !item.annotated),
             onSelect: () => {
-              if (window.confirm(tPair(lang, "恢复到原始识别/导入版本？", "Restore original version?"))) {
-                void studioApi.restoreOriginal(item.name).then(() => refreshLibrary()).then(() => loadSongByName(item.name, true));
-              }
+              void requestConfirm({
+                title: tr(lang, "restoreOriginal"),
+                message: tPair(lang, "恢复到原始识别/导入版本？", "Restore original version?"),
+                confirmLabel: tr(lang, "restoreOriginal"),
+                cancelLabel: tr(lang, "cancel"),
+                danger: true,
+              }).then((ok) => {
+                if (ok) void handleRestoreOriginalFromSidebar(item.name);
+              });
             },
           },
           { id: "s-div", label: "", divider: true },
@@ -3397,22 +3854,34 @@ export const App: React.FC = () => {
             danger: true,
             disabled: running,
             onSelect: () => {
-              if (window.confirm(tPair(lang, `删除「${item.name}」？`, `Delete "${item.name}"?`))) {
-                void studioApi.deleteSong(item.name).then(async () => {
-                  if (songRef.current?.name === item.name) {
-                    audioRef.current?.stop();
-                    replaceCurrentSong(null);
-                    setStatusText("");
-                  }
-                  await refreshLibrary();
-                });
-              }
+              void requestConfirm({
+                title: tPair(lang, "删除鼓谱", "Delete score"),
+                message: tPair(
+                  lang,
+                  `确定永久删除「${item.name}」吗？该操作无法撤销。`,
+                  `Permanently delete "${item.name}"? This cannot be undone.`,
+                ),
+                confirmLabel: tr(lang, "delete"),
+                cancelLabel: tr(lang, "cancel"),
+                danger: true,
+              }).then((ok) => {
+                if (ok) void handleDeleteSongFromSidebar(item.name);
+              });
             },
           },
         ],
       });
     },
-    [defaultRoute, lang, loadSongByName, refreshLibrary, replaceCurrentSong, setStatusText],
+    [
+      defaultRoute,
+      handleCancelImportJob,
+      handleDeleteSongFromSidebar,
+      handleRestoreOriginalFromSidebar,
+      lang,
+      loadSongByName,
+      refreshLibrary,
+      requestConfirm,
+    ],
   );
 
   const commandPaletteActions = useMemo<CommandPaletteAction[]>(() => {
@@ -3443,7 +3912,7 @@ export const App: React.FC = () => {
       : "";
     const rowDetail = hasDrum ? `${drumName} · ${barLabel}` : "";
     const barDetail = hasBar ? barLabel : "";
-    const canPaste = Boolean(copiedBar && copiedBar.cellsPerBar === song?.cellsPerBar);
+    const canPaste = Boolean(copiedBar);
 
     // Applies a cell transform to the selection: every cell of a marquee, or just the active cell.
     const applyToSelection = (state: CellState | ((prev: CellState) => CellState)) => {
@@ -3906,7 +4375,7 @@ export const App: React.FC = () => {
         setDragActive(false);
         if (importLocked) return;
         const f = e.dataTransfer?.files?.[0];
-        if (f) void handleUploadFile(f, importStep, "auto");
+        if (f) void handleUploadFile(f, importStep, "auto", { fromDrop: true });
       }}
     >
       <div className="wb-shell-body">
@@ -4049,62 +4518,8 @@ export const App: React.FC = () => {
             onOpenPerformance={() => setModal("performance")}
             onOpenPractice={() => setModal("practice")}
             practiceActive={Boolean(song?.loopRange || practice.metronome || practice.countIn || practice.queue?.length)}
-            onAttachAudio={(file) => {
-              const cur = songRef.current;
-              if (!cur) return;
-              const targetName = cur.name;
-              const replacing = cur.hasAudio;
-              if (
-                replacing &&
-                !window.confirm(
-                  tPair(
-                    lang,
-                    `替换「${targetName}」的伴奏音频？当前鼓谱编辑与偏移会保留。`,
-                    `Replace backing audio for "${targetName}"? Score edits and offset will be preserved.`,
-                  ),
-                )
-              ) {
-                return;
-              }
-              setBusyCount((c) => c + 1);
-              void studioApi
-                .uploadAudio(targetName, file, replacing)
-                .then(() => {
-                  // Update hasAudio in place without discarding unsaved grid edits
-                  audioRef.current?.stop();
-                  audioRef.current?.invalidateBgm();
-                  const current = songRef.current;
-                  if (current?.name === targetName) setCurrentSong({ ...current, hasAudio: true });
-                  void refreshLibrary();
-                  setStatusText(tPair(lang, "伴奏音频已更新（鼓谱编辑保留）", "Audio updated (edits preserved)"));
-                })
-                .catch((e) => window.alert(e instanceof Error ? e.message : String(e)))
-                .finally(() => setBusyCount((c) => Math.max(0, c - 1)));
-            }}
-            onReplaceScore={(file) => {
-              const cur = songRef.current;
-              if (!cur) return;
-              const targetName = cur.name;
-              setBusyCount((c) => c + 1);
-              void studioApi
-                .previewReplaceScore(targetName, file)
-                .then(async (preview) => {
-                  const warnStr = preview.warnings?.length ? `\n${preview.warnings.join("\n")}` : "";
-                  const ok = window.confirm(
-                    tPair(
-                      lang,
-                      `将「${targetName}」替换为 ${file.name}（${preview.bars} 小节，${preview.bpm} BPM，${preview.ts}/4）？旧谱会自动备份。${warnStr}`,
-                      `Replace "${targetName}" with ${file.name} (${preview.bars} bars, ${preview.bpm} BPM, ${preview.ts}/4)? Previous score will be backed up.${warnStr}`,
-                    ),
-                  );
-                  if (!ok) return;
-                  const replaced = await studioApi.confirmReplaceScore(targetName, preview.token);
-                  await refreshLibrary();
-                  await loadSongByName(replaced.name || targetName, true);
-                })
-                .catch((e) => window.alert(e instanceof Error ? e.message : String(e)))
-                .finally(() => setBusyCount((c) => Math.max(0, c - 1)));
-            }}
+            onAttachAudio={handleAttachAudioToCurrentSong}
+            onReplaceScore={handleReplaceScoreOnCurrentSong}
             onSeparateStems={() => {
               if (!song) return;
               void studioApi
@@ -4113,7 +4528,7 @@ export const App: React.FC = () => {
                   void refreshLibrary();
                   setStatusText(tPair(lang, "已开始分轨分离…", "Stem separation started…"));
                 })
-                .catch((e) => window.alert(e instanceof Error ? e.message : String(e)));
+                .catch((e) => reportError(e));
             }}
             onCycleTuplet={handleCycleTuplet}
             onCycleDynamics={handleCycleDynamics}
@@ -4172,6 +4587,8 @@ export const App: React.FC = () => {
                 busy={importLocked}
                 step={importStep}
                 activeJob={activeImportJob}
+                importError={importError}
+                onDismissError={() => setImportError(null)}
                 quickOpenSongName={songs[0]?.name ?? null}
                 onQuickOpenSong={(n) => void loadSongByName(n)}
                 onOpenImportedSong={(n) => {
@@ -4179,10 +4596,23 @@ export const App: React.FC = () => {
                   void loadSongByName(n);
                 }}
                 onDismissJob={() => setTrackedImportName(null)}
+                onCancelJob={handleCancelImportJob}
+                cancellingJob={cancellingJob}
                 onFetchUrl={handleFetchUrl}
                 onUploadFile={handleUploadFile}
+                aiConfigured={aiConfigured}
+                onSelectAIFile={(file) => {
+                  setAiImportInitialFile(file);
+                  setAiImportSeed({ scoreName: fileStem(file.name), forceVision: true });
+                  setModal("aiImport");
+                }}
                 onOpenAIImport={() => {
+                  if (!aiConfigured) {
+                    setSettingsTab("ai");
+                    return;
+                  }
                   setAiImportInitialFile(null);
+                  setAiImportSeed(null);
                   setModal("aiImport");
                 }}
                 onNewScore={() => setModal("draft")}
@@ -4257,6 +4687,7 @@ export const App: React.FC = () => {
                     onTupletSlotContextMenu={openTupletSlotContextMenu}
                     onDrumLabelContextMenu={openDrumLabelContextMenu}
                     onFocusBar={handleFocusBar}
+                    onInspectWarning={() => setNoticesExpanded(true)}
                   />
                 );
               })
@@ -4294,6 +4725,8 @@ export const App: React.FC = () => {
                   onToggleOpen={() => setAgentDockOpen(false)}
                   uiState={uiState}
                   onUIStateChanged={setUIState}
+                  externalSettings={agentSettings}
+                  onSettingsChanged={setAgentSettings}
                 />
               )}
             </aside>
@@ -4361,6 +4794,9 @@ export const App: React.FC = () => {
           drumVariants={drumVariants}
           drumMix={drumMix}
           aiSettings={aiSettings}
+          aiProvider={aiProvider}
+          agentSettings={agentSettings}
+          detectedClis={detectedClis}
           updateState={updateState}
           backupPreferences={{ language: languagePref, theme: themeName, naturalSpacing, defaultRoute, showDrumLabels,
             barsPerRow, cursorStep, pdfImportMode, videoImportMode, drumKit, drumVariants, drumMix }}
@@ -4389,6 +4825,9 @@ export const App: React.FC = () => {
           onPreviewDrum={(drum) => audioRef.current?.previewDrum(drum)}
           onPreviewKitGroove={() => audioRef.current?.previewKitGroove()}
           onSaveAISettings={setAISettings}
+          onSaveAIProvider={handleSaveAIProvider}
+          onSaveCliSettings={handleSaveAICliSettings}
+          onRefreshClis={handleRefreshClis}
           onUpdateStateChange={setUpdateState}
           onClose={() => setSettingsTab(null)}
         />
@@ -4400,18 +4839,32 @@ export const App: React.FC = () => {
           file={pendingMediaChoice.file}
           kind={pendingMediaChoice.kind}
           aiSettings={aiSettings}
+          aiProvider={aiProvider}
+          agentSettings={agentSettings}
+          detectedClis={detectedClis}
+          existingSongNames={new Set(songs.map((s) => s.name))}
           onConfirm={handleConfirmMediaChoice}
           onCancel={() => setPendingMediaChoice(null)}
         />
       )}
 
-      {modal === "aiImport" && (
+      {modal === "aiImport" && settingsTab === null && (
         <AIImportModal
           lang={lang}
           settings={aiSettings}
+          aiProvider={aiProvider}
+          agentSettings={agentSettings}
+          detectedClis={detectedClis}
           initialFile={aiImportInitialFile}
+          initialScoreName={aiImportSeed?.scoreName}
+          initialSourceSong={aiImportSeed?.sourceSong ?? null}
+          initialForceVision={aiImportSeed?.forceVision}
           onBusyChange={(delta) => setBusyCount((c) => Math.max(0, c + delta))}
           onSaveSettings={setAISettings}
+          onOpenAISettings={() => setSettingsTab("ai")}
+          onSaveAIProvider={handleSaveAIProvider}
+          onSaveCliSettings={handleSaveAICliSettings}
+          onRefreshClis={handleRefreshClis}
           onOMRStarted={(name) => {
             setTrackedImportName(name);
             void refreshLibrary();
@@ -4419,14 +4872,9 @@ export const App: React.FC = () => {
           }}
           onSwitchToLocalOMR={async (file, customName) => {
             setAiImportInitialFile(null);
+            setAiImportSeed(null);
             const trimmed = customName.trim();
-            const ext = file.name.match(/\.[^.]+$/)?.[0] || "";
-            const stem = file.name.replace(/\.[^.]+$/, "");
-            const uploadFile =
-              trimmed && trimmed !== stem && !/[\\/]/.test(trimmed)
-                ? new File([file], `${trimmed}${ext}`, { type: file.type })
-                : file;
-            await executeUploadFile(uploadFile, importStep, "omr");
+            await executeUploadFile(file, importStep, "omr", trimmed ? { customName: trimmed } : undefined);
           }}
           onImported={async (name) => {
             await refreshLibrary();
@@ -4434,10 +4882,209 @@ export const App: React.FC = () => {
           }}
           onClose={() => {
             setAiImportInitialFile(null);
+            setAiImportSeed(null);
             setModal(null);
           }}
         />
       )}
+
+      {intakeState && (() => {
+        const existingNames = new Set(songs.map((s) => s.name));
+        const trimmedName = intakeState.nameDraft.trim();
+        const hasConflict = Boolean(trimmedName && existingNames.has(trimmedName));
+        const blockedByConflict =
+          !trimmedName || (hasConflict && (intakeState.kind === "score-conflict" || !intakeState.overwrite));
+        const isOnSong = intakeState.kind === "audio-on-song" || intakeState.kind === "score-on-song";
+        const currentSongName = song?.name || "";
+        const modalTitle =
+          intakeState.kind === "score-conflict"
+            ? tPair(lang, "曲目名称冲突", "Score Name Conflict")
+            : intakeState.kind === "audio-conflict"
+              ? tPair(lang, "音频名称冲突", "Audio Name Conflict")
+              : intakeState.kind === "audio-on-song"
+                ? tPair(lang, "如何处理拖入的音频", "How to Import Dropped Audio")
+                : tPair(lang, "如何处理拖入的鼓谱", "How to Import Dropped Score");
+
+        return (
+          <ModalDialog
+            id="importIntakeModal"
+            data-kind={intakeState.kind}
+            open
+            onOpenChange={(next) => {
+              if (!next) setIntakeState(null);
+            }}
+            title={modalTitle}
+            closeLabel={tr(lang, "close")}
+            footer={
+              <>
+                <Button onClick={() => setIntakeState(null)}>
+                  {tr(lang, "cancel")}
+                </Button>
+                {!isOnSong && (
+                  <Button
+                    id="intakeSubmitBtn"
+                    variant="primary"
+                    disabled={blockedByConflict}
+                    onClick={() => {
+                      if (blockedByConflict) return;
+                      const chosen = intakeState;
+                      setIntakeState(null);
+                      void executeUploadFile(chosen.file, chosen.step, "auto", {
+                        customName: trimmedName,
+                        replace: chosen.kind === "audio-conflict" && hasConflict && chosen.overwrite,
+                      });
+                    }}
+                  >
+                    {tPair(lang, "继续导入", "Continue Import")}
+                  </Button>
+                )}
+              </>
+            }
+          >
+            {isOnSong ? (
+              <>
+                <p className="wb-note">
+                  {tPair(
+                    lang,
+                    `当前已打开「${currentSongName}」，请选择如何处理「${intakeState.file.name}」：`,
+                    `"${currentSongName}" is open. Choose how to handle "${intakeState.file.name}":`,
+                  )}
+                </p>
+                <div className="wb-pdf-route-options">
+                  {intakeState.kind === "audio-on-song" ? (
+                    <>
+                      <Button
+                        id="intakeAttachAudioBtn"
+                        variant="primary"
+                        className="wb-pdf-route-card"
+                        onClick={() => {
+                          const chosen = intakeState;
+                          setIntakeState(null);
+                          handleAttachAudioToCurrentSong(chosen.file);
+                        }}
+                      >
+                        <strong>{tPair(lang, "设为当前曲目伴奏", "Attach as backing audio")}</strong>
+                        <span>{tPair(lang, "保留当前鼓谱编辑，仅关联或替换伴奏音频", "Keep current score edits and attach/replace backing audio")}</span>
+                      </Button>
+                      <Button
+                        id="intakeNewAudioBtn"
+                        className="wb-pdf-route-card"
+                        onClick={() => {
+                          const chosen = intakeState;
+                          const stem = fileStem(chosen.file.name);
+                          if (existingNames.has(stem)) {
+                            setIntakeState({
+                              kind: "audio-conflict",
+                              file: chosen.file,
+                              step: chosen.step,
+                              nameDraft: suggestUniqueSongName(stem, existingNames),
+                              overwrite: false,
+                            });
+                          } else {
+                            setIntakeState(null);
+                            void executeUploadFile(chosen.file, chosen.step, "adt");
+                          }
+                        }}
+                      >
+                        <strong>{tPair(lang, "作为新曲目 ADT 音频扒谱", "Import as new ADT song")}</strong>
+                        <span>{tPair(lang, "在曲库中新建曲目并使用本地 ADT 自动扒谱", "Create a new library entry and run local ADT transcription")}</span>
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <Button
+                        id="intakeReplaceScoreBtn"
+                        variant="primary"
+                        className="wb-pdf-route-card"
+                        onClick={() => {
+                          const chosen = intakeState;
+                          setIntakeState(null);
+                          handleReplaceScoreOnCurrentSong(chosen.file);
+                        }}
+                      >
+                        <strong>{tPair(lang, "替换当前曲目鼓谱", "Replace current score")}</strong>
+                        <span>{tPair(lang, "预览并替换当前曲目鼓谱（旧谱会自动备份）", "Preview and replace the current score (backs up previous version)")}</span>
+                      </Button>
+                      <Button
+                        id="intakeNewScoreBtn"
+                        className="wb-pdf-route-card"
+                        onClick={() => {
+                          const chosen = intakeState;
+                          const stem = fileStem(chosen.file.name);
+                          if (existingNames.has(stem)) {
+                            setIntakeState({
+                              kind: "score-conflict",
+                              file: chosen.file,
+                              step: chosen.step,
+                              nameDraft: suggestUniqueSongName(stem, existingNames),
+                              overwrite: false,
+                            });
+                          } else {
+                            setIntakeState(null);
+                            void executeUploadFile(chosen.file, chosen.step, "auto");
+                          }
+                        }}
+                      >
+                        <strong>{tPair(lang, "作为新曲目导入", "Import as new score")}</strong>
+                        <span>{tPair(lang, "在曲库中新建曲目，不影响当前打开的鼓谱", "Create a separate score without modifying the current one")}</span>
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="wb-note">
+                  {tPair(lang, `文件：${intakeState.file.name}`, `File: ${intakeState.file.name}`)}
+                </p>
+                <div className="wb-intake-name-row">
+                  <label className="wb-form-label" htmlFor="intakeNameIn">
+                    {tr(lang, "scoreName")}
+                  </label>
+                  <Input
+                    id="intakeNameIn"
+                    type="text"
+                    value={intakeState.nameDraft}
+                    onChange={(e) =>
+                      setIntakeState((prev) =>
+                        prev ? { ...prev, nameDraft: e.target.value, overwrite: false } : prev,
+                      )
+                    }
+                  />
+                </div>
+                {hasConflict && (
+                  <div className="wb-intake-conflict" role="alert">
+                    <span>
+                      {intakeState.kind === "score-conflict"
+                        ? tPair(
+                            lang,
+                            `曲库中已存在「${trimmedName}」，请修改名称后再导入。`,
+                            `"${trimmedName}" already exists. Rename before importing.`,
+                          )
+                        : tPair(
+                            lang,
+                            `曲库中已存在「${trimmedName}」，可修改名称或开启覆盖。`,
+                            `"${trimmedName}" already exists. Rename or enable overwrite.`,
+                          )}
+                    </span>
+                    {intakeState.kind !== "score-conflict" && (
+                      <label className="wb-form-check">
+                        <Switch
+                          checked={intakeState.overwrite}
+                          onCheckedChange={(checked) =>
+                            setIntakeState((prev) => (prev ? { ...prev, overwrite: checked } : prev))
+                          }
+                        />
+                        {tPair(lang, "覆盖同名曲目", "Overwrite existing song")}
+                      </label>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </ModalDialog>
+        );
+      })()}
 
       {modal === "fullScore" && song && (
         <FullScoreModal lang={lang} songName={song.name} onClose={() => setModal(null)} />
@@ -4520,6 +5167,8 @@ export const App: React.FC = () => {
           playback={playback}
           readPlaybackTime={readPlaybackTime}
           onPlayback={controlPlayback}
+          onDrumVolChange={setDrumVol}
+          onBgmVolChange={setBgmVol}
           onClose={() => setModal(null)}
         />
       )}
@@ -4711,6 +5360,36 @@ export const App: React.FC = () => {
         </div>
       )}
 
+      {confirmDialog && (
+        <ModalDialog
+          id="confirmActionModal"
+          open
+          onOpenChange={(next) => {
+            if (!next) resolveConfirm(false);
+          }}
+          title={confirmDialog.title}
+          closeLabel={tr(lang, "close")}
+          footer={
+            <>
+              <Button onClick={() => resolveConfirm(false)}>
+                {confirmDialog.cancelLabel}
+              </Button>
+              <Button
+                id="confirmActionOk"
+                variant={confirmDialog.danger ? "danger" : "primary"}
+                onClick={() => resolveConfirm(true)}
+              >
+                {confirmDialog.confirmLabel}
+              </Button>
+            </>
+          }
+        >
+          <p className="wb-note" style={{ whiteSpace: "pre-wrap" }}>
+            {confirmDialog.message}
+          </p>
+        </ModalDialog>
+      )}
+
       <footer className="wb-statusbar no-print" id="workbenchStatusBar">
         <div className="wb-statusbar-left">
           {/* System status area (like an OS status bar): one LED for the app's state, the key
@@ -4734,7 +5413,11 @@ export const App: React.FC = () => {
                 onClick={() => setNoticesExpanded((v) => !v)}
               >
                 <AlertTriangle size={12} aria-hidden="true" />
-                <span>{song.warnings.length > 0 ? song.warnings.length : "!"}</span>
+                <span>
+                  {song.warnings.length > 0
+                    ? tPair(lang, `${song.warnings.length} 条待修订`, `${song.warnings.length} to review`)
+                    : "!"}
+                </span>
               </button>
               {noticesExpanded && (
                 <div className="wb-notices wb-notices-popover" id="notices">
@@ -4752,13 +5435,33 @@ export const App: React.FC = () => {
                         </span>
                       )}
                     </div>
+                    {song.warnings.length > 1 && (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        className="wb-notice-fix-btn"
+                        onClick={() => handleQuickFixWarning()}
+                      >
+                        {tPair(lang, "全部一键修复", "Fix all")}
+                      </Button>
+                    )}
                   </div>
                   {song.warnings.length > 0 && (
                     <div className="wb-notices-list">
                       {song.warnings.map((w, i) => (
                         <div key={i} className="wb-notice-item">
-                          <span>•</span>
-                          {renderWarningWithBarJumps(w, song.total, jumpToBar)}
+                          <span className="wb-notice-bullet" aria-hidden="true">•</span>
+                          <span className="wb-notice-text">
+                            {renderWarningWithBarJumps(w, song.total, jumpToBar)}
+                          </span>
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            className="wb-notice-fix-btn"
+                            onClick={() => handleQuickFixWarning(i)}
+                          >
+                            {tPair(lang, "一键修复", "Quick fix")}
+                          </Button>
                         </div>
                       ))}
                     </div>
@@ -4789,8 +5492,8 @@ export const App: React.FC = () => {
                   size="xs"
                   variant="ghost"
                   title="["
-                  disabled={(selectedCell?.bar ?? 0) <= 0}
-                  onClick={() => jumpToBar((selectedCell?.bar ?? 0) - 1)}
+                  disabled={(selectedCell?.bar ?? cursorPos?.bar ?? 0) <= 0}
+                  onClick={() => jumpToBar((selectedCell?.bar ?? cursorPos?.bar ?? 0) - 1)}
                 >
                   <ChevronLeft size={11} aria-hidden="true" />
                 </Button>
@@ -4801,7 +5504,7 @@ export const App: React.FC = () => {
                   mono
                   inputMode="numeric"
                   value={barJumpDraft}
-                  placeholder={`#${(selectedCell?.bar ?? 0) + 1}/${song.total}`}
+                  placeholder={`#${(selectedCell?.bar ?? cursorPos?.bar ?? 0) + 1}/${song.total}`}
                   aria-label={tr(lang, "barJumpPlaceholder")}
                   title={tPair(lang, "输入小节号并回车跳转", "Type bar number and press Enter")}
                   onChange={(e) => setBarJumpDraft(e.target.value)}
@@ -4822,8 +5525,8 @@ export const App: React.FC = () => {
                   size="xs"
                   variant="ghost"
                   title="]"
-                  disabled={(selectedCell?.bar ?? 0) >= song.total - 1}
-                  onClick={() => jumpToBar((selectedCell?.bar ?? -1) + 1)}
+                  disabled={(selectedCell?.bar ?? cursorPos?.bar ?? 0) >= song.total - 1}
+                  onClick={() => jumpToBar((selectedCell?.bar ?? cursorPos?.bar ?? -1) + 1)}
                 >
                   <ChevronRight size={11} aria-hidden="true" />
                 </Button>
@@ -4845,6 +5548,17 @@ export const App: React.FC = () => {
             {statusError && <AlertTriangle size={11} aria-hidden="true" />}
             {statusText}
           </span>
+          {runningSongJob && (
+            <Button
+              id="statusCancelJobBtn"
+              size="xs"
+              variant="ghost"
+              disabled={cancellingJob}
+              onClick={() => void handleCancelImportJob(runningSongJob.name)}
+            >
+              {cancellingJob ? tPair(lang, "正在取消…", "Cancelling…") : tr(lang, "cancel")}
+            </Button>
+          )}
         </div>
         <div className="wb-statusbar-right">
           <button type="button" className="wb-status-btn" onClick={() => setCommandPaletteOpen(true)}>

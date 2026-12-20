@@ -1,8 +1,16 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AudioLines, Cpu, FileText, Film, Sparkles, Wand2 } from "lucide-react";
 import type { AISettings } from "../../api/desktopBridge";
+import type { AgentPublicSettings, DetectedLocalCli } from "../../ui-overlay/types";
+import {
+  formatCliPresetLabel,
+  isLocalCliConfigured,
+  resolveEffectiveAIProvider,
+  resolvePreferredCliPreset,
+  type AIProviderMode,
+} from "../../utils/aiConfig";
 import { tPair, tr, type Lang } from "../../i18n";
-import { Badge, Button, ModalDialog, Switch } from "../../ui";
+import { Badge, Button, Input, ModalDialog, Switch } from "../../ui";
 
 export type TranscriptionChoiceKind = "pdf" | "video";
 
@@ -21,18 +29,66 @@ export const TranscriptionChoiceModal: React.FC<{
   file: File;
   kind: TranscriptionChoiceKind;
   aiSettings: AISettings;
-  onConfirm: (engine: TranscriptionEngineChoice, remember: boolean) => void;
+  aiProvider?: AIProviderMode | null;
+  agentSettings?: AgentPublicSettings | null;
+  detectedClis?: DetectedLocalCli[];
+  existingSongNames?: Set<string>;
+  onConfirm: (
+    engine: TranscriptionEngineChoice,
+    remember: boolean,
+    meta?: { customName?: string; replace?: boolean },
+  ) => void;
   onCancel: () => void;
-}> = ({ lang, file, kind, aiSettings, onConfirm, onCancel }) => {
-  const aiConfigured = Boolean(aiSettings.endpoint.trim() && aiSettings.model.trim());
+}> = ({
+  lang,
+  file,
+  kind,
+  aiSettings,
+  aiProvider = null,
+  agentSettings = null,
+  detectedClis = [],
+  existingSongNames,
+  onConfirm,
+  onCancel,
+}) => {
+  const effectiveProvider = resolveEffectiveAIProvider({
+    preferredProvider: aiProvider,
+    aiSettings,
+    agentSettings,
+    detectedClis,
+  });
+  const cliReady = isLocalCliConfigured(agentSettings, detectedClis);
+  const apiReady = Boolean(aiSettings.endpoint.trim() && aiSettings.model.trim());
+  const aiConfigured = effectiveProvider === "local-cli" ? cliReady : apiReady;
+  const cliLabel = formatCliPresetLabel(
+    resolvePreferredCliPreset(agentSettings, detectedClis),
+    lang,
+  );
   const [selected, setSelected] = useState<TranscriptionEngineChoice>(() => {
     if (aiConfigured) return "ai-vision";
     return kind === "pdf" ? "local-omr" : "local-auto";
   });
+  const userTouchedRef = useRef(false);
+  useEffect(() => {
+    if (aiConfigured && !userTouchedRef.current) {
+      setSelected("ai-vision");
+    }
+  }, [aiConfigured]);
   const [remember, setRemember] = useState(false);
+  const [nameDraft, setNameDraft] = useState(() => file.name.replace(/\.[^.]+$/, "").trim() || file.name.trim());
+  const [overwrite, setOverwrite] = useState(false);
+  const trimmedName = nameDraft.trim();
+  const hasConflict = Boolean(trimmedName && existingSongNames?.has(trimmedName));
+  const blockedByConflict = !trimmedName || (selected !== "ai-vision" && hasConflict && !overwrite);
 
+  const aiCostBadge =
+    effectiveProvider === "local-cli"
+      ? { label: tPair(lang, "本地 CLI", "Local CLI"), variant: "primary" as const }
+      : { label: tPair(lang, "外发所配 AI / 消耗费用", "Cloud AI / Token Cost"), variant: "primary" as const };
   const aiBadge = aiConfigured
-    ? { label: tPair(lang, `已配模型：${aiSettings.model}`, `Model: ${aiSettings.model}`), variant: "ok" as const }
+    ? effectiveProvider === "local-cli"
+      ? { label: tPair(lang, `本地 CLI：${cliLabel}`, `Local CLI: ${cliLabel}`), variant: "ok" as const }
+      : { label: tPair(lang, `已配模型：${aiSettings.model}`, `Model: ${aiSettings.model}`), variant: "ok" as const }
     : { label: tPair(lang, "需先配置模型", "AI setup required"), variant: "warn" as const };
 
   const options: EngineOption[] =
@@ -48,7 +104,7 @@ export const TranscriptionChoiceModal: React.FC<{
             ),
             icon: <Sparkles size={15} aria-hidden="true" />,
             badges: [
-              { label: tPair(lang, "外发所配 AI / 消耗费用", "Cloud AI / Token Cost"), variant: "primary" },
+              aiCostBadge,
               aiBadge,
             ],
           },
@@ -75,7 +131,7 @@ export const TranscriptionChoiceModal: React.FC<{
             ),
             icon: <Sparkles size={15} aria-hidden="true" />,
             badges: [
-              { label: tPair(lang, "外发所配 AI / 消耗费用", "Cloud AI / Token Cost"), variant: "primary" },
+              aiCostBadge,
               aiBadge,
             ],
           },
@@ -135,7 +191,8 @@ export const TranscriptionChoiceModal: React.FC<{
           <Button
             id="transcriptionChoiceConfirm"
             variant="primary"
-            onClick={() => onConfirm(selected, remember)}
+            disabled={blockedByConflict}
+            onClick={() => onConfirm(selected, remember, { customName: trimmedName, replace: hasConflict && overwrite })}
           >
             {confirmLabel}
           </Button>
@@ -166,6 +223,40 @@ export const TranscriptionChoiceModal: React.FC<{
             )}
       </p>
 
+      <div className="wb-intake-name-row">
+        <label className="wb-form-label" htmlFor="intakeNameIn">
+          {tr(lang, "scoreName")}
+        </label>
+        <Input
+          id="intakeNameIn"
+          type="text"
+          value={nameDraft}
+          onChange={(e) => {
+            setNameDraft(e.target.value);
+            setOverwrite(false);
+          }}
+        />
+      </div>
+      {hasConflict && (
+        <div className="wb-intake-conflict" role="alert">
+          <span>
+            {tPair(
+              lang,
+              `曲库中已存在「${trimmedName}」，可修改名称或开启覆盖。`,
+              `"${trimmedName}" already exists. Rename or enable overwrite.`,
+            )}
+          </span>
+          <label className="wb-form-check">
+            <Switch
+              id="intakeOverwriteSwitch"
+              checked={overwrite}
+              onCheckedChange={setOverwrite}
+            />
+            {tPair(lang, "覆盖同名曲目", "Overwrite existing song")}
+          </label>
+        </div>
+      )}
+
       <div
         className="wb-choice-list"
         role="radiogroup"
@@ -181,7 +272,10 @@ export const TranscriptionChoiceModal: React.FC<{
               aria-checked={isSelected}
               data-engine={opt.id}
               className={`wb-choice-card ${isSelected ? "is-selected" : ""}`}
-              onClick={() => setSelected(opt.id)}
+              onClick={() => {
+                userTouchedRef.current = true;
+                setSelected(opt.id);
+              }}
             >
               <div className="wb-choice-card-head">
                 <span className="wb-choice-card-title">

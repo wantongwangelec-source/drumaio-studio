@@ -112,6 +112,14 @@ export class WorkbenchAudioEngine {
   private bgmBuffer: AudioBuffer | null = null;
   private bgmSongName: string | null = null;
   private bgmStem = "";
+  private bgmBlobUrl: string | null = null;
+  private bgmMediaEl: HTMLAudioElement | null = null;
+  private bgmMediaNode: MediaElementAudioSourceNode | null = null;
+  private bgmMediaNodeCtx: AudioContext | null = null;
+  private bgmMediaActive = false;
+  private bgmMediaTimeline: ReturnType<typeof backingTimeline> | null = null;
+  private bgmMediaStartTimer: number | null = null;
+  private bgmMediaPending: { playAtCtx: number; offset: number; duration: number } | null = null;
   private activeBackingBuffer: AudioBuffer | null = null;
   private bgmSource: AudioBufferSourceNode | null = null;
   private bgmGain: GainNode | null = null;
@@ -181,7 +189,104 @@ export class WorkbenchAudioEngine {
     tone.stop(when + 0.05);
   }
 
+  private revokeBgmBlobUrl(): void {
+    if (this.bgmBlobUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+      try {
+        URL.revokeObjectURL(this.bgmBlobUrl);
+      } catch {
+        // ignore
+      }
+    }
+    this.bgmBlobUrl = null;
+  }
+
+  private canUsePitchPreservedMedia(ctx: AudioContext): boolean {
+    return Boolean(
+      this.bgmBlobUrl &&
+      typeof Audio !== "undefined" &&
+      typeof ctx.createMediaElementSource === "function",
+    );
+  }
+
+  private shouldPreservePitch(timeline: ReturnType<typeof backingTimeline>, rate: number): boolean {
+    return Math.abs(rate - 1) > 1e-4 || timeline.ratios.some((r) => Math.abs(rate * r - 1) > 1e-4);
+  }
+
+  private ensureMediaElement(ctx: AudioContext): { el: HTMLAudioElement; node: MediaElementAudioSourceNode } {
+    if (!this.bgmMediaEl || !this.bgmMediaNode || this.bgmMediaNodeCtx !== ctx) {
+      if (this.bgmMediaEl) {
+        try {
+          this.bgmMediaEl.pause();
+        } catch {
+          // ignore
+        }
+      }
+      const el = new Audio();
+      el.preload = "auto";
+      this.setPreservesPitch(el);
+      const node = ctx.createMediaElementSource(el);
+      this.bgmMediaEl = el;
+      this.bgmMediaNode = node;
+      this.bgmMediaNodeCtx = ctx;
+    }
+    this.setPreservesPitch(this.bgmMediaEl);
+    if (this.bgmBlobUrl && this.bgmMediaEl.src !== this.bgmBlobUrl) {
+      this.bgmMediaEl.src = this.bgmBlobUrl;
+    }
+    return { el: this.bgmMediaEl, node: this.bgmMediaNode };
+  }
+
+  private setPreservesPitch(el: HTMLAudioElement): void {
+    const pitchEl = el as HTMLAudioElement & {
+      preservesPitch?: boolean;
+      webkitPreservesPitch?: boolean;
+      mozPreservesPitch?: boolean;
+    };
+    pitchEl.preservesPitch = true;
+    if ("webkitPreservesPitch" in pitchEl) pitchEl.webkitPreservesPitch = true;
+    if ("mozPreservesPitch" in pitchEl) pitchEl.mozPreservesPitch = true;
+  }
+
+  private waitForMediaMetadata(el: HTMLAudioElement): Promise<void> {
+    if (el.readyState >= 1) return Promise.resolve();
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
+        el.removeEventListener("loadedmetadata", finish);
+        el.removeEventListener("error", finish);
+        resolve();
+      };
+      const timer = window.setTimeout(finish, 500);
+      el.addEventListener("loadedmetadata", finish);
+      el.addEventListener("error", finish);
+    });
+  }
+
   private stopBgmOnly(): void {
+    if (this.bgmMediaStartTimer !== null) {
+      window.clearTimeout(this.bgmMediaStartTimer);
+      this.bgmMediaStartTimer = null;
+    }
+    this.bgmMediaPending = null;
+    this.bgmMediaTimeline = null;
+    this.bgmMediaActive = false;
+    if (this.bgmMediaEl && !this.bgmMediaEl.paused) {
+      try {
+        this.bgmMediaEl.pause();
+      } catch {
+        // ignore
+      }
+    }
+    if (this.bgmMediaNode) {
+      try {
+        this.bgmMediaNode.disconnect();
+      } catch {
+        // ignore
+      }
+    }
     if (this.bgmSource) {
       try {
         this.bgmSource.stop();
@@ -200,12 +305,13 @@ export class WorkbenchAudioEngine {
     this.bgmGain = null;
   }
 
-  private startBgmAt(ctx: AudioContext, buf: AudioBuffer, gridSec: number, whenCtx: number): void {
-    this.stopBgmOnly();
-    if (!this.song) return;
-    const { total, bpm, barBpm, ts, sourceTempo, offsetMs } = this.song;
-    const cells = barCellCounts(this.song);
-    const timeline = backingTimeline(computeBarStarts(total, bpm, barBpm, ts, cells), cells, sourceTempo, offsetMs);
+  private startBgmBufferSource(
+    ctx: AudioContext,
+    buf: AudioBuffer,
+    timeline: ReturnType<typeof backingTimeline>,
+    gridSec: number,
+    whenCtx: number,
+  ): void {
     const src = ctx.createBufferSource();
     src.buffer = buf;
     const g = ctx.createGain();
@@ -221,12 +327,143 @@ export class WorkbenchAudioEngine {
     this.bgmGain = g;
   }
 
+  private playMediaOrFallback(
+    ctx: AudioContext,
+    el: HTMLAudioElement,
+    buf: AudioBuffer,
+    timeline: ReturnType<typeof backingTimeline>,
+    gen: number,
+  ): void {
+    const result = el.play?.();
+    if (!result || typeof result.catch !== "function") return;
+    void result.catch(() => {
+      if (!this.isPlaying || gen !== this.playGeneration || !this.bgmMediaActive) return;
+      const nowGrid = this.getGridTime() ?? this.startGridSec;
+      this.stopBgmOnly();
+      this.startBgmBufferSource(ctx, buf, timeline, nowGrid, Math.max(ctx.currentTime, this.startCtxTime));
+    });
+  }
+
+  private startBgmAt(
+    ctx: AudioContext,
+    buf: AudioBuffer,
+    gridSec: number,
+    whenCtx: number,
+    forceMedia = false,
+  ): void {
+    this.stopBgmOnly();
+    if (!this.song) return;
+    const { total, bpm, barBpm, ts, sourceTempo, offsetMs } = this.song;
+    const cells = barCellCounts(this.song);
+    const timeline = backingTimeline(computeBarStarts(total, bpm, barBpm, ts, cells), cells, sourceTempo, offsetMs);
+    const position = Math.max(gridSec, timeline.gridTimeAt(0));
+    const offset = Math.max(0, timeline.timeAt(position));
+
+    if (this.canUsePitchPreservedMedia(ctx) && (forceMedia || this.shouldPreservePitch(timeline, this.rate))) {
+      if (position >= timeline.starts.at(-1)! || offset >= buf.duration) return;
+      const { el, node } = this.ensureMediaElement(ctx);
+      this.setPreservesPitch(el);
+      const targetRate = Math.max(0.25, Math.min(4, this.rate * timeline.rateAt(position)));
+      el.playbackRate = targetRate;
+      const g = ctx.createGain();
+      g.gain.value = this.bgmVolume;
+      node.connect(g).connect(this.destination(ctx));
+      this.bgmGain = g;
+      this.bgmMediaActive = true;
+      this.bgmMediaTimeline = timeline;
+      try {
+        el.currentTime = offset;
+      } catch {
+        // element metadata not yet ready; syncMediaBgm will align
+      }
+      const playAtCtx = whenCtx + (position - gridSec) / this.rate;
+      const gen = this.playGeneration;
+      if (playAtCtx <= ctx.currentTime + 0.015) {
+        this.bgmMediaPending = null;
+        this.playMediaOrFallback(ctx, el, buf, timeline, gen);
+      } else {
+        this.bgmMediaPending = { playAtCtx, offset, duration: buf.duration };
+        const waitMs = Math.max(0, (playAtCtx - ctx.currentTime) * 1000 - 8);
+        this.bgmMediaStartTimer = window.setTimeout(() => {
+          this.bgmMediaStartTimer = null;
+          if (!this.isPlaying || gen !== this.playGeneration || !this.bgmMediaActive || !this.bgmMediaEl || !this.bgmMediaPending) return;
+          const pending = this.bgmMediaPending;
+          this.bgmMediaPending = null;
+          try {
+            const elapsedAfter = Math.max(0, ctx.currentTime - pending.playAtCtx);
+            this.bgmMediaEl.currentTime = Math.min(pending.duration, pending.offset + elapsedAfter * this.bgmMediaEl.playbackRate);
+          } catch {
+            // ignore
+          }
+          this.playMediaOrFallback(ctx, this.bgmMediaEl, buf, timeline, gen);
+        }, waitMs);
+      }
+      return;
+    }
+
+    this.startBgmBufferSource(ctx, buf, timeline, gridSec, whenCtx);
+  }
+
+  private syncMediaBgm(ctx: AudioContext): void {
+    if (!this.bgmMediaActive || !this.bgmMediaEl || !this.bgmMediaTimeline || !this.activeBackingBuffer) return;
+    const el = this.bgmMediaEl;
+    if (this.bgmMediaPending) {
+      if (ctx.currentTime >= this.bgmMediaPending.playAtCtx - 0.008) {
+        if (this.bgmMediaStartTimer !== null) {
+          window.clearTimeout(this.bgmMediaStartTimer);
+          this.bgmMediaStartTimer = null;
+        }
+        const pending = this.bgmMediaPending;
+        this.bgmMediaPending = null;
+        try {
+          const elapsedAfter = Math.max(0, ctx.currentTime - pending.playAtCtx);
+          el.currentTime = Math.min(pending.duration, pending.offset + elapsedAfter * el.playbackRate);
+        } catch {
+          // ignore
+        }
+        this.playMediaOrFallback(ctx, el, this.activeBackingBuffer, this.bgmMediaTimeline, this.playGeneration);
+      }
+      return;
+    }
+    const elapsed = ctx.currentTime - this.startCtxTime;
+    if (elapsed < 0) return;
+    const nowGrid = this.startGridSec + elapsed * this.rate;
+    const expected = this.bgmMediaTimeline.timeAt(nowGrid);
+    const targetRate = Math.max(0.25, Math.min(4, this.rate * this.bgmMediaTimeline.rateAt(nowGrid)));
+    if (expected < 0 || expected >= this.activeBackingBuffer.duration) {
+      if (!el.paused) {
+        try {
+          el.pause();
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+    if (!el.paused && !el.seeking) {
+      const drift = el.currentTime - expected;
+      if (Math.abs(drift) > 0.06) {
+        try {
+          el.currentTime = expected;
+        } catch {
+          // ignore
+        }
+        el.playbackRate = targetRate;
+      } else if (Math.abs(drift) > 0.018) {
+        el.playbackRate = Math.max(0.25, Math.min(4, targetRate * (drift > 0 ? 0.97 : 1.03)));
+      } else if (Math.abs(el.playbackRate - targetRate) > 1e-4) {
+        el.playbackRate = targetRate;
+      }
+    }
+  }
+
   setSong(song: SongPayload | null): void {
     const realign = song && song.name === this.song?.name &&
       (song.offsetMs !== this.song.offsetMs || song.sourceTempo !== this.song.sourceTempo);
     this.song = song;
     if (!song || song.name !== this.bgmSongName) {
       this.bgmBuffer = null;
+      this.revokeBgmBlobUrl();
       this.bgmSongName = song?.name ?? null;
     }
     const pos = realign ? this.getGridTime() : undefined;
@@ -237,6 +474,7 @@ export class WorkbenchAudioEngine {
 
   invalidateBgm(): void {
     this.bgmBuffer = null;
+    this.revokeBgmBlobUrl();
   }
 
   setVolumes(drumVol: number, bgmVol: number): void {
@@ -258,9 +496,25 @@ export class WorkbenchAudioEngine {
         this.startCtxTime = nowCtx;
       }
       this.rate = clamped;
-      if (this.activeBackingBuffer && this.song && (this.song.sourceTempo || !this.bgmSource ||
-        backingTrackTime(this.startGridSec, this.song.offsetMs) < 0)) {
-        this.startBgmAt(this.ctx, this.activeBackingBuffer, this.startGridSec, Math.max(nowCtx, this.startCtxTime));
+      if (this.bgmMediaActive && this.bgmMediaEl && this.bgmMediaTimeline) {
+        if (this.bgmMediaPending || backingTrackTime(this.startGridSec, this.song?.offsetMs ?? 0) < 0) {
+          if (this.activeBackingBuffer) {
+            this.startBgmAt(this.ctx, this.activeBackingBuffer, this.startGridSec, Math.max(nowCtx, this.startCtxTime), true);
+          }
+        } else {
+          this.bgmMediaEl.playbackRate = Math.max(0.25, Math.min(4, clamped * this.bgmMediaTimeline.rateAt(this.startGridSec)));
+        }
+      } else if (this.activeBackingBuffer && this.song) {
+        if (
+          (this.canUsePitchPreservedMedia(this.ctx) && (Math.abs(clamped - 1) > 1e-4 || Boolean(this.song.sourceTempo))) ||
+          this.song.sourceTempo ||
+          !this.bgmSource ||
+          backingTrackTime(this.startGridSec, this.song.offsetMs) < 0
+        ) {
+          this.startBgmAt(this.ctx, this.activeBackingBuffer, this.startGridSec, Math.max(nowCtx, this.startCtxTime));
+        } else if (this.bgmSource) {
+          this.bgmSource.playbackRate.setValueAtTime(clamped, nowCtx);
+        }
       } else if (this.bgmSource) {
         this.bgmSource.playbackRate.setValueAtTime(clamped, nowCtx);
       }
@@ -423,8 +677,14 @@ export class WorkbenchAudioEngine {
     try {
       const res = await fetch(stem ? studioApi.stemUrl(name, stem) : studioApi.audioUrl(name));
       if (!res.ok) return null;
+      const contentType = res.headers?.get?.("content-type") || (stem ? "audio/wav" : "audio/mpeg");
       const arr = await res.arrayBuffer();
-      const buf = await ctx.decodeAudioData(arr);
+      const canCreateBlobUrl = typeof URL !== "undefined" && typeof URL.createObjectURL === "function";
+      const nextBlobUrl = canCreateBlobUrl ? URL.createObjectURL(new Blob([arr], { type: contentType })) : null;
+      // Clone buffer before decodeAudioData because Chromium may detach the passed ArrayBuffer.
+      const buf = await ctx.decodeAudioData(arr.slice(0));
+      this.revokeBgmBlobUrl();
+      this.bgmBlobUrl = nextBlobUrl;
       this.bgmBuffer = buf;
       this.bgmSongName = name;
       this.bgmStem = stem;
@@ -591,6 +851,14 @@ export class WorkbenchAudioEngine {
 
     const barCells = barCellCounts(song);
     const barStarts = computeBarStarts(song.total, song.bpm, song.barBpm || {}, song.ts, barCells);
+    if (bgmBuf && this.canUsePitchPreservedMedia(ctx)) {
+      const previewTimeline = backingTimeline(barStarts, barCells, song.sourceTempo, song.offsetMs);
+      if (this.shouldPreservePitch(previewTimeline, this.rate)) {
+        const { el } = this.ensureMediaElement(ctx);
+        await this.waitForMediaMetadata(el);
+        if (gen !== this.playGeneration) return;
+      }
+    }
     const insideLoop = !loop || (fromBar >= loop[0] && fromBar <= loop[1]);
     const bi = auditionBar ?? (loop && !insideLoop ? loop[0] : Math.max(0, Math.min(song.total - 1, fromBar)));
     const feel = song.grooveFeel ?? "straight";
@@ -623,6 +891,7 @@ export class WorkbenchAudioEngine {
     let cachedStarts = barStarts;
     const scheduleAhead = () => {
       if (!this.isPlaying || gen !== this.playGeneration || !this.song || !this.ctx) return;
+      this.syncMediaBgm(this.ctx);
       const elapsed = (this.ctx.currentTime - this.startCtxTime) * this.rate;
       const nowGrid = this.startGridSec + elapsed;
       const horizon = nowGrid + 0.18 * this.rate;

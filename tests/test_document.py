@@ -37,3 +37,27 @@ def test_bad_zip_and_atomic_failure(tmp_path):
     with pytest.raises(TypeError):
         write_document(path, {'x': object()})
     assert path.read_bytes() == b'original'
+
+
+def test_write_document_retries_transient_windows_errors(tmp_path, monkeypatch):
+    import os
+    from scripts import document as doc_mod
+
+    path = tmp_path / 'retry.dmo'
+    real_replace = os.replace
+    attempts = 0
+
+    def flaky_replace(src, dst):
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            exc = PermissionError('access denied')
+            exc.winerror = 5 if attempts == 1 else 32
+            raise exc
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(doc_mod.os, 'replace', flaky_replace)
+    write_document(path, {'version': '1.0.0', 'pattern': {'name': 'Retry'}})
+    assert attempts == 3
+    assert list(tmp_path.glob('.dmo-*')) == []
+    assert read_document(path.read_bytes(), require_manifest=True)[0]['pattern']['name'] == 'Retry'

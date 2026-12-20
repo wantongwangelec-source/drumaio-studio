@@ -12,13 +12,15 @@ import {
   CELL_NORMAL,
   CELL_OFF,
   CELL_SECOND_32,
+  type BarSticking,
   type CellState,
   type PatternDynamics,
   type PatternTuplet,
   type TimeSignature,
   type LoopRange,
 } from "../../drummer-shared/types/pattern";
-import { gridStride } from "../../drummer-shared/domain/meter";
+import { gridStride, sameMeter } from "../../drummer-shared/domain/meter";
+import type { CellTechniques } from "../../drummer-shared/domain/techniques";
 import type { BarMeta, GrooveFeel, SongPayload } from "../api/client";
 import type { SourceTempo } from "../audio/sourceTimeline";
 
@@ -37,6 +39,7 @@ export interface EditorSnapshot {
   dynamics: PatternDynamics[];
   systemBreaks: number[];
   loopRange?: LoopRange;
+  warnings?: string[];
 }
 
 export class BoundedHistory<T> {
@@ -112,6 +115,7 @@ export function cloneSnapshot(s: EditorSnapshot): EditorSnapshot {
     dynamics: s.dynamics.map((d) => ({ ...d, rows: d.rows ? [...d.rows] : undefined })),
     systemBreaks: [...s.systemBreaks],
     loopRange: s.loopRange && [...s.loopRange],
+    ...(s.warnings ? { warnings: [...s.warnings] } : {}),
   };
 }
 
@@ -235,6 +239,10 @@ export function insertBarAt(
     if (!Number.isInteger(num) || num < 1) continue;
     nextBarBpm[String(num >= insertedOneBased ? num + 1 : num)] = v;
   }
+  const copiedBarBpm = source ? song.barBpm?.[String(source.bar)] : undefined;
+  if (copiedBarBpm !== undefined) {
+    nextBarBpm[String(insertedOneBased)] = copiedBarBpm;
+  }
 
   const nextDynamics: PatternDynamics[] = (song.dynamics || []).map((d) => {
     const end = d.start + d.len;
@@ -279,6 +287,103 @@ export function insertBarAfter(song: SongPayload, afterBarIndex: number): SongPa
  */
 export function insertBarBefore(song: SongPayload, beforeBarIndex: number): SongPayload {
   return insertBarAt(song, beforeBarIndex);
+}
+
+export interface CopiedBarData {
+  drums: string[];
+  cellsPerBar: number;
+  cells: number;
+  gridByDrum: Record<string, CellState[]>;
+  tuplets?: PatternTuplet[];
+  cellTechniques?: CellTechniques;
+  sticking?: BarSticking;
+  meter: TimeSignature;
+  barBpm?: number;
+  sourceBarBpm?: number;
+}
+
+/**
+ * Paste copied bar notes, tuplets, techniques, sticking, custom BPM, and meter onto `barIndex`,
+ * repacking the shared `cellsPerBar` stride and remapping dynamics when needed.
+ */
+export function pasteBarIntoSong(
+  song: SongPayload,
+  barIndex: number,
+  clip: CopiedBarData,
+): SongPayload {
+  if (barIndex < 0 || barIndex >= song.total) return song;
+  const oldStride = song.cellsPerBar;
+  const nextBars = song.bars.map((b, i) => {
+    if (i !== barIndex) return b;
+    const next: BarMeta = {
+      ...b,
+      tuplets: cloneTuplets(clip.tuplets) ?? [],
+      cellTechniques: clip.cellTechniques ? { ...clip.cellTechniques } : {},
+      sticking: clip.sticking && Object.keys(clip.sticking).length ? { ...clip.sticking } : undefined,
+    };
+    if (sameMeter(clip.meter, song.meter)) {
+      delete next.meter;
+    } else {
+      next.meter = [clip.meter[0], clip.meter[1]];
+    }
+    return next;
+  });
+
+  const newStride = gridStride({ meter: song.meter, bars: nextBars });
+  const copyCount = Math.min(clip.cells, newStride);
+
+  const nextGrid = song.grid.map((row, di) => {
+    const drum = song.drums[di];
+    const src = clip.gridByDrum[drum] || [];
+    const out = Array<CellState>(song.total * newStride).fill(CELL_OFF);
+    for (let b = 0; b < song.total; b++) {
+      if (b === barIndex) {
+        for (let c = 0; c < copyCount; c++) {
+          out[b * newStride + c] = src[c] ?? CELL_OFF;
+        }
+      } else {
+        const len = Math.min(oldStride, newStride);
+        for (let c = 0; c < len; c++) {
+          out[b * newStride + c] = row[b * oldStride + c] ?? CELL_OFF;
+        }
+      }
+    }
+    return out;
+  });
+
+  const remapPoint = (at: number) =>
+    Math.floor(at / oldStride) * newStride + Math.min(at % oldStride, newStride);
+  const nextDynamics =
+    newStride === oldStride
+      ? song.dynamics
+      : song.dynamics.flatMap((entry) => {
+          const start = remapPoint(entry.start);
+          const len = remapPoint(entry.start + entry.len) - start;
+          return len > 0 ? [{ ...entry, start, len }] : [];
+        });
+
+  const nextBarBpm = { ...(song.barBpm || {}) };
+  const oneBasedKey = String(barIndex + 1);
+  if (clip.barBpm !== undefined) nextBarBpm[oneBasedKey] = clip.barBpm;
+  else delete nextBarBpm[oneBasedKey];
+
+  let nextSourceTempo = song.sourceTempo;
+  if (song.sourceTempo) {
+    const nextOverrides = { ...(song.sourceTempo.barBpmOverrides ?? {}) };
+    if (clip.sourceBarBpm !== undefined) nextOverrides[String(barIndex)] = clip.sourceBarBpm;
+    else delete nextOverrides[String(barIndex)];
+    nextSourceTempo = { ...song.sourceTempo, barBpmOverrides: nextOverrides };
+  }
+
+  return {
+    ...song,
+    cellsPerBar: newStride,
+    grid: nextGrid,
+    bars: nextBars,
+    barBpm: nextBarBpm,
+    dynamics: nextDynamics,
+    ...(nextSourceTempo ? { sourceTempo: nextSourceTempo } : {}),
+  };
 }
 
 /**

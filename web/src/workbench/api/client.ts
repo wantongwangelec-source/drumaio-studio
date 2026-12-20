@@ -23,6 +23,7 @@ export interface LibrarySongItem {
   video?: string | null;
   hasVideo?: boolean;
   hasAudio?: boolean;
+  hasPdf?: boolean;
   annotated?: boolean;
   processed?: boolean;
   canRestore?: boolean;
@@ -59,6 +60,20 @@ export interface LibraryRestorePreview {
 import type { CellTechniques, DrumTechnique } from "../../drummer-shared/domain/techniques";
 import type { LoopRange } from "../../drummer-shared/types/pattern";
 import type { SourceTempo } from "../audio/sourceTimeline";
+import type { AgentCliPreset, AgentPublicSettings, AgentSettingsPatch, DetectedLocalCli } from "../ui-overlay/types";
+
+export interface AIAnalyzeCliOptions {
+  provider?: "api" | "local-cli";
+  cliPreset?: AgentCliPreset;
+  cliCommand?: string;
+  cliArgs?: string;
+}
+
+export interface AICliStatusResponse {
+  ok?: boolean;
+  detected: DetectedLocalCli[];
+  agentConfig: AgentPublicSettings;
+}
 
 export interface BarMeta {
   bar: number;
@@ -136,6 +151,7 @@ export interface SongSavePayload {
     cellTechniques: CellTechniques;
     sticking?: BarSticking;
     meter?: TimeSignature;
+    rhythmBroken?: boolean;
   }>;
   dynamics: PatternDynamics[];
   scoreTitle: string;
@@ -143,6 +159,7 @@ export interface SongSavePayload {
   author: string;
   systemBreaks: number[];
   loopRange?: LoopRange | null;
+  warnings?: string[];
 }
 
 export interface LanOffer {
@@ -190,6 +207,14 @@ export interface StemStatusResponse {
   complete?: boolean;
 }
 
+export interface StemWaveformsResponse {
+  name?: string;
+  binsPerSecond: number;
+  duration: number;
+  complete: boolean;
+  stems: Record<string, string>;
+}
+
 export type AIAnalyzeStrategy = "vision" | "suggest";
 
 export interface AISamplingMeta {
@@ -233,6 +258,9 @@ function extractErrorMessage(data: unknown, status: number): string {
     if (typeof obj.error === "string" && obj.error) return obj.error;
     if (typeof obj.err === "string" && obj.err) return obj.err;
     if (typeof obj.detail === "string" && obj.detail) return obj.detail;
+    if (Array.isArray(obj.errors) && obj.errors.length > 0) {
+      return obj.errors.map((e) => String(e)).join("; ");
+    }
     if (Array.isArray(obj.detail) && obj.detail.length > 0) {
       return obj.detail
         .map((d) => (typeof d === "object" && d && "msg" in d ? String((d as { msg: unknown }).msg) : String(d)))
@@ -302,6 +330,7 @@ export function buildSavePayload(song: SongPayload): SongSavePayload {
       cellTechniques: b.cellTechniques ?? {},
       ...(b.sticking && Object.keys(b.sticking).length ? { sticking: b.sticking } : {}),
       ...(b.meter ? { meter: b.meter } : {}),
+      rhythmBroken: Boolean(b.rhythmBroken),
     })),
     dynamics: song.dynamics,
     scoreTitle: song.scoreTitle,
@@ -309,6 +338,7 @@ export function buildSavePayload(song: SongPayload): SongSavePayload {
     author: song.author,
     systemBreaks: song.systemBreaks,
     loopRange: song.loopRange ?? null,
+    warnings: song.warnings,
   };
 }
 
@@ -478,13 +508,21 @@ export const studioApi = {
     file: File,
     step: number,
     route: "auto" | "omr" | "adt" = "auto",
+    options?: AbortSignal | { signal?: AbortSignal; name?: string; replace?: boolean },
   ): Promise<{ ok: boolean; name: string; route?: string }> {
+    const opts = options instanceof AbortSignal ? { signal: options } : (options ?? {});
     const form = new FormData();
     form.append("file", file);
     form.append("step", String(step));
     form.append("route", route);
-    const res = await fetch("/api/upload", { method: "POST", body: form });
+    if (opts.name && opts.name.trim()) form.append("name", opts.name.trim());
+    if (opts.replace) form.append("replace", "true");
+    const res = await fetch("/api/upload", { method: "POST", body: form, signal: opts.signal });
     return parseJson(res);
+  },
+
+  async cancelJob(name: string): Promise<{ ok: boolean; cancelled: boolean; name: string }> {
+    return postJson("/api/cancel-job", { name });
   },
 
   async processVideo(
@@ -611,6 +649,12 @@ export const studioApi = {
     return res.json().catch(() => ({ stems: [] }));
   },
 
+  async stemWaveforms(name: string, rate = 200): Promise<StemWaveformsResponse | null> {
+    const res = await fetch(`/api/stem-waveforms?name=${encodeURIComponent(name)}&rate=${encodeURIComponent(rate)}`);
+    if (!res.ok) return null;
+    return res.json().catch(() => null);
+  },
+
   async separateStems(name: string, stem?: "drums"): Promise<{ ok: boolean; cached?: boolean }> {
     const res = await fetch("/api/separate-stems", {
       method: "POST",
@@ -643,6 +687,16 @@ export const studioApi = {
     return parseJson(res);
   },
 
+  async getAICliStatus(): Promise<AICliStatusResponse> {
+    return getJson<AICliStatusResponse>("/api/ai/cli-status");
+  },
+
+  async saveAICliConfig(
+    patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs">,
+  ): Promise<AICliStatusResponse> {
+    return postJson<AICliStatusResponse>("/api/ai/cli-config", patch);
+  },
+
   async analyzeAI(
     file: File,
     endpoint: string,
@@ -650,6 +704,7 @@ export const studioApi = {
     key: string,
     name?: string,
     strategy?: AIAnalyzeStrategy,
+    options?: { signal?: AbortSignal; forceVision?: boolean } & AIAnalyzeCliOptions,
   ): Promise<AIAnalyzeResponse> {
     const form = new FormData();
     form.append("file", file);
@@ -657,16 +712,62 @@ export const studioApi = {
     form.append("model", model);
     form.append("key", key);
     if (name && name.trim()) form.append("name", name.trim());
-    if (strategy) form.append("strategy", strategy);
-    const res = await fetch("/api/ai/analyze", { method: "POST", body: form });
+    const effectiveStrategy = options?.forceVision ? "vision" : strategy;
+    if (effectiveStrategy) form.append("strategy", effectiveStrategy);
+    if (options?.provider === "local-cli") {
+      form.append("provider", "local-cli");
+      if (options.cliPreset) form.append("cli_preset", options.cliPreset);
+      if (options.cliCommand !== undefined) form.append("cli_command", options.cliCommand);
+      if (options.cliArgs !== undefined) form.append("cli_args", options.cliArgs);
+    }
+    const res = await fetch("/api/ai/analyze", { method: "POST", body: form, signal: options?.signal });
     return parseJson(res);
   },
 
-  async importAICandidate(name: string, token: string): Promise<{ ok: boolean; name: string }> {
+  async analyzeExistingPdfAI(
+    sourceSong: string,
+    endpoint: string,
+    model: string,
+    key: string,
+    name?: string,
+    options?: { signal?: AbortSignal; forceVision?: boolean; strategy?: AIAnalyzeStrategy } & AIAnalyzeCliOptions,
+  ): Promise<AIAnalyzeResponse> {
+    const form = new FormData();
+    form.append("source_song", sourceSong);
+    form.append("endpoint", endpoint);
+    form.append("model", model);
+    form.append("key", key);
+    if (name && name.trim()) form.append("name", name.trim());
+    const effectiveStrategy = options?.forceVision ? "vision" : options?.strategy;
+    if (effectiveStrategy) form.append("strategy", effectiveStrategy);
+    if (options?.provider === "local-cli") {
+      form.append("provider", "local-cli");
+      if (options.cliPreset) form.append("cli_preset", options.cliPreset);
+      if (options.cliCommand !== undefined) form.append("cli_command", options.cliCommand);
+      if (options.cliArgs !== undefined) form.append("cli_args", options.cliArgs);
+    }
+    const res = await fetch("/api/ai/analyze", { method: "POST", body: form, signal: options?.signal });
+    return parseJson(res);
+  },
+
+  async analyzeExistingSourceAI(
+    sourceSong: string,
+    endpoint: string,
+    model: string,
+    key: string,
+    name?: string,
+    options?: { signal?: AbortSignal; forceVision?: boolean; strategy?: AIAnalyzeStrategy } & AIAnalyzeCliOptions,
+  ): Promise<AIAnalyzeResponse> {
+    return studioApi.analyzeExistingPdfAI(sourceSong, endpoint, model, key, name, options);
+  },
+
+  async importAICandidate(name: string, token: string, replace = false): Promise<{ ok: boolean; name: string }> {
+    const payload: Record<string, unknown> = { name, token };
+    if (replace) payload.replace = true;
     const res = await fetch("/api/ai/import", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, token }),
+      body: JSON.stringify(payload),
     });
     return parseJson(res);
   },

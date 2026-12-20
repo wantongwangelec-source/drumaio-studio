@@ -80,6 +80,7 @@
   justify-content: center;
   gap: 5px;
   text-decoration: none;
+  text-decoration: none;
   transition:
     border-color 0.14s ease,
     background-color 0.14s ease,

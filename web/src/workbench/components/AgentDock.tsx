@@ -95,6 +95,8 @@ export interface AgentDockProps {
   onToggleOpen?: () => void;
   uiState?: WorkspaceUIState | null;
   onUIStateChanged?: (next: WorkspaceUIState) => void;
+  externalSettings?: AgentPublicSettings | null;
+  onSettingsChanged?: (next: AgentPublicSettings) => void;
 }
 
 type DockTab = "chat" | "mcp" | "skills";
@@ -317,6 +319,8 @@ export const AgentDock: React.FC<AgentDockProps> = ({
   onToggleOpen,
   uiState: uiStateProp,
   onUIStateChanged,
+  externalSettings,
+  onSettingsChanged,
 }) => {
   const bridge = bridgeProp ?? getDefaultBridge();
 
@@ -411,7 +415,10 @@ export const AgentDock: React.FC<AgentDockProps> = ({
       try {
         if (bridge.readAgentSettings) {
           const s = await bridge.readAgentSettings();
-          if (!cancelled) syncSettings(s, true);
+          if (!cancelled) {
+            syncSettings(s, true);
+            onSettingsChanged?.(s);
+          }
         }
         if (bridge.detectLocalClis) {
           const clis = await bridge.detectLocalClis();
@@ -442,7 +449,29 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [bridge, syncSettings, syncUIState, uiStateProp]);
+  }, [bridge, onSettingsChanged, syncSettings, syncUIState, uiStateProp]);
+
+  // Keep Agent 工坊 synced when AI 扒谱 / Settings updates shared CLI settings
+  useEffect(() => {
+    if (!externalSettings) return;
+    setSettings((prev) => {
+      const same =
+        prev.provider === externalSettings.provider &&
+        prev.cliPreset === externalSettings.cliPreset &&
+        prev.cliCommand === externalSettings.cliCommand &&
+        prev.cliArgs === externalSettings.cliArgs &&
+        prev.endpoint === externalSettings.endpoint &&
+        prev.model === externalSettings.model &&
+        prev.hasKey === externalSettings.hasKey;
+      if (same) return prev;
+      setCliPresetDraft(externalSettings.cliPreset);
+      setCliCommandDraft(externalSettings.cliCommand);
+      setCliArgsDraft(externalSettings.cliArgs);
+      setEndpointDraft(externalSettings.endpoint);
+      setModelDraft(externalSettings.model);
+      return externalSettings;
+    });
+  }, [externalSettings]);
 
   // Auto-align cliPresetDraft to an installed CLI (or custom) whenever detection updates
   useEffect(() => {
@@ -654,6 +683,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
 
       const next = await bridge.writeAgentSettings(patch);
       syncSettings(next);
+      onSettingsChanged?.(next);
       if (apiKeyDraft) setApiKeyDraft("");
       setSettingsSavedNote(tPair(lang, "已保存", "Saved"));
       if (isSettingsConfigured(next)) setConfigExpanded(false);
@@ -681,6 +711,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     try {
       const next = await bridge.writeAgentSettings({ activeSkills: nextActive });
       syncSettings(next);
+      onSettingsChanged?.(next);
     } catch (err) {
       setDockError(formatError(err));
     }

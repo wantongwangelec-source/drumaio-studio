@@ -561,3 +561,200 @@ it("never falls back to digital oscillator tones when switching drum kit or vari
     engine.stop();
   }
 });
+
+function pitchMediaHarness() {
+  const buffers: ReturnType<typeof source>[] = [];
+  const oscillators: ReturnType<typeof source>[] = [];
+  const gains: { gain: ReturnType<typeof audioParam>; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }[] = [];
+  const mediaNodes: { connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn>; el: FakeAudioElement }[] = [];
+  const frames: FrameRequestCallback[] = [];
+  const intervals: Array<() => void> = [];
+  const timeouts: Array<{ cb: () => void; ms: number }> = [];
+  const createdUrls: string[] = [];
+  const revokedUrls: string[] = [];
+  const decodedSizes: number[] = [];
+
+  class FakeAudioElement {
+    src = "";
+    preload = "";
+    preservesPitch = false;
+    webkitPreservesPitch = false;
+    playbackRate = 1;
+    currentTime = 0;
+    readyState = 4;
+    paused = true;
+    seeking = false;
+    play = vi.fn(async () => { this.paused = false; });
+    pause = vi.fn(() => { this.paused = true; });
+    addEventListener = vi.fn();
+    removeEventListener = vi.fn();
+  }
+
+  class MediaAudioContext {
+    static current: MediaAudioContext;
+    currentTime = 0;
+    state = "suspended";
+    destination = {};
+    resume = vi.fn(async () => { this.state = "running"; });
+    decodeAudioData = vi.fn(async (buf: ArrayBuffer) => {
+      decodedSizes.push(buf.byteLength);
+      return { duration: 10 };
+    });
+    constructor() { MediaAudioContext.current = this; }
+    createBufferSource() {
+      const node = source();
+      buffers.push(node);
+      return node;
+    }
+    createMediaElementSource(el: FakeAudioElement) {
+      const node = { el, connect: vi.fn((dest) => dest), disconnect: vi.fn() };
+      mediaNodes.push(node);
+      return node;
+    }
+    createOscillator() {
+      const node = source();
+      oscillators.push(node);
+      return node;
+    }
+    createGain() {
+      const gain = { gain: audioParam(), connect: vi.fn((dest) => dest), disconnect: vi.fn() };
+      gains.push(gain);
+      return gain;
+    }
+  }
+
+  const origCreateObjectURL = URL.createObjectURL;
+  const origRevokeObjectURL = URL.revokeObjectURL;
+  URL.createObjectURL = vi.fn((blob: Blob) => {
+    const url = `blob:test-${createdUrls.length}-${blob.size}`;
+    createdUrls.push(url);
+    return url;
+  });
+  URL.revokeObjectURL = vi.fn((url: string) => {
+    revokedUrls.push(url);
+  });
+
+  vi.stubGlobal("AudioContext", MediaAudioContext);
+  vi.stubGlobal("Audio", FakeAudioElement);
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => frames.push(cb));
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+  vi.spyOn(window, "setInterval").mockImplementation((cb) =>
+    intervals.push(cb as () => void) as unknown as ReturnType<typeof window.setInterval>,
+  );
+  vi.spyOn(window, "clearInterval").mockImplementation(() => {});
+  vi.spyOn(window, "setTimeout").mockImplementation((cb, ms) => {
+    timeouts.push({ cb: cb as () => void, ms: Number(ms) || 0 });
+    return timeouts.length as unknown as ReturnType<typeof window.setTimeout>;
+  });
+  vi.spyOn(window, "clearTimeout").mockImplementation(() => {});
+
+  return {
+    buffers, oscillators, gains, mediaNodes, frames, intervals, timeouts, createdUrls, revokedUrls, decodedSizes,
+    get clock() { return MediaAudioContext.current; },
+    restoreUrls() {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    },
+  };
+}
+
+it("preserves backing track pitch with HTMLAudioElement when rate != 1 or sourceTempo diverges", async () => {
+  const h = pitchMediaHarness();
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([1, 2, 3, 4]), {
+    headers: { "Content-Type": "audio/mpeg" },
+  })));
+  const engine = new WorkbenchAudioEngine();
+  try {
+    engine.setRate(0.5);
+    await engine.start(score({ hasAudio: true, offsetMs: -250 }), 0, 0, vi.fn());
+    expect(h.buffers).toHaveLength(0);
+    expect(h.mediaNodes).toHaveLength(1);
+    const el = h.mediaNodes[0].el;
+    expect(el.preservesPitch).toBe(true);
+    expect(el.playbackRate).toBeCloseTo(0.5);
+    expect(el.currentTime).toBeCloseTo(0.25);
+    expect(h.decodedSizes[0]).toBe(4);
+    expect(h.createdUrls).toHaveLength(1);
+    h.clock.currentTime = 0.04;
+    h.timeouts.at(-1)!.cb();
+    expect(el.play).toHaveBeenCalledTimes(1);
+
+    engine.setRate(0.75);
+    expect(el.playbackRate).toBeCloseTo(0.75);
+    expect(el.pause).not.toHaveBeenCalled();
+
+    engine.stop();
+    expect(el.pause).toHaveBeenCalledTimes(1);
+    expect(h.mediaNodes[0].disconnect).toHaveBeenCalled();
+
+    engine.setRate(1);
+    await engine.start(score({ hasAudio: true, sourceTempo: { bpm: 80 } }), 0, 0, vi.fn());
+    expect(h.buffers).toHaveLength(0);
+    expect(el.preservesPitch).toBe(true);
+    expect(el.playbackRate).toBeCloseTo(120 / 80);
+    engine.stop();
+
+    engine.invalidateBgm();
+    expect(h.revokedUrls).toEqual([h.createdUrls[0]]);
+  } finally {
+    engine.stop();
+    h.restoreUrls();
+  }
+});
+
+it("switches seamlessly from AudioBufferSourceNode at 1.0x to pitch-preserving media on slowdown and delays positive offset", async () => {
+  const h = pitchMediaHarness();
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([1, 2, 3, 4]))));
+  const engine = new WorkbenchAudioEngine();
+  try {
+    await engine.start(score({ hasAudio: true, offsetMs: 0 }), 0, 0, vi.fn());
+    expect(h.buffers).toHaveLength(1);
+    expect(h.mediaNodes).toHaveLength(0);
+
+    h.clock.currentTime = 0.54;
+    engine.setRate(0.75);
+    expect(h.buffers[0].stop).toHaveBeenCalledTimes(1);
+    expect(h.mediaNodes).toHaveLength(1);
+    expect(h.mediaNodes[0].el.preservesPitch).toBe(true);
+    expect(h.mediaNodes[0].el.playbackRate).toBeCloseTo(0.75);
+    expect(h.mediaNodes[0].el.currentTime).toBeCloseTo(0.5);
+    expect(h.mediaNodes[0].el.play).toHaveBeenCalledTimes(1);
+    engine.stop();
+
+    h.timeouts.length = 0;
+    h.clock.currentTime = 0;
+    h.mediaNodes[0].el.play.mockClear();
+    await engine.start(score({ hasAudio: true, offsetMs: 500 }), 0, 0, vi.fn());
+    expect(h.mediaNodes[0].el.play).not.toHaveBeenCalled();
+    expect(h.timeouts.length).toBeGreaterThan(0);
+    h.clock.currentTime = 0.54;
+    h.timeouts.at(-1)!.cb();
+    expect(h.mediaNodes[0].el.play).toHaveBeenCalledTimes(1);
+  } finally {
+    engine.stop();
+    h.restoreUrls();
+  }
+});
+
+it("falls back to AudioBufferSourceNode when pitch-preserved media element play() rejects", async () => {
+  const h = pitchMediaHarness();
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([1, 2, 3, 4]))));
+  const engine = new WorkbenchAudioEngine();
+  try {
+    engine.setRate(0.75);
+    await engine.start(score({ hasAudio: true }), 0, 0, vi.fn());
+    const el = h.mediaNodes[0].el;
+    el.play.mockImplementationOnce(() => Promise.reject(new Error("blocked")));
+    h.clock.currentTime = 0.04;
+    if (h.timeouts.length) h.timeouts.at(-1)!.cb();
+    else h.intervals[0]?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h.buffers.length).toBeGreaterThanOrEqual(1);
+    expect(h.buffers[0].start).toHaveBeenCalled();
+  } finally {
+    engine.stop();
+    h.restoreUrls();
+  }
+});

@@ -1,7 +1,10 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { useState } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { studioApi } from "../../api/client";
+import * as performanceRecording from "../../audio/performanceRecording";
 import { CELL_GHOST_SECOND_32 } from "../../../drummer-shared/types/pattern";
 import type { UpdateState } from "../../api/desktopBridge";
 import { AIImportModal, AISettingsModal, DrumSoundsPanel, FullScoreModal, PerformanceModal, ScoreInfoModal, SettingsModal, UpdateModal } from "./WorkbenchModals";
@@ -10,6 +13,7 @@ import { BackingOffsetModal } from "./BackingOffsetModal";
 import type { SongPayload } from "../../api/client";
 import { buildScoreSystems, SCORE_SYSTEM_HEIGHT, SCORE_SYSTEM_WIDTH } from "../../utils/scoreSystems";
 import { getPerformanceRecordingLayout } from "../../audio/performanceRecording";
+import { DRUM_STEM_TRACKS } from "../../audio/waveform";
 
 const settings = { endpoint: "https://example.invalid/v1/chat", model: "vision", key: "fixture" };
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
@@ -40,10 +44,9 @@ it("offers dynamic score recording alongside PDF printing, shows status in botto
   const layout = getPerformanceRecordingLayout();
   expect(layout.width).toBe(1920);
   expect(layout.height).toBe(1080);
-  expect(Math.floor(layout.height / layout.rowHeight)).toBe(6);
+  expect(layout.verticalAspect).toBe(1);
+  expect(layout.staveHeight).toBe(Math.round(SCORE_SYSTEM_HEIGHT * layout.scale));
   expect(layout.staveHeight).toBeLessThanOrEqual(layout.rowHeight);
-  expect(layout.verticalAspect).toBeGreaterThanOrEqual(0.82);
-  expect(layout.verticalAspect).toBeLessThanOrEqual(0.95);
 
   fireEvent.click(button("PDF pages"));
   expect(button("Print / PDF")).toBeVisible();
@@ -274,7 +277,15 @@ it("prompts unconfigured users to configure AI with usage guide, defaults videos
   fireEvent.click(analyzeButton);
   expect(await screen.findByText(/Awaiting human review/)).toBeVisible();
   expect(screen.getByText(/Review bar 2/)).toBeVisible();
-  expect(analyze).toHaveBeenLastCalledWith(file, settings.endpoint, settings.model, settings.key, "", "vision");
+  expect(analyze).toHaveBeenLastCalledWith(
+    file,
+    settings.endpoint,
+    settings.model,
+    settings.key,
+    "",
+    "vision",
+    { signal: expect.any(AbortSignal) },
+  );
   const title = screen.getByDisplayValue("First take");
   fireEvent.change(title, { target: { value: " " } });
   fireEvent.click(importButton);
@@ -294,14 +305,32 @@ it("prompts unconfigured users to configure AI with usage guide, defaults videos
   fireEvent.click(analyzeButton);
 
   expect(await screen.findByText(/Clean scrolling drum chart/i)).toBeVisible();
-  expect(analyze).toHaveBeenLastCalledWith(video, settings.endpoint, settings.model, settings.key, "New take", "suggest");
+  expect(analyze).toHaveBeenLastCalledWith(
+    video,
+    settings.endpoint,
+    settings.model,
+    settings.key,
+    "New take",
+    "suggest",
+    { signal: expect.any(AbortSignal) },
+  );
   expect(calls.onOMRStarted).not.toHaveBeenCalled();
   expect(calls.onSwitchToLocalOMR).not.toHaveBeenCalled();
   expect(calls.onClose).toHaveBeenCalledTimes(1);
 
   // User can force direct AI Vision instead of adopting OMR suggestion
   fireEvent.click(button(/Force AI Vision/i));
-  await waitFor(() => expect(analyze).toHaveBeenLastCalledWith(video, settings.endpoint, settings.model, settings.key, "New take", "vision"));
+  await waitFor(() =>
+    expect(analyze).toHaveBeenLastCalledWith(
+      video,
+      settings.endpoint,
+      settings.model,
+      settings.key,
+      "New take",
+      "vision",
+      { signal: expect.any(AbortSignal) },
+    ),
+  );
   expect(await screen.findByText(/^Backing audio extracted$/i)).toBeVisible();
   expect(screen.getByText(/^Keyframes 6 \/ 6$/i)).toBeVisible();
 
@@ -649,9 +678,7 @@ it("keeps performance score SVGs full-width with preserveAspectRatio=none, align
 
   const svg = document.querySelector(".wb-print-system svg") as SVGSVGElement;
   expect(svg).toBeInTheDocument();
-  expect(svg.getAttribute("preserveAspectRatio")).toBe("none");
-  // Must not inline-override aspectRatio so CSS --score-system-aspect stays uniform across all rows.
-  expect(svg.style.aspectRatio).toBe("");
+  expect(svg.getAttribute("preserveAspectRatio")).toBe("xMinYMid meet");
 
   // Clicking bar 4 near beat 1 selects bar 4 (index 3) and updates the active bar indicator.
   const bar4Btn = document.querySelector('[data-performance-bar="3"]') as HTMLButtonElement;
@@ -772,4 +799,305 @@ it("BackingOffsetModal triggers auto-align section tempo and displays before/aft
     expect(onAutoAlignTempo).toHaveBeenCalledTimes(1);
     expect(screen.getByText(/Aligned 6 tempo sections.*1273ms.*75ms/i)).toBeVisible();
   });
+});
+
+it("displays drum offset with flipped sign, preserves stored offsetMs on apply, and renders colored per-drum stem lanes", async () => {
+  const song = { ...performanceSong(2), offsetMs: -1758, hasAudio: true };
+  const onApply = vi.fn();
+  const onClose = vi.fn();
+  const kickBins = btoa(String.fromCharCode(...Uint8Array.from({ length: 200 }, (_, i) => (i % 20 === 0 ? 255 : 0))));
+  const snareBins = btoa(String.fromCharCode(...Uint8Array.from({ length: 200 }, (_, i) => (i % 20 === 10 ? 220 : 0))));
+  const fakeAudio = {
+    sampleRate: 100,
+    numberOfChannels: 1,
+    getChannelData: () => new Float32Array(200),
+  } as unknown as AudioBuffer;
+
+  const { unmount } = render(
+    <BackingOffsetModal
+      lang="en"
+      song={song}
+      bar={0}
+      starts={[0, 2, 4]}
+      cells={[16, 16]}
+      loadAudio={async () => fakeAudio}
+      loadStemWaveforms={async () => ({
+        name: song.name,
+        binsPerSecond: 100,
+        duration: 2,
+        complete: false,
+        stems: { kick: kickBins, snare: snareBins },
+      })}
+      onApply={onApply}
+      onClose={onClose}
+    />,
+  );
+
+  const input = screen.getByLabelText("Drum offset (ms)") as HTMLInputElement;
+  expect(input.value).toBe("1758");
+  const slider = screen.getByRole("slider", { name: "Drag waveform to adjust offset" });
+  expect(slider).toHaveAttribute("aria-valuenow", "1758");
+
+  await waitFor(() => {
+    expect(document.querySelectorAll(".wb-offset-lane-path")).toHaveLength(2);
+  });
+  const lanePaths = Array.from(document.querySelectorAll(".wb-offset-lane-path"));
+  const snareColor = DRUM_STEM_TRACKS.find((t) => t.id === "snare")!.color;
+  const kickColor = DRUM_STEM_TRACKS.find((t) => t.id === "kick")!.color;
+  expect(lanePaths.map((p) => p.getAttribute("stroke"))).toEqual([snareColor, kickColor]);
+
+  fireEvent.click(button("Kick"));
+  expect(document.querySelectorAll(".wb-offset-lane-path")).toHaveLength(1);
+  expect(document.querySelector(".wb-offset-lane-path")!.getAttribute("stroke")).toBe(snareColor);
+
+  fireEvent.keyDown(slider, { key: "ArrowRight" });
+  expect(input.value).toBe("1759");
+  fireEvent.click(button("Apply"));
+  expect(onApply).toHaveBeenCalledWith(-1759, undefined);
+  expect(onClose).toHaveBeenCalledOnce();
+  unmount();
+});
+
+it("aligns back button, adds Drum/BGM volume controls, auto-layout & bar BPM toggles, and unlocks AudioContext synchronously", async () => {
+  localStorage.clear();
+  const uiCss = readFileSync(resolve(process.cwd(), "web/src/workbench/styles/ui.css"), "utf8");
+  const workbenchCss = readFileSync(resolve(process.cwd(), "web/src/workbench/styles/workbench.css"), "utf8");
+  expect(uiCss.match(/\.ui-btn,\s*:where\(button\)\s*\{([^}]*)\}/)?.[1] ?? "").toMatch(/text-decoration:\s*none\s*;/);
+  expect(workbenchCss.match(/\.wb-performance-modal\s+\.wb-performance-back\s*\{([^}]*)\}/)?.[1] ?? "").toMatch(/margin-inline-start:\s*-7px\s*;/);
+
+  const onDrumVolChange = vi.fn();
+  const onBgmVolChange = vi.fn();
+  const song = { ...performanceSong(3), hasAudio: true, barBpm: { "2": 140, "3": 96 } };
+  const mix = { rate: 1, drumVolume: 0.85, backingVolume: 0.7, kit: "rock" as const, variants: {} };
+  const createdContexts: Array<{ state: string; resume: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }> = [];
+  class FakeAudioContext {
+    state = "suspended";
+    resume = vi.fn(async () => { this.state = "running"; });
+    close = vi.fn(async () => {});
+    constructor() { createdContexts.push(this); }
+  }
+  const origAudioContext = globalThis.AudioContext;
+  const origMediaRecorder = globalThis.MediaRecorder;
+  const origCaptureStream = HTMLCanvasElement.prototype.captureStream;
+  const origCreateObjectURL = URL.createObjectURL;
+  const origRevokeObjectURL = URL.revokeObjectURL;
+  let resolveRecording!: (blob: Blob) => void;
+  const deferredResult = new Promise<Blob>((resolve) => { resolveRecording = resolve; });
+  vi.stubGlobal("AudioContext", FakeAudioContext);
+  vi.stubGlobal("MediaRecorder", Object.assign(vi.fn(), { isTypeSupported: () => true }));
+  HTMLCanvasElement.prototype.captureStream = vi.fn(() => ({ getTracks: () => [], getVideoTracks: () => [] }) as unknown as MediaStream);
+  URL.createObjectURL = vi.fn(() => "blob:recorded-video");
+  URL.revokeObjectURL = vi.fn();
+  vi.spyOn(performanceRecording, "scoreVideoMimeType").mockReturnValue("video/mp4");
+  const recordSpy = vi.spyOn(performanceRecording, "recordScoreVideo").mockResolvedValue({ stop: vi.fn(), result: deferredResult });
+
+  try {
+    const onClose = vi.fn();
+    render(
+      <PerformanceModal
+        lang="en"
+        song={song}
+        mix={mix}
+        onDrumVolChange={onDrumVolChange}
+        onBgmVolChange={onBgmVolChange}
+        onClose={onClose}
+      />,
+    );
+    expect(document.querySelector("#perfAutoLayoutBtn")).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(document.querySelector("#perfAutoLayoutBtn")!);
+    expect(document.querySelector(".wb-print-system")).toHaveAttribute("data-spacing", "natural");
+
+    expect([...document.querySelectorAll(".vf-bpm-change")].map((el) => el.textContent)).toEqual(["♩ = 140", "♩ = 96"]);
+    fireEvent.click(button("Bar BPM"));
+    expect(document.querySelectorAll(".vf-bpm-change")).toHaveLength(0);
+
+    fireEvent.click(button("Mute drums"));
+    expect(onDrumVolChange).toHaveBeenCalledWith(0);
+    fireEvent.click(button("Backing track volume 70%"));
+    expect(onBgmVolChange).toHaveBeenCalledWith(0.8);
+
+    fireEvent.click(button("Start recording"));
+    expect(createdContexts).toHaveLength(1);
+    expect(createdContexts[0].resume).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(recordSpy).toHaveBeenCalledWith(expect.objectContaining({ audioContext: createdContexts[0] })));
+
+    await act(async () => { resolveRecording(new Blob(["mp4"], { type: "video/mp4" })); });
+    expect(await screen.findByLabelText("Recorded video")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Back to score" })).not.toBeInTheDocument();
+
+    fireEvent.click(document.querySelector(".wb-performance-back")!);
+    expect(screen.queryByLabelText("Recorded video")).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(document.querySelector(".wb-performance-back")!);
+    expect(onClose).toHaveBeenCalledOnce();
+  } finally {
+    vi.stubGlobal("AudioContext", origAudioContext);
+    vi.stubGlobal("MediaRecorder", origMediaRecorder);
+    HTMLCanvasElement.prototype.captureStream = origCaptureStream;
+    URL.createObjectURL = origCreateObjectURL;
+    URL.revokeObjectURL = origRevokeObjectURL;
+    localStorage.clear();
+  }
+});
+
+it("AIImportModal supports cancelling in-flight analysis and replacing an existing stored PDF song", async () => {
+  const aiSettings = { endpoint: "https://example.invalid/v1/chat/completions", model: "vision", key: "k" };
+  let abortedSignal: AbortSignal | undefined;
+  vi.spyOn(studioApi, "analyzeExistingSourceAI").mockImplementationOnce((_s, _e, _m, _k, _n, opts) => {
+    abortedSignal = opts?.signal;
+    return new Promise((_resolve, reject) => {
+      opts?.signal?.addEventListener("abort", () => {
+        const err = new Error("Aborted");
+        err.name = "AbortError";
+        reject(err);
+      });
+    });
+  }).mockResolvedValueOnce({
+    ok: true,
+    strategy: "vision",
+    token: "pdf-tok",
+    bars: 1,
+    bpm: 120,
+    events: 2,
+    warnings: [],
+  });
+  const importSpy = vi.spyOn(studioApi, "importAICandidate").mockResolvedValue({ ok: true, name: "faint" });
+
+  render(
+    <AIImportModal
+      lang="zh"
+      settings={aiSettings}
+      initialSourceSong="faint"
+      initialScoreName="faint"
+      initialForceVision
+      onBusyChange={vi.fn()}
+      onImported={vi.fn(async () => {})}
+      onClose={vi.fn()}
+    />,
+  );
+  fireEvent.click(button(/开始分析|分析/));
+  await waitFor(() => expect(document.querySelector("#aiCancelBtn")).toBeInTheDocument());
+  fireEvent.click(document.querySelector("#aiCancelBtn")!);
+  expect(abortedSignal?.aborted).toBe(true);
+  expect(await screen.findByText(/已取消 AI 识谱分析/)).toBeVisible();
+
+  fireEvent.click(button(/开始分析|分析/));
+  fireEvent.click(await waitFor(() => button(/导入候选|导入/)));
+  await waitFor(() => expect(importSpy).toHaveBeenCalledWith("faint", "pdf-tok", true));
+});
+
+it("reuses Agent local CLI settings in AIImportModal and syncs edits in SettingsModal AI tab", async () => {
+  const agentSettings = {
+    provider: "local-cli" as const,
+    endpoint: "",
+    model: "",
+    hasKey: false,
+    cliPreset: "codex" as const,
+    cliCommand: "",
+    cliArgs: "",
+    mcpEnabled: true,
+    activeSkills: [],
+  };
+  const detectedClis = [
+    { id: "codex", available: true, command: "C:\\bin\\codex.exe" },
+    { id: "claude", available: true, command: "C:\\npm\\claude.cmd" },
+  ];
+  const analyze = vi.spyOn(studioApi, "analyzeAI").mockResolvedValue({
+    ok: true,
+    strategy: "vision",
+    token: "cli-tok",
+    bars: 2,
+    bpm: 120,
+    events: 4,
+    warnings: [],
+  });
+  const onSaveCliSettings = vi.fn(async (patch) => ({ ...agentSettings, ...patch }));
+  const onSaveAIProvider = vi.fn();
+  const onOpenAISettings = vi.fn();
+
+  const { unmount } = render(
+    <AIImportModal
+      lang="en"
+      settings={{ endpoint: "", model: "", key: "" }}
+      agentSettings={agentSettings}
+      detectedClis={detectedClis}
+      onOpenAISettings={onOpenAISettings}
+      onSaveAIProvider={onSaveAIProvider}
+      onSaveCliSettings={onSaveCliSettings}
+      onBusyChange={vi.fn()}
+      onImported={vi.fn(async () => {})}
+      onClose={vi.fn()}
+    />,
+  );
+
+  // Ready immediately with reused Codex CLI badge and no redundant parenthetical label
+  expect(screen.getByText("Codex CLI")).toBeVisible();
+  expect(screen.queryByText(/Shared with Agent|复用 Agent 工坊/i)).not.toBeInTheDocument();
+  fireEvent.click(button(/Edit AI Settings/i));
+  expect(onOpenAISettings).toHaveBeenCalledTimes(1);
+  const file = new File(["pdf"], "take.pdf", { type: "application/pdf" });
+  fireEvent.change(screen.getByLabelText("Source File"), { target: { files: [file] } });
+  fireEvent.click(button(/^Analyze$/i));
+  await waitFor(() =>
+    expect(analyze).toHaveBeenCalledWith(
+      file,
+      "",
+      "",
+      "",
+      "",
+      "vision",
+      {
+        signal: expect.any(AbortSignal),
+        provider: "local-cli",
+        cliPreset: "codex",
+        cliCommand: "",
+        cliArgs: "",
+      },
+    ),
+  );
+  unmount();
+
+  // SettingsModal AI tab supports Local CLI sync without native visible selects or checkboxes
+  render(
+    <SettingsModal
+      open
+      initialTab="ai"
+      lang="en"
+      themeName="Light"
+      drumKit="rock"
+      drumVariants={{}}
+      aiSettings={{ endpoint: "", model: "", key: "" }}
+      aiProvider="local-cli"
+      agentSettings={agentSettings}
+      detectedClis={detectedClis}
+      updateState={{ status: "idle", currentVersion: "0.5.1", canInstall: false, loaded: true }}
+      onChangeTheme={vi.fn()}
+      onChangeLang={vi.fn()}
+      onSelectDrumKit={vi.fn()}
+      onResetKitVariants={vi.fn()}
+      onSelectVariant={vi.fn()}
+      onPreviewDrum={vi.fn()}
+      onPreviewKitGroove={vi.fn()}
+      onSaveAISettings={vi.fn()}
+      onSaveAIProvider={onSaveAIProvider}
+      onSaveCliSettings={onSaveCliSettings}
+      onUpdateStateChange={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+
+  const settingsModal = document.querySelector("#desktopSettingsModal") as HTMLElement;
+  const nonProxySelects = Array.from(settingsModal.querySelectorAll("select")).filter(
+    (el) => !el.classList.contains("wb-wheel-native-proxy"),
+  );
+  expect(nonProxySelects).toHaveLength(0);
+  expect(settingsModal.querySelectorAll('input[type="checkbox"]:not([aria-hidden="true"])')).toHaveLength(0);
+
+  fireEvent.click(button("Save"));
+  await waitFor(() =>
+    expect(onSaveCliSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ cliPreset: "codex" }),
+    ),
+  );
+  expect(onSaveAIProvider).toHaveBeenCalledWith("local-cli");
 });

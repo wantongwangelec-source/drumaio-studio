@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import zipfile
 
 MANIFEST = {'format': 'drumaio', 'version': 1, 'kind': 'score', 'score': 'pattern.json'}
@@ -11,6 +12,30 @@ try:
     from scripts.performance import validate_pattern_performance
 except ModuleNotFoundError:
     from performance import validate_pattern_performance
+
+try:
+    from scripts.omr_studio_import import replace_with_retry
+except ModuleNotFoundError:
+    try:
+        from omr_studio_import import replace_with_retry
+    except ModuleNotFoundError:
+        def replace_with_retry(src, dst, *, delays=(0.01, 0.025, 0.05, 0.1, 0.2, 0.4, None)):
+            for delay in delays:
+                try:
+                    os.replace(src, dst)
+                    return
+                except PermissionError as exc:
+                    winerror = getattr(exc, 'winerror', None)
+                    if delay is None or winerror not in (5, 32):
+                        raise
+                    if winerror == 5 and os.name == 'nt':
+                        dst_path = Path(dst)
+                        if dst_path.exists() and not os.access(dst_path, os.W_OK):
+                            try:
+                                os.chmod(dst_path, 0o666)
+                            except OSError:
+                                pass
+                    time.sleep(delay)
 
 MAX_EXPANDED = 256 * 1024 * 1024
 
@@ -55,6 +80,9 @@ def write_document(path, backup, studio=None):
                     archive.writestr('studio.json', metadata)
             output.flush()
             os.fsync(output.fileno())
-        os.replace(pending, path)
+        replace_with_retry(pending, path)
     finally:
-        Path(pending).unlink(missing_ok=True)
+        try:
+            Path(pending).unlink(missing_ok=True)
+        except PermissionError:
+            pass

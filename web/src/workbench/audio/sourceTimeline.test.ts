@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { backingTimeline, scheduleBackingTrack, type SourceTempo } from "./sourceTimeline";
+import { backingTimeline, fromDrumOffsetMs, scheduleBackingTrack, toDrumOffsetMs, type SourceTempo } from "./sourceTimeline";
 
 const tempo: SourceTempo = { bpm: 60, barBpmOverrides: { "1": 240 } };
 
@@ -19,4 +19,13 @@ it("schedules rate automation and a delayed start across bar boundaries", () => 
   expect(source.start).toHaveBeenCalledWith(11.25, 0);
   expect(source.playbackRate.value).toBeCloseTo(1);
   expect(source.playbackRate.setValueAtTime).toHaveBeenCalledWith(4, 11.75);
+});
+
+it("converts between stored DMO bgmConfig.offsetMs and displayed drum offset without negative zero", () => {
+  expect(toDrumOffsetMs(-1758)).toBe(1758);
+  expect(toDrumOffsetMs(250)).toBe(-250);
+  expect(Object.is(toDrumOffsetMs(0), 0)).toBe(true);
+  expect(fromDrumOffsetMs(1758)).toBe(-1758);
+  expect(fromDrumOffsetMs(-250)).toBe(250);
+  expect(Object.is(fromDrumOffsetMs(0), 0)).toBe(true);
 });

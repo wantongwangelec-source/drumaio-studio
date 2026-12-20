@@ -708,3 +708,68 @@ def test_pdf_upload_renders_pages_routes_omr_and_rejects_adt(client, monkeypatch
     assert r.status_code == 200, r.text
     assert r.json() == {"ok": True, "name": "PdfChart", "route": "omr"}
     assert len(called) == 1 and called[0][0] == "PdfChart"
+
+
+def test_atomic_write_retries_transient_windows_errors_and_manifest_uses_it(tmp_path, monkeypatch):
+    import os
+    from scripts import omr_studio_import as imports
+
+    target = tmp_path / "score.json"
+    real_replace = os.replace
+    sleeps = []
+    monkeypatch.setattr(imports.time, "sleep", lambda d: sleeps.append(d))
+
+    for winerr in (5, 32):
+        attempts = 0
+        sleeps.clear()
+
+        def flaky_replace(src, dst, _err=winerr):
+            nonlocal attempts
+            attempts += 1
+            if attempts < 3:
+                exc = PermissionError("access denied")
+                exc.winerror = _err
+                raise exc
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(imports.os, "replace", flaky_replace)
+        imports.atomic_write(target, f"ok-{winerr}".encode())
+        assert attempts == 3
+        assert len(sleeps) == 2
+        assert target.read_bytes() == f"ok-{winerr}".encode()
+        assert list(tmp_path.glob(".import-*")) == []
+
+    # Non-transient PermissionError fails immediately without retrying and removes temp file.
+    attempts = 0
+    sleeps.clear()
+
+    def permanent_replace(src, dst):
+        nonlocal attempts
+        attempts += 1
+        raise PermissionError("permanent")
+
+    monkeypatch.setattr(imports.os, "replace", permanent_replace)
+    with pytest.raises(PermissionError, match="permanent"):
+        imports.atomic_write(target, b"nope")
+    assert attempts == 1
+    assert sleeps == []
+    assert list(tmp_path.glob(".import-*")) == []
+
+    # write_manifest routes through atomic_write so transient WinError 5 is retried safely.
+    monkeypatch.setattr(studio, "ROOT", tmp_path)
+    attempts = 0
+
+    def manifest_flaky(src, dst):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            exc = PermissionError("manifest locked")
+            exc.winerror = 5
+            raise exc
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(imports.os, "replace", manifest_flaky)
+    studio.write_manifest("RetrySong", reviewStatus="in_review")
+    assert attempts == 2
+    assert json.loads((studio.song_dir("RetrySong") / "omr_manifest.json").read_text(encoding="utf-8"))["reviewStatus"] == "in_review"
+    assert list(studio.song_dir("RetrySong").glob(".import-*")) == []

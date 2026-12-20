@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlignHorizontalSpaceAround,
   AudioLines,
@@ -26,73 +26,16 @@ import {
   Undo2,
 } from "lucide-react";
 import type { GrooveFeel } from "../api/client";
+import { fromDrumOffsetMs, toDrumOffsetMs } from "../audio/sourceTimeline";
 import type { TimeSignature } from "../../drummer-shared/types/pattern";
 import { tPair, tr, type Lang } from "../i18n";
-import { Badge, Button, Separator, Slider } from "../ui";
+import { Button, Separator } from "../ui";
+import { ChannelVolume } from "./ChannelVolume";
 import { SplitExportButton } from "./SplitExportButton";
 import { WheelSelect } from "./WheelSelect";
 import { MeterPopover, meterLabel } from "./MeterPopover";
 
 export type BarsPerRowMode = "auto" | "1" | "2" | "3" | "4";
-
-const VOLUME_PRESETS = [0.3, 0.5, 0.8, 1];
-
-function VolumePreset({ lang, label, value, onChange, disabled }: {
-  lang: Lang;
-  label: string;
-  value: number;
-  onChange: (value: number) => void;
-  disabled?: boolean;
-}) {
-  const percent = `${Math.round(value * 100)}%`;
-  return (
-    <button
-      type="button"
-      className="ui-mono wb-vol-pct"
-      disabled={disabled}
-      aria-label={`${label} ${percent}`}
-      title={tPair(lang, "点击切换 0%、30%、50%、80%、100%", "Click to cycle 0%, 30%, 50%, 80%, 100%")}
-      onClick={() => onChange(VOLUME_PRESETS.find((preset) => preset > value) ?? 0)}
-    >
-      {percent}
-    </button>
-  );
-}
-
-function ChannelVolume({ lang, channel, value, onChange, disabled = false }: {
-  lang: Lang;
-  channel: "drum" | "bgm";
-  value: number;
-  onChange: (value: number) => void;
-  disabled?: boolean;
-}) {
-  const isDrum = channel === "drum";
-  const lastAudible = useRef(value || (isDrum ? 0.85 : 0.7));
-  const muteLabel = isDrum ? tPair(lang, "静音鼓声", "Mute drums") : tPair(lang, "静音伴奏", "Mute BGM");
-  const restoreLabel = isDrum
-    ? tPair(lang, "恢复鼓音量", "Restore drum volume")
-    : tPair(lang, "恢复伴奏音量", "Restore BGM volume");
-  const volumeLabel = isDrum ? tPair(lang, "鼓音量", "Drum volume") : tPair(lang, "伴奏音量", "BGM volume");
-  const changeVolume = (next: number) => {
-    if (next || value) lastAudible.current = next || value;
-    onChange(next);
-  };
-
-  return (
-    <div className="wb-field">
-      <button type="button" className="wb-volume-mute" disabled={disabled}
-        aria-label={muteLabel} aria-pressed={value === 0}
-        title={value === 0 ? restoreLabel : muteLabel}
-        onClick={() => changeVolume(value === 0 ? lastAudible.current : 0)}>
-        {isDrum ? tPair(lang, "鼓", "Drum") : "BGM"}
-      </button>
-      <Slider ariaLabel={volumeLabel} min={0} max={1.2} step={0.05} disabled={disabled}
-        value={value} onValueChange={changeVolume} />
-      <VolumePreset lang={lang} label={isDrum ? volumeLabel : tPair(lang, "伴奏音量", "Backing track volume")}
-        value={value} onChange={changeVolume} disabled={disabled} />
-    </div>
-  );
-}
 
 export interface EditorToolbarProps {
   lang: Lang;
@@ -216,6 +159,33 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
   const scoreInputRef = useRef<HTMLInputElement>(null);
   const bpmInputRef = useRef<HTMLInputElement>(null);
   const bpmWheelTravel = useRef<{ pixels: number; dir: number; time: number } | null>(null);
+  const [bpmDraft, setBpmDraft] = useState<string>(String(bpm));
+  const [editingBpm, setEditingBpm] = useState(false);
+  const skipBpmBlurCommitRef = useRef(false);
+
+  useEffect(() => {
+    if (!editingBpm) {
+      setBpmDraft(String(bpm));
+    }
+  }, [bpm, editingBpm]);
+
+  const commitBpmDraft = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setBpmDraft(String(bpm));
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setBpmDraft(String(bpm));
+      return;
+    }
+    const clamped = Math.max(20, Math.min(360, parsed));
+    setBpmDraft(String(clamped));
+    if (clamped !== bpm) {
+      onBpmChange(clamped);
+    }
+  };
   const rateMin = 0.25;
   const rateMax = 2.0;
   const ratePresets = [1, 0.75, 0.5];
@@ -258,7 +228,9 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
         return;
       }
       const step = e.shiftKey ? 5 : 1;
-      onBpmChange(Math.max(20, Math.min(360, Math.round(bpm) + dir * step)));
+      const next = Math.max(20, Math.min(360, Math.round(bpm) + dir * step));
+      setBpmDraft(String(next));
+      onBpmChange(next);
     };
     input.addEventListener("wheel", onWheel, { passive: false });
     return () => input.removeEventListener("wheel", onWheel);
@@ -312,7 +284,11 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
               disabled={!hasSong || bpm <= 20}
               title="BPM -1 (-)"
               aria-label="Decrease BPM"
-              onClick={() => onBpmChange(Math.max(20, Math.round(bpm) - 1))}
+              onClick={() => {
+                const next = Math.max(20, Math.round(bpm) - 1);
+                setBpmDraft(String(next));
+                onBpmChange(next);
+              }}
             >
               <Minus size={12} strokeWidth={2.4} aria-hidden="true" />
             </button>
@@ -335,17 +311,45 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
                 type="number"
                 min={20}
                 max={360}
-                step={1}
+                step={0.5}
                 readOnly={rateActive}
                 disabled={!hasSong}
-                value={displayBpm}
+                value={rateActive ? displayBpm : bpmDraft}
                 aria-label="BPM"
                 onClick={() => {
                   if (rateActive && hasSong) cyclePlayRate();
                 }}
+                onFocus={() => {
+                  if (rateActive) return;
+                  skipBpmBlurCommitRef.current = false;
+                  setEditingBpm(true);
+                }}
                 onChange={(e) => {
                   if (rateActive) return;
-                  onBpmChange(Math.max(20, Number(e.target.value) || 120));
+                  setBpmDraft(e.target.value);
+                }}
+                onBlur={(e) => {
+                  if (rateActive) return;
+                  setEditingBpm(false);
+                  if (skipBpmBlurCommitRef.current) {
+                    skipBpmBlurCommitRef.current = false;
+                    return;
+                  }
+                  commitBpmDraft(e.target.value);
+                }}
+                onKeyDown={(e) => {
+                  if (rateActive) return;
+                  if (e.key === "Enter") {
+                    skipBpmBlurCommitRef.current = true;
+                    setEditingBpm(false);
+                    commitBpmDraft(e.currentTarget.value);
+                    e.currentTarget.blur();
+                  } else if (e.key === "Escape") {
+                    skipBpmBlurCommitRef.current = true;
+                    setEditingBpm(false);
+                    setBpmDraft(String(bpm));
+                    e.currentTarget.blur();
+                  }
                 }}
               />
               <button
@@ -366,7 +370,11 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
               disabled={!hasSong || bpm >= 360}
               title="BPM +1 (=)"
               aria-label="Increase BPM"
-              onClick={() => onBpmChange(Math.min(360, Math.round(bpm) + 1))}
+              onClick={() => {
+                const next = Math.min(360, Math.round(bpm) + 1);
+                setBpmDraft(String(next));
+                onBpmChange(next);
+              }}
             >
               <Plus size={12} strokeWidth={2.4} aria-hidden="true" />
             </button>
@@ -424,31 +432,38 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
               onChange={(v) => onGrooveFeelChange?.(v as GrooveFeel)}
             />
           </span>
-          {hasSong && grooveFeel === "shuffle-8" && (
-            <Badge variant="ok" title={tPair(lang, "8 分音符按 2:1 三连音摇摆播放与导出 MIDI", "8th notes play & export to MIDI as 2:1 triplet shuffle")}>
-              Shuffle 𝅘𝅥𝅮𝅘𝅥𝅮=𝅘𝅥𝅘𝅥𝅮
-            </Badge>
-          )}
         </div>
 
         <div className="wb-toolbar-group wb-toolbar-cluster wb-toolbar-mix">
-          <div className="wb-field wb-offset-field" title={tPair(lang, "伴奏偏移 ms（支持滚轮 ±10ms，Shift ±50ms）", "Offset ms (wheel ±10ms, Shift ±50ms)")}>
+          <div
+            className="wb-field wb-offset-field"
+            title={tPair(lang, "鼓件偏移 ms（支持滚轮 ±10ms，Shift ±50ms）", "Drum offset ms (wheel ±10ms, Shift ±50ms)")}
+          >
             {onOpenOffset ? (
               <Button
                 id="backingOffsetWaveform"
                 size="sm"
                 variant="ghost"
-                className="wb-offset-trigger"
+                className="wb-offset-align-btn"
                 disabled={!hasAudio}
-                title={tPair(lang, "伴奏波形对齐（负值跳过开头，正值延后开始）", "Align backing waveform (negative skips ahead, positive delays start)")}
-                aria-label={tPair(lang, "伴奏波形对齐", "Align backing waveform")}
+                title={tPair(
+                  lang,
+                  "鼓件偏移对齐（正值让鼓谱相对伴奏延后开始，负值让鼓谱提前）",
+                  "Align drum offset (positive delays drums relative to backing; negative starts them earlier)",
+                )}
                 onClick={onOpenOffset}
               >
                 <AudioLines size={13} aria-hidden="true" />
                 <span className="wb-field-label">{tr(lang, "offsetMs")}</span>
               </Button>
             ) : (
-              <span className="wb-field-label" title={tPair(lang, "负值跳过伴奏开头，正值让伴奏延后开始", "Negative skips ahead in the backing track; positive delays its start.")}>{tr(lang, "offsetMs")}</span>
+              <label
+                htmlFor="offIn"
+                className="wb-field-label"
+                title={tPair(lang, "正值让鼓谱相对伴奏延后开始，负值让鼓谱提前", "Positive delays the drums relative to the backing track; negative starts them earlier.")}
+              >
+                {tr(lang, "offsetMs")}
+              </label>
             )}
             <input
               id="offIn"
@@ -456,15 +471,16 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
               step={10}
               aria-label={tr(lang, "offsetMs")}
               disabled={!hasSong}
-              value={offsetMs}
-              onChange={(e) => onOffsetChange(Number(e.target.value) || 0)}
+              value={toDrumOffsetMs(offsetMs)}
+              onChange={(e) => onOffsetChange(fromDrumOffsetMs(Number(e.target.value) || 0))}
               onWheel={(e) => {
                 if (!hasSong) return;
                 e.preventDefault();
                 if (Math.abs(e.deltaY) < 1) return;
                 const step = e.shiftKey ? 50 : 10;
                 const dir = e.deltaY < 0 ? 1 : -1;
-                onOffsetChange(Math.round(offsetMs + dir * step));
+                const nextDrumOffset = Math.round(toDrumOffsetMs(offsetMs) + dir * step);
+                onOffsetChange(fromDrumOffsetMs(nextDrumOffset));
               }}
             />
           </div>

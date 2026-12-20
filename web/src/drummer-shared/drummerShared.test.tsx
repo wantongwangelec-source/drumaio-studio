@@ -752,6 +752,102 @@ describe("drummer-shared vexflowNotation & renderer", () => {
       expect(bpmY).toBeLessThanOrEqual(highestNotationY - 6);
     }
   });
+
+  it("keeps score systems un-squashed with uniform unobstructed BPM markers", () => {
+    const drums = ["China", "Crash 1", "Hi-Hat Open", "Snare", "Kick"];
+    const bar0 = drums.map(() => Array<CellState>(16).fill(CELL_OFF));
+    bar0[0][0] = CELL_NORMAL;
+    bar0[1][0] = CELL_NORMAL;
+    bar0[2][4] = CELL_NORMAL;
+    bar0[4][0] = CELL_NORMAL;
+    const bar1 = drums.map(() => Array<CellState>(16).fill(CELL_OFF));
+    bar1[2][0] = CELL_NORMAL;
+    bar1[3][4] = CELL_NORMAL;
+    const bar2 = drums.map(() => Array<CellState>(16).fill(CELL_OFF));
+
+    const host = document.createElement("div");
+    renderScoreSystem(
+      host,
+      [
+        {
+          startBar: 0,
+          endBar: 0,
+          grid: bar0,
+          meter: [4, 4],
+          tuplets: [{ start: 8, len: 4, count: 3, rows: ["Kick"], hits: [{ slot: 0, drums: { Kick: 1 } }, { slot: 2, drums: { Kick: 1 } }] }],
+          dynamics: [{ start: 0, len: 16, mode: "cresc" }],
+          width: 376,
+          bpmChange: 120,
+          showTimeSignature: true,
+          isLastBar: false,
+        },
+        {
+          startBar: 1,
+          endBar: 1,
+          grid: bar1,
+          meter: [4, 4],
+          tuplets: [{
+            start: 8,
+            len: 4,
+            count: 3,
+            rows: ["Hi-Hat Open", "Snare"],
+            hits: [
+              { slot: 0, drums: { "Hi-Hat Open": 1 } },
+              { slot: 1, drums: { Snare: 1 } },
+              { slot: 2, drums: { "Hi-Hat Open": 1 } },
+            ],
+          }],
+          width: 376,
+          bpmChange: 145,
+          showTimeSignature: false,
+          isLastBar: false,
+        },
+        {
+          startBar: 2,
+          endBar: 2,
+          grid: bar2,
+          meter: [4, 4],
+          width: 376,
+          bpmChange: 96,
+          showTimeSignature: false,
+          isLastBar: true,
+        },
+      ],
+      drums,
+      { width: 1188, height: 160, spacingMode: "natural" },
+    );
+
+    const svg = host.querySelector("svg")!;
+    expect(svg.getAttribute("preserveAspectRatio")).toBe("xMinYMid meet");
+    const [, vy, vw, vh] = svg.getAttribute("viewBox")!.trim().split(/\s+/).map(Number);
+    expect(Number(svg.getAttribute("height"))).toBe(vh);
+    if (svg.style.aspectRatio) {
+      expect(svg.style.aspectRatio.replace(/\s+/g, "")).toBe(`${vw}/${vh}`);
+    }
+
+    const bpmLabels = [...svg.querySelectorAll(".vf-bpm-change")];
+    expect(bpmLabels.map((el) => el.textContent)).toEqual(["♩ = 120", "♩ = 145", "♩ = 96"]);
+    const bpmYs = bpmLabels.map((el) => Number(el.getAttribute("y")));
+    const bpmY = bpmYs[0];
+    expect(new Set(bpmYs).size).toBe(1);
+    expect(bpmY).toBeGreaterThanOrEqual(vy + 9);
+
+    const openHats = [...svg.querySelectorAll(".vf-open-hihat-marker")];
+    expect(openHats.length).toBeGreaterThan(0);
+    for (const circle of openHats) {
+      const top = Number(circle.getAttribute("cy")) - Number(circle.getAttribute("r"));
+      expect(bpmY).toBeLessThan(top);
+    }
+
+    const stems = [...svg.querySelectorAll(".vf-stem path")];
+    expect(stems.length).toBeGreaterThan(0);
+    for (const stem of stems) {
+      const m = stem.getAttribute("d")?.match(/^M([\d.+-]+) ([\d.+-]+)L([\d.+-]+) ([\d.+-]+)$/);
+      if (!m) continue;
+      const top = Math.min(Number(m[2]), Number(m[4]));
+      expect(bpmY).toBeLessThan(top);
+    }
+  });
 });
 
 describe("drummer-shared GridCell & DrumGrid", () => {

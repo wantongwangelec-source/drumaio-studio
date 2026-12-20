@@ -256,7 +256,7 @@ export const ONBOARDING_STEPS: OnboardingStepDef[] = [
       en: "4. Playback, Meter Reflow, Shuffle & Waveform Sync",
     },
     summary: {
-      zh: "顶部播控条集中了拍点拍号、速度倍速、Shuffle 摇摆律动、伴奏波形对齐与多通道混音。",
+      zh: "顶部播控条集中了拍点拍号、速度倍速、Shuffle 摇摆律动、鼓件偏移对齐与多通道混音。",
       en: "Control playback, lossless meter reflow, tempo/rate, shuffle feel, visual backing waveform alignment, and channel mix in one strip.",
     },
     highlights: [
@@ -275,7 +275,7 @@ export const ONBOARDING_STEPS: OnboardingStepDef[] = [
       },
       {
         text: {
-          zh: "伴奏偏移支持毫秒微调，点击波形图标打开「伴奏波形对齐」弹窗：可视拖动对齐第 1 拍（方向键 1ms 微调）并支持独立设置伴奏源 BPM；右侧独立调节鼓声/伴奏音量与静音",
+          zh: "鼓件偏移支持毫秒微调，点击波形图标打开「鼓件偏移对齐」弹窗：支持分鼓件波形可视拖动对齐第 1 拍（方向键 1ms 微调）并支持独立设置伴奏源 BPM；右侧独立调节鼓声/伴奏音量与静音",
           en: "Click the waveform icon for visual Backing Track Alignment (drag to beat 1, arrow keys ±1 ms, separate source tempo) plus independent Drum/BGM mix & mute",
         },
       },
@@ -422,7 +422,7 @@ export const ONBOARDING_STEPS: OnboardingStepDef[] = [
       {
         kbd: "Ctrl+S",
         text: {
-          zh: "「保存」将全部修改无损写入本地曲库，完整保留 .dmo 精确分数连音、鼓件技法、变拍、伴奏偏移与复核信息",
+          zh: "「保存」将全部修改无损写入本地曲库，完整保留 .dmo 精确分数连音、鼓件技法、变拍、鼓件偏移与复核信息",
           en: "Save persists edits locally in lossless .dmo format with exact fractional tuplets, techniques, meter changes, and backing sync",
         },
       },

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { computeBarStarts, locateTimeCell, timeForBarCell } from "./history";
+import { computeBarStarts, duplicateBarAfter, locateTimeCell, pasteBarIntoSong, timeForBarCell } from "./history";
 import { sixteenthSteps } from "../../drummer-shared/domain/meter";
-import type { TimeSignature } from "../../drummer-shared/types/pattern";
+import { CELL_NORMAL, CELL_OFF, type CellState, type TimeSignature } from "../../drummer-shared/types/pattern";
+import type { SongPayload } from "../api/client";
 
 // Drummer's fixed-sixteenth model: every bar is laid out with the widest bar's column count, so a
 // 6/8 bar in a score with a 4/4 bar owns 16 columns but only plays the first 12.
@@ -50,5 +51,109 @@ describe("cell timing inside a padded bar", () => {
     const s4 = computeBarStarts(1, 120, {}, 4, [16]); // 2 s
     expect(locateTimeCell(1.99, s4, 16, [16])).toEqual({ barIndex: 0, cellIndex: 15 });
     expect(timeForBarCell(0, 8, s4, 16, [16])).toBeCloseTo(1, 10);
+  });
+});
+
+describe("pasteBarIntoSong and duplicateBarAfter metadata", () => {
+  function makeSong(): SongPayload {
+    return {
+      name: "CopyTest",
+      drums: ["Snare", "Kick"],
+      grid: [
+        Array<CellState>(32).fill(CELL_OFF),
+        Array<CellState>(32).fill(CELL_OFF),
+      ],
+      total: 2,
+      ts: 4,
+      meter: [4, 4],
+      cellsPerBar: 16,
+      bpm: 120,
+      offsetMs: 0,
+      barBpm: { "2": 132 },
+      bars: [
+        { bar: 1, imgBar: 1, img: false, mr: 0, ins: false, tuplets: [] },
+        { bar: 2, imgBar: 2, img: false, mr: 0, ins: false, tuplets: [] },
+      ],
+      dynamics: [{ start: 16, len: 8, mode: "cresc" }],
+      systemBreaks: [],
+      hasAudio: false,
+      hasVideo: false,
+      hasFullScore: false,
+      warnings: [],
+      scoreTitle: "CopyTest",
+      subtitle: "",
+      author: "",
+    };
+  }
+
+  it("pastes hits, tuplets, cellTechniques, sticking, custom barBpm, and custom meter (3/4 into 4/4 score)", () => {
+    const song = makeSong();
+    const pasted = pasteBarIntoSong(song, 1, {
+      drums: ["Snare", "Kick"],
+      cellsPerBar: 16,
+      cells: 12,
+      gridByDrum: {
+        Snare: [CELL_NORMAL, ...Array<CellState>(11).fill(CELL_OFF)],
+        Kick: [CELL_OFF, CELL_OFF, CELL_NORMAL, ...Array<CellState>(9).fill(CELL_OFF)],
+      },
+      tuplets: [{ start: 4, len: 4, count: 3, rows: ["Snare"], hits: [{ slot: 0, drums: { Snare: 1 } }] }],
+      cellTechniques: { "Snare:0": "snare-rimshot" },
+      sticking: { 0: "R", 2: "L" },
+      meter: [3, 4],
+      barBpm: 142,
+    });
+    expect(pasted.cellsPerBar).toBe(16);
+    expect(pasted.bars[1].meter).toEqual([3, 4]);
+    expect(pasted.barBpm["2"]).toBe(142);
+    expect(pasted.bars[1].tuplets).toHaveLength(1);
+    expect(pasted.bars[1].cellTechniques).toEqual({ "Snare:0": "snare-rimshot" });
+    expect(pasted.bars[1].sticking).toEqual({ 0: "R", 2: "L" });
+    expect(pasted.grid[0][16]).toBe(CELL_NORMAL);
+    expect(pasted.grid[1][18]).toBe(CELL_NORMAL);
+    expect(pasted.grid[0].slice(28, 32)).toEqual([0, 0, 0, 0]);
+  });
+
+  it("repacks cellsPerBar when pasting a wider 5/4 bar and shrinks back when replaced by 4/4", () => {
+    const song = makeSong();
+    const wider = pasteBarIntoSong(song, 0, {
+      drums: ["Snare", "Kick"],
+      cellsPerBar: 20,
+      cells: 20,
+      gridByDrum: {
+        Snare: Array.from({ length: 20 }, (_, i) => (i === 18 ? CELL_NORMAL : CELL_OFF)),
+        Kick: Array<CellState>(20).fill(CELL_OFF),
+      },
+      meter: [5, 4],
+      barBpm: 110,
+    });
+    expect(wider.cellsPerBar).toBe(20);
+    expect(wider.bars[0].meter).toEqual([5, 4]);
+    expect(wider.barBpm["1"]).toBe(110);
+    expect(wider.grid[0][18]).toBe(CELL_NORMAL);
+    expect(wider.dynamics).toEqual([{ start: 20, len: 8, mode: "cresc" }]);
+
+    const restored = pasteBarIntoSong(wider, 0, {
+      drums: ["Snare", "Kick"],
+      cellsPerBar: 16,
+      cells: 16,
+      gridByDrum: {
+        Snare: Array<CellState>(16).fill(CELL_OFF),
+        Kick: Array<CellState>(16).fill(CELL_OFF),
+      },
+      meter: [4, 4],
+      barBpm: undefined,
+    });
+    expect(restored.cellsPerBar).toBe(16);
+    expect(restored.bars[0].meter).toBeUndefined();
+    expect(restored.barBpm["1"]).toBeUndefined();
+    expect(restored.dynamics).toEqual([{ start: 16, len: 8, mode: "cresc" }]);
+  });
+
+  it("copies custom barBpm when duplicating a bar with an override", () => {
+    const song = makeSong();
+    const dup1 = duplicateBarAfter(song, 0);
+    expect(dup1.barBpm).toEqual({ "3": 132 });
+    const dup2 = duplicateBarAfter(song, 1);
+    expect(dup2.barBpm).toEqual({ "2": 132, "3": 132 });
   });
 });

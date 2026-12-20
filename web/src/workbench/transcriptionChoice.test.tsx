@@ -228,4 +228,93 @@ describe("Transparent Transcription Engine Choice & Informed Consent", () => {
     await waitFor(() => expect(localStorage.getItem("drumaio.videoImportMode")).toBe("ask"));
     expect(writePreferences).toHaveBeenCalledWith(expect.objectContaining({ videoImportMode: "ask" }));
   });
+
+  it("recognizes reused Agent local CLI as configured in TranscriptionChoiceModal and opens AIImportModal ready", async () => {
+    const uploads: Array<{ url: string; formData?: FormData }> = [];
+    stubWorkbenchFetch(uploads);
+    window.drumaio = {
+      readAgentSettings: vi.fn(async () => ({
+        provider: "local-cli" as const,
+        endpoint: "",
+        model: "",
+        hasKey: false,
+        cliPreset: "codex" as const,
+        cliCommand: "",
+        cliArgs: "",
+        mcpEnabled: true,
+        activeSkills: [],
+      })),
+      detectLocalClis: vi.fn(async () => [
+        { id: "codex", available: true, command: "C:\\bin\\codex.exe" },
+      ]),
+    };
+
+    const { container } = render(<App />);
+    const fileIn = container.querySelector("#fileIn") as HTMLInputElement;
+    const pdf = new File(["%PDF-1.4"], "cli-sheet.pdf", { type: "application/pdf" });
+    fireEvent.change(fileIn, { target: { files: [pdf] } });
+
+    await waitFor(() => expect(document.querySelector("#transcriptionChoiceModal")).toBeInTheDocument());
+    const modal = document.querySelector("#transcriptionChoiceModal") as HTMLElement;
+    await waitFor(() => expect(modal).toHaveTextContent(/Local CLI:\s*Codex CLI/i));
+    expect(modal.querySelector('[data-engine="ai-vision"]')).toHaveAttribute("aria-checked", "true");
+
+    fireEvent.click(modal.querySelector("#transcriptionChoiceConfirm")!);
+    await waitFor(() => expect(document.querySelector("#aiImportModal")).toBeInTheDocument());
+    const aiModal = document.querySelector("#aiImportModal") as HTMLElement;
+    expect(aiModal).toHaveTextContent(/Codex CLI/i);
+    expect(aiModal).not.toHaveTextContent(/Shared with Agent|复用 Agent 工坊/i);
+  });
+
+  it("opens Settings AI tab when clicking AI Transcribe unconfigured, and opens file picker directly when configured", async () => {
+    const uploads: Array<{ url: string; formData?: FormData }> = [];
+    stubWorkbenchFetch(uploads);
+
+    // 1. Unconfigured: clicking #aiImportBtn opens SettingsModal -> AI tab directly (no #aiImportModal)
+    const first = render(<App />);
+    const aiBtn1 = first.container.querySelector("#aiImportBtn") as HTMLButtonElement;
+    fireEvent.click(aiBtn1);
+    await waitFor(() => expect(document.querySelector("#desktopSettingsModal")).toBeInTheDocument());
+    expect(document.querySelector("#aiImportModal")).toBeNull();
+    const settingsModal = document.querySelector("#desktopSettingsModal") as HTMLElement;
+    expect(settingsModal).toHaveTextContent(/Local CLI/i);
+    expect(settingsModal).not.toHaveTextContent(/Shared with Agent|复用 Agent 工坊/i);
+    first.unmount();
+    cleanup();
+
+    // 2. Configured via detected local CLI: clicking #aiImportBtn triggers #aiFileIn, picking a file opens #aiImportModal
+    window.drumaio = {
+      readAgentSettings: vi.fn(async () => ({
+        provider: "local-cli" as const,
+        endpoint: "",
+        model: "",
+        hasKey: false,
+        cliPreset: "claude" as const,
+        cliCommand: "",
+        cliArgs: "",
+        mcpEnabled: true,
+        activeSkills: [],
+      })),
+      detectLocalClis: vi.fn(async () => [
+        { id: "codex", available: true, command: "C:\\bin\\codex.exe" },
+      ]),
+    };
+
+    const second = render(<App />);
+    await waitFor(() => expect(window.drumaio?.detectLocalClis).toHaveBeenCalled());
+    const aiFileIn = second.container.querySelector("#aiFileIn") as HTMLInputElement;
+    const clickSpy = vi.spyOn(aiFileIn, "click");
+    fireEvent.click(second.container.querySelector("#aiImportBtn") as HTMLButtonElement);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("#desktopSettingsModal")).toBeNull();
+    expect(document.querySelector("#aiImportModal")).toBeNull();
+
+    const pdf = new File(["%PDF-1.4"], "direct-cli.pdf", { type: "application/pdf" });
+    fireEvent.change(aiFileIn, { target: { files: [pdf] } });
+    await waitFor(() => expect(document.querySelector("#aiImportModal")).toBeInTheDocument());
+    const aiModal = document.querySelector("#aiImportModal") as HTMLElement;
+    expect(aiModal).toHaveTextContent(/direct-cli\.pdf/);
+    expect(aiModal).toHaveTextContent(/Codex CLI/i);
+    expect(aiModal).not.toHaveTextContent(/Shared with Agent|复用 Agent 工坊/i);
+  });
 });

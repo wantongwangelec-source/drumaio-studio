@@ -1,16 +1,49 @@
 """Assemble a percussion-score candidate from segmented source frames."""
-import sys, json, subprocess, hashlib
+import sys, os, json, subprocess, hashlib, threading, time
 sys.path.insert(0, "scripts")
 from dataclasses import dataclass, field
 from pathlib import Path
 import cv2
 import numpy as np
 import omr_visual
-from musicxml_to_grid import parse, DRUMS
+from musicxml_to_grid import parse, DRUMS, is_suspicious_omr_tuplet
 
 AUD = r"C:\Program Files\Audiveris\Audiveris.exe"
 SW = "org.audiveris.omr.sheet.ProcessingSwitches.drumNotation=true"
 CPB = 16
+
+
+class JobCancelled(Exception):
+    """Raised when a background transcription job is cancelled by the user."""
+
+
+_CANCEL_CTX = threading.local()
+
+
+def _kill_process_tree(proc):
+    if proc is None or proc.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+        except Exception:
+            pass
+    try:
+        proc.terminate()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=0.3)
+    except Exception:
+        try:
+            proc.kill()
+        except OSError:
+            pass
 
 
 def staff_lines(gray):
@@ -362,22 +395,66 @@ AUDIVERIS_TIMEOUT = 300  # seconds — normal rows finish in well under a minute
 
 def run_audiveris(png, wd):
     """Run Audiveris in batch with a bounded timeout."""
+    cancel_event = getattr(_CANCEL_CTX, "cancel_event", None)
+    proc_hooks = getattr(_CANCEL_CTX, "proc_hooks", None)
+    cmd = [AUD, "-batch", "-export", "-force", "-output", str(wd),
+           "-constant", SW, "--", str(png)]
+    if cancel_event is None:
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True, text=True, errors="ignore",
+                timeout=AUDIVERIS_TIMEOUT)
+        except FileNotFoundError:
+            raise RuntimeError(f"Audiveris 未安装或路径不对：{AUD}")
+        except subprocess.TimeoutExpired:
+            print(f"[omr_bars] Audiveris TIMEOUT ({AUDIVERIS_TIMEOUT}s) on {Path(png).name}")
+            return False
+        if proc.returncode != 0:
+            tail = [l for l in ((proc.stderr or "") + (proc.stdout or "")).splitlines() if l.strip()][-3:]
+            print(f"[omr_bars] Audiveris exit {proc.returncode} on {Path(png).name}: "
+                  + " | ".join(tail))
+        return proc.returncode == 0
+
+    if cancel_event.is_set():
+        raise JobCancelled()
     try:
-        proc = subprocess.run(
-            [AUD, "-batch", "-export", "-force", "-output", str(wd),
-             "-constant", SW, "--", str(png)],
-            capture_output=True, text=True, errors="ignore",
-            timeout=AUDIVERIS_TIMEOUT)
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, errors="ignore",
+        )
     except FileNotFoundError:
         raise RuntimeError(f"Audiveris 未安装或路径不对：{AUD}")
-    except subprocess.TimeoutExpired:
-        print(f"[omr_bars] Audiveris TIMEOUT ({AUDIVERIS_TIMEOUT}s) on {Path(png).name}")
-        return False
-    if proc.returncode != 0:
-        tail = [l for l in ((proc.stderr or "") + (proc.stdout or "")).splitlines() if l.strip()][-3:]
-        print(f"[omr_bars] Audiveris exit {proc.returncode} on {Path(png).name}: "
-              + " | ".join(tail))
-    return proc.returncode == 0
+    if proc_hooks is not None:
+        proc_hooks[0](proc)
+    try:
+        if cancel_event.is_set():
+            _kill_process_tree(proc)
+            raise JobCancelled()
+        deadline = time.monotonic() + AUDIVERIS_TIMEOUT
+        while True:
+            if cancel_event.is_set():
+                _kill_process_tree(proc)
+                raise JobCancelled()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                _kill_process_tree(proc)
+                print(f"[omr_bars] Audiveris TIMEOUT ({AUDIVERIS_TIMEOUT}s) on {Path(png).name}")
+                return False
+            try:
+                stdout, stderr = proc.communicate(timeout=min(0.25, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        if proc.returncode != 0:
+            tail = [l for l in ((stderr or "") + (stdout or "")).splitlines() if l.strip()][-3:]
+            print(f"[omr_bars] Audiveris exit {proc.returncode} on {Path(png).name}: "
+                  + " | ".join(tail))
+        return proc.returncode == 0
+    finally:
+        if proc_hooks is not None:
+            proc_hooks[1](proc)
 
 
 def _audiveris_export(png, prepared):
@@ -676,7 +753,7 @@ def measure_plan(cells, meas):
 
 
 def build_grid(song, progress=None, rows_override=None, bars_dir=None, cache_dir=None, shuffle_8=None,
-               *, allow_visual=True):
+               *, allow_visual=True, cancel_event=None, proc_hooks=None):
     """OMR the whole song. Returns (grid, total, info) where info carries
     review metadata: visually-copied bars and row-alignment fallbacks.
 
@@ -703,77 +780,128 @@ def build_grid(song, progress=None, rows_override=None, bars_dir=None, cache_dir
     wd.mkdir(parents=True, exist_ok=True)
     misaligned_rows = []
     rhythm_broken: list[int] = []
+    unresolved_bars: dict[int, list] = {}
+    drifted_tuplet_bars: dict[int, list[int]] = {}
     visual_bars = set()
     bar_tuplets = {}
     parse_meta: dict = {}
     overlap_cells = 0
     written: set[int] = set()   # bars already filled — first writer wins
     n_rows = len(rows)
-    for ri, row in enumerate(rows):
-        row_broken: list[int] = []
-        visuals = {}
-        staff = row.get("staff")
-        frame = cv2.imread(row["path"], cv2.IMREAD_GRAYSCALE) if allow_visual and staff and len(staff) == 5 else None
-        if frame is not None:
-            for ci, (xa, xb, mult) in enumerate(row["cells"]):
-                if mult > 1:
-                    continue
-                visual = omr_visual.read_bar(frame, staff, xa, xb, bool(shuffle_8))
-                if visual is not None:
-                    visuals[ci] = visual
-        unresolved = any(mult == 1 and ci not in visuals for ci, (_, _, mult) in enumerate(row["cells"]))
-        meas = omr_row(song, row, wd, meta_out=parse_meta, broken_out=row_broken,
-                       shuffle_8=bool(shuffle_8)) if unresolved else None
-        plan = measure_plan(row["cells"], meas) if meas is not None else None
-        if not unresolved:
-            contents = [Measure()] * len(row["cells"])
-            plan_idx = [None] * len(row["cells"])
-        elif plan is not None:
-            contents = [meas[mi] if mi is not None else Measure() for mi in plan]
-            plan_idx = plan
-        else:
-            if meas is not None:
-                print(f"[omr_bars] {song} row@bar{row['start']}: {len(meas)} measures "
-                      f"vs {len(row['cells'])} cells "
-                      f"(expanded {sum(m for _, _, m in row['cells'])}) — misaligned, "
-                      f"falling back to per-bar OMR")
-            misaligned_rows.append(row["start"])
-            contents = omr_row_per_bar(song, row, wd, shuffle_8=bool(shuffle_8))
-            plan_idx = [None] * len(row["cells"])
-        broken_set = set(row_broken)
-        bar_no = row["start"]
-        for ci, ((xa, xb, mult), m, mi) in enumerate(zip(row["cells"], contents, plan_idx)):
-            if ci in visuals and bar_no not in written:
-                m = Measure(*visuals[ci])
-                visual_bars.add(bar_no)
-            if bar_no in written:
-                # overlapping placement (rows.json drift survived cropping) —
-                # the earlier row already owns this bar; skip instead of the
-                # old silent last-writer-wins overwrite
-                overlap_cells += 1
-            elif mult <= 1 and not empty_measure(m):
-                if m.unresolved:
-                    raise ValueError(f"第 {bar_no} 小节无法精确表示，请核对原谱：{m.unresolved}")
-                if m.tuplets:
-                    bar_tuplets[str(bar_no - 1)] = m.tuplets
-                for dr, cells in m.cells.items():
-                    for c, st in cells.items():
-                        gi = (bar_no - 1) * CPB + c
-                        if 0 <= gi < len(grid[0]):
-                            grid[DRUMS.index(dr)][gi] = st
-                written.add(bar_no)
-            if ci not in visuals and mi is not None and mi in broken_set:
-                rhythm_broken.append(bar_no)
-            bar_no += mult
-        if progress is not None:
-            try:
-                progress(ri + 1, n_rows)
-            except Exception:
-                pass
-    protected = visual_bars | set(rhythm_broken) | {int(b) + 1 for b in bar_tuplets}
-    grid, copied = fill_empty_bars_from_visual_matches(song, grid, total, bars_dir, skip_bars=protected)
-    grid = apply_visual_articulations(song, grid, total, bars_dir=bars_dir,
-                                      skip_bars=visual_bars | {int(b) + 1 for b in bar_tuplets})
+    prev_cancel = getattr(_CANCEL_CTX, "cancel_event", None)
+    prev_hooks = getattr(_CANCEL_CTX, "proc_hooks", None)
+    _CANCEL_CTX.cancel_event = cancel_event
+    _CANCEL_CTX.proc_hooks = proc_hooks
+    try:
+        for ri, row in enumerate(rows):
+            if cancel_event is not None and cancel_event.is_set():
+                raise JobCancelled()
+            row_broken: list[int] = []
+            visuals = {}
+            staff = row.get("staff")
+            frame = cv2.imread(row["path"], cv2.IMREAD_GRAYSCALE) if allow_visual and staff and len(staff) == 5 else None
+            if frame is not None:
+                for ci, (xa, xb, mult) in enumerate(row["cells"]):
+                    if mult > 1:
+                        continue
+                    visual = omr_visual.read_bar(frame, staff, xa, xb, bool(shuffle_8))
+                    if visual is not None:
+                        visuals[ci] = visual
+            unresolved = any(mult == 1 and ci not in visuals for ci, (_, _, mult) in enumerate(row["cells"]))
+            meas = omr_row(song, row, wd, meta_out=parse_meta, broken_out=row_broken,
+                           shuffle_8=bool(shuffle_8)) if unresolved else None
+            if cancel_event is not None and cancel_event.is_set():
+                raise JobCancelled()
+            plan = measure_plan(row["cells"], meas) if meas is not None else None
+            if not unresolved:
+                contents = [Measure()] * len(row["cells"])
+                plan_idx = [None] * len(row["cells"])
+            elif plan is not None:
+                contents = [meas[mi] if mi is not None else Measure() for mi in plan]
+                plan_idx = plan
+            else:
+                if meas is not None:
+                    print(f"[omr_bars] {song} row@bar{row['start']}: {len(meas)} measures "
+                          f"vs {len(row['cells'])} cells "
+                          f"(expanded {sum(m for _, _, m in row['cells'])}) — misaligned, "
+                          f"falling back to per-bar OMR")
+                misaligned_rows.append(row["start"])
+                contents = omr_row_per_bar(song, row, wd, shuffle_8=bool(shuffle_8))
+                if cancel_event is not None and cancel_event.is_set():
+                    raise JobCancelled()
+                plan_idx = [None] * len(row["cells"])
+            broken_set = set(row_broken)
+            row_img = None
+            row_img_loaded = False
+            bar_no = row["start"]
+            for ci, ((xa, xb, mult), m, mi) in enumerate(zip(row["cells"], contents, plan_idx)):
+                if ci in visuals and bar_no not in written:
+                    m = Measure(*visuals[ci])
+                    visual_bars.add(bar_no)
+                if bar_no in written:
+                    # overlapping placement (rows.json drift survived cropping) —
+                    # the earlier row already owns this bar; skip instead of the
+                    # old silent last-writer-wins overwrite
+                    overlap_cells += 1
+                elif mult <= 1 and not empty_measure(m):
+                    if plan is not None and ci not in visuals:
+                        needs_retry = bool(
+                            m.unresolved or any(is_suspicious_omr_tuplet(t) for t in m.tuplets)
+                        )
+                        if needs_retry and row.get("path"):
+                            if not row_img_loaded:
+                                row_img = cv2.imread(row["path"])
+                                row_img_loaded = True
+                            if row_img is not None:
+                                alt = omr_single_bar(song, row, wd, row_img, bar_no, xa, xb,
+                                                     shuffle_8=bool(shuffle_8))
+                                if (
+                                    not empty_measure(alt)
+                                    and not alt.unresolved
+                                    and not any(is_suspicious_omr_tuplet(t) for t in alt.tuplets)
+                                ):
+                                    m = alt
+                                    broken_set.discard(mi)
+                    if m.unresolved:
+                        unresolved_bars[bar_no] = list(m.unresolved)
+                    if m.tuplets:
+                        bar_tuplets[str(bar_no - 1)] = m.tuplets
+                        drifted = sorted({
+                            int(t["count"]) for t in m.tuplets if is_suspicious_omr_tuplet(t)
+                        })
+                        if drifted:
+                            drifted_tuplet_bars[bar_no] = drifted
+                    for dr, cells in m.cells.items():
+                        for c, st in cells.items():
+                            gi = (bar_no - 1) * CPB + c
+                            if 0 <= gi < len(grid[0]):
+                                grid[DRUMS.index(dr)][gi] = st
+                    written.add(bar_no)
+                if (
+                    (ci not in visuals and mi is not None and mi in broken_set)
+                    or bar_no in unresolved_bars
+                    or bar_no in drifted_tuplet_bars
+                ):
+                    rhythm_broken.append(bar_no)
+                bar_no += mult
+            if progress is not None:
+                try:
+                    progress(ri + 1, n_rows)
+                except Exception:
+                    pass
+        if cancel_event is not None and cancel_event.is_set():
+            raise JobCancelled()
+        rhythm_broken_sorted = sorted(set(rhythm_broken))
+        unresolved_set = set(unresolved_bars)
+        protected = visual_bars | set(rhythm_broken_sorted) | unresolved_set | {int(b) + 1 for b in bar_tuplets}
+        grid, copied = fill_empty_bars_from_visual_matches(song, grid, total, bars_dir, skip_bars=protected)
+        if cancel_event is not None and cancel_event.is_set():
+            raise JobCancelled()
+        grid = apply_visual_articulations(song, grid, total, bars_dir=bars_dir,
+                                          skip_bars=visual_bars | unresolved_set | {int(b) + 1 for b in bar_tuplets})
+    finally:
+        _CANCEL_CTX.cancel_event = prev_cancel
+        _CANCEL_CTX.proc_hooks = prev_hooks
     warnings = []
     ts = parse_meta.get("timeSignature")
     if ts and parse_meta.get("effectiveCells") not in (None, CPB):
@@ -785,10 +913,25 @@ def build_grid(song, progress=None, rows_override=None, bars_dir=None, cache_dir
     if overlap_cells:
         warnings.append(f"{overlap_cells} 个小节存在行重叠放置，已按先到先得保留"
                         "（请核对小节总数）")
-    if rhythm_broken:
-        warnings.append(f"{len(rhythm_broken)} 个小节的声部时值未对齐，请对照原谱：{sorted(rhythm_broken)}")
+    if unresolved_bars:
+        for bar_no in sorted(unresolved_bars):
+            detail = ", ".join(f"{dr}@{q}" for dr, q in unresolved_bars[bar_no])
+            warnings.append(
+                f"第 [{bar_no}] 小节存在无法精确表示的音符，请对照原谱手动修订：{detail}"
+            )
+    for bar_no, counts in sorted(drifted_tuplet_bars.items()):
+        if bar_no in unresolved_bars:
+            continue
+        label = "/".join(str(c) for c in counts)
+        warnings.append(
+            f"第 [{bar_no}] 小节识别出疑似漂移的高阶连音（{label} 连音），请对照原谱核对修订"
+        )
+    rhythm_only = sorted(set(rhythm_broken_sorted) - unresolved_set - set(drifted_tuplet_bars))
+    if rhythm_only:
+        warnings.append(f"{len(rhythm_only)} 个小节的声部时值未对齐，请对照原谱：{rhythm_only}")
     info = {"copiedBars": copied, "misalignedRows": misaligned_rows,
-            "rhythmBroken": sorted(rhythm_broken),
+            "rhythmBroken": rhythm_broken_sorted,
+            "unresolvedBars": {str(k): v for k, v in sorted(unresolved_bars.items())},
             "warnings": warnings, "parseMeta": parse_meta,
             "visualBars": sorted(visual_bars), "barTuplets": bar_tuplets}
     return grid, total, info

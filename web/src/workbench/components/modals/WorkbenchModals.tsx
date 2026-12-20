@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Archive, Cpu, Mic, Palette, Play, RefreshCw, RotateCcw, Upload, Volume2 } from "lucide-react";
 import {
   ALL_DRUMS,
@@ -51,6 +51,20 @@ import {
 import { Badge, Button, Input, ModalDialog, Slider, Switch } from "../../ui";
 import { WheelSelect } from "../WheelSelect";
 import type { BarsPerRowMode } from "../EditorToolbar";
+import type {
+  AgentCliPreset,
+  AgentPublicSettings,
+  AgentSettingsPatch,
+  DetectedLocalCli,
+} from "../../ui-overlay/types";
+import {
+  AI_CLI_PRESETS,
+  formatCliPresetLabel,
+  isLocalCliConfigured,
+  resolveEffectiveAIProvider,
+  resolvePreferredCliPreset,
+  type AIProviderMode,
+} from "../../utils/aiConfig";
 import { LibraryBackupPanel } from "./LibraryBackupModal";
 import { SampleRecorder } from "./SampleRecorder";
 
@@ -166,69 +180,211 @@ const AI_VIDEO_EXT_RE = /\.(mp4|mov|mkv|webm|avi)$/i;
 export const AIImportModal: React.FC<{
   lang: Lang;
   settings: AISettings;
+  aiProvider?: AIProviderMode | null;
+  agentSettings?: AgentPublicSettings | null;
+  detectedClis?: DetectedLocalCli[];
   initialFile?: File | null;
+  initialScoreName?: string;
+  initialSourceSong?: string | null;
+  initialForceVision?: boolean;
   onBusyChange: (delta: number) => void;
   onImported: (name: string) => Promise<void>;
   onOMRStarted?: (name: string) => void;
   onSwitchToLocalOMR?: (file: File, name: string) => Promise<void> | void;
   onSaveSettings?: (next: AISettings) => void;
+  onOpenAISettings?: () => void;
+  onSaveAIProvider?: (next: AIProviderMode) => void;
+  onSaveCliSettings?: (
+    patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs">,
+  ) => Promise<AgentPublicSettings | void>;
+  onRefreshClis?: () => Promise<DetectedLocalCli[] | void>;
   onClose: () => void;
 }> = ({
   lang,
   settings,
+  aiProvider = null,
+  agentSettings = null,
+  detectedClis = [],
   initialFile = null,
+  initialScoreName,
+  initialSourceSong = null,
+  initialForceVision = false,
   onBusyChange,
   onImported,
   onOMRStarted,
   onSwitchToLocalOMR,
   onSaveSettings,
+  onOpenAISettings,
+  onSaveAIProvider,
+  onSaveCliSettings,
+  onRefreshClis,
   onClose,
 }) => {
-  const isConfigured = Boolean(settings.endpoint.trim() && settings.model.trim());
+  const effectiveProvider = resolveEffectiveAIProvider({
+    preferredProvider: aiProvider,
+    aiSettings: settings,
+    agentSettings,
+    detectedClis,
+  });
+  const effectiveCliPreset = resolvePreferredCliPreset(agentSettings, detectedClis);
+  const isApiConfigured = Boolean(settings.endpoint.trim() && settings.model.trim());
+  const isCliConfigured = isLocalCliConfigured(agentSettings, detectedClis);
+  const isConfigured = effectiveProvider === "local-cli" ? isCliConfigured : isApiConfigured;
+
+  const [providerDraft, setProviderDraft] = useState<AIProviderMode>(effectiveProvider);
   const [editingConfig, setEditingConfig] = useState(!isConfigured);
   const [endpointDraft, setEndpointDraft] = useState(settings.endpoint);
   const [modelDraft, setModelDraft] = useState(settings.model);
   const [keyDraft, setKeyDraft] = useState(settings.key);
   const [persistKey, setPersistKey] = useState(true);
+  const [cliPresetDraft, setCliPresetDraft] = useState<AgentCliPreset>(effectiveCliPreset);
+  const [cliCommandDraft, setCliCommandDraft] = useState(agentSettings?.cliCommand ?? "");
+  const [cliArgsDraft, setCliArgsDraft] = useState(agentSettings?.cliArgs ?? "");
+  const [cliAdvancedOpen, setCliAdvancedOpen] = useState(effectiveCliPreset === "custom");
+  const [cliScanning, setCliScanning] = useState(false);
   const [configError, setConfigError] = useState("");
 
   const [scoreName, setScoreName] = useState(() =>
-    initialFile ? initialFile.name.replace(/\.[^.]+$/, "") : "",
+    initialScoreName ??
+    (initialFile ? initialFile.name.replace(/\.[^.]+$/, "") : initialSourceSong ?? ""),
   );
   const [file, setFile] = useState<File | null>(initialFile);
-  const [videoStrategy, setVideoStrategy] = useState<AIAnalyzeStrategy>("vision");
+  const [sourceSong, setSourceSong] = useState<string | null>(initialSourceSong ?? null);
+  const [videoStrategy, setVideoStrategy] = useState<AIAnalyzeStrategy>(() =>
+    initialForceVision ? "vision" : "vision",
+  );
   const [omrSuggestion, setOmrSuggestion] = useState<{ name: string; reason: string } | null>(null);
   const [lastSampling, setLastSampling] = useState<AISamplingMeta | null>(null);
   const [lastHasAudio, setLastHasAudio] = useState(false);
   const [token, setToken] = useState<string | null>(null);
   const [resultText, setResultText] = useState("");
   const [running, setRunning] = useState(false);
+  const analyzeAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      analyzeAbortRef.current?.abort();
+      analyzeAbortRef.current = null;
+    };
+  }, []);
+
+  const handleClose = () => {
+    analyzeAbortRef.current?.abort();
+    analyzeAbortRef.current = null;
+    onClose();
+  };
+
+  const handleCancelAnalyze = () => {
+    if (!analyzeAbortRef.current) return;
+    analyzeAbortRef.current.abort();
+    analyzeAbortRef.current = null;
+    setRunning(false);
+    setResultText(tPair(lang, "已取消 AI 识谱分析", "AI analysis cancelled"));
+  };
 
   useEffect(() => {
     setEndpointDraft(settings.endpoint);
     setModelDraft(settings.model);
     setKeyDraft(settings.key);
-    if (settings.endpoint.trim() && settings.model.trim()) {
+    if (effectiveProvider === "api" && settings.endpoint.trim() && settings.model.trim()) {
       setEditingConfig(false);
     }
-  }, [settings.endpoint, settings.model, settings.key]);
+  }, [effectiveProvider, settings.endpoint, settings.model, settings.key]);
+
+  useEffect(() => {
+    if (!agentSettings) return;
+    setCliPresetDraft(resolvePreferredCliPreset(agentSettings, detectedClis));
+    setCliCommandDraft(agentSettings.cliCommand);
+    setCliArgsDraft(agentSettings.cliArgs);
+    if (effectiveProvider === "local-cli" && isLocalCliConfigured(agentSettings, detectedClis)) {
+      setEditingConfig(false);
+    }
+  }, [agentSettings, detectedClis, effectiveProvider]);
+
+  useEffect(() => {
+    setProviderDraft(effectiveProvider);
+  }, [effectiveProvider]);
 
   useEffect(() => {
     if (!initialFile) return;
     setFile(initialFile);
-    setScoreName(initialFile.name.replace(/\.[^.]+$/, ""));
+    setSourceSong(null);
+    setScoreName(initialScoreName ?? initialFile.name.replace(/\.[^.]+$/, ""));
     setToken(null);
     setOmrSuggestion(null);
     setLastSampling(null);
     setLastHasAudio(false);
     setResultText("");
-  }, [initialFile]);
+  }, [initialFile, initialScoreName]);
+
+  useEffect(() => {
+    if (!initialSourceSong) return;
+    setSourceSong(initialSourceSong);
+    setFile(null);
+    setScoreName(initialScoreName ?? initialSourceSong);
+    setToken(null);
+    setOmrSuggestion(null);
+    setLastSampling(null);
+    setLastHasAudio(false);
+    setResultText("");
+  }, [initialSourceSong, initialScoreName]);
 
   const isVideoFile = Boolean(file && AI_VIDEO_EXT_RE.test(file.name));
+
+  const handleRefreshLocalClis = async () => {
+    if (!onRefreshClis) return;
+    setCliScanning(true);
+    setConfigError("");
+    try {
+      await onRefreshClis();
+    } catch (e) {
+      setConfigError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCliScanning(false);
+    }
+  };
 
   const handleSaveConfig = async () => {
     setConfigError("");
     try {
+      if (providerDraft === "local-cli") {
+        const trimmedCmd = cliCommandDraft.trim();
+        const isInstalled = detectedClis.some((c) => c.id === cliPresetDraft && c.available);
+        if (cliPresetDraft === "custom" && !trimmedCmd) {
+          throw new Error(tPair(lang, "请填写自定义 CLI 命令或路径", "Enter a custom CLI command or path"));
+        }
+        if (cliPresetDraft !== "custom" && !isInstalled && !trimmedCmd) {
+          throw new Error(
+            tPair(
+              lang,
+              `未检测到 ${formatCliPresetLabel(cliPresetDraft, lang)}，请先安装或填写自定义命令路径`,
+              `${formatCliPresetLabel(cliPresetDraft, lang)} was not detected; install it or enter a custom command path`,
+            ),
+          );
+        }
+        const patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs"> = {
+          cliPreset: cliPresetDraft,
+          cliCommand: trimmedCmd,
+          cliArgs: cliArgsDraft,
+          ...(agentSettings?.provider !== "openai-compatible" && agentSettings?.provider !== "external-mcp"
+            ? { provider: "local-cli" as const }
+            : {}),
+        };
+        if (onSaveCliSettings) {
+          await onSaveCliSettings(patch);
+        } else {
+          const bridge = getDesktopBridge();
+          if (bridge?.writeAgentSettings) {
+            await bridge.writeAgentSettings(patch);
+          } else {
+            await studioApi.saveAICliConfig(patch);
+          }
+        }
+        onSaveAIProvider?.("local-cli");
+        setEditingConfig(false);
+        return;
+      }
+
       const url = new URL(endpointDraft.trim());
       if (!["https:", "http:"].includes(url.protocol)) {
         throw new Error(tPair(lang, "需要 HTTP(S) 接口地址", "HTTP(S) endpoint required"));
@@ -249,6 +405,7 @@ export const AIImportModal: React.FC<{
         await bridge.writeAISettings(next);
       }
       onSaveSettings?.(next);
+      onSaveAIProvider?.("api");
       setEditingConfig(false);
     } catch (e) {
       setConfigError(e instanceof Error ? e.message : String(e));
@@ -256,40 +413,90 @@ export const AIImportModal: React.FC<{
   };
 
   const handleAnalyze = async (overrideStrategy?: AIAnalyzeStrategy) => {
-    if (!file) {
+    if (!file && !sourceSong) {
       setResultText(tPair(lang, "请选择来源文件", "Choose a source file"));
       return;
     }
-    if (!settings.endpoint || !settings.model) {
+    const useLocalCli = effectiveProvider === "local-cli";
+    if (useLocalCli) {
+      if (!isCliConfigured) {
+        setEditingConfig(true);
+        setProviderDraft("local-cli");
+        setConfigError(tPair(lang, "请先选择已安装的本地 CLI", "Choose an installed local CLI first"));
+        return;
+      }
+    } else if (!settings.endpoint || !settings.model) {
       setEditingConfig(true);
+      setProviderDraft("api");
       setConfigError(tPair(lang, "请先配置 AI 端点和模型", "Configure an AI endpoint and model first"));
       return;
     }
-    const effectiveStrategy: AIAnalyzeStrategy = isVideoFile ? (overrideStrategy ?? videoStrategy) : "vision";
+    const effectiveStrategy: AIAnalyzeStrategy =
+      isVideoFile || (!file && Boolean(sourceSong))
+        ? (overrideStrategy ?? videoStrategy)
+        : "vision";
     if (overrideStrategy) setVideoStrategy(overrideStrategy);
+    analyzeAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    analyzeAbortRef.current = ctrl;
     setToken(null);
     setOmrSuggestion(null);
     setLastSampling(null);
     setLastHasAudio(false);
     setRunning(true);
     onBusyChange(1);
+    const activeTargetLabel = useLocalCli ? formatCliPresetLabel(effectiveCliPreset, lang) : settings.model;
     setResultText(
       effectiveStrategy === "suggest"
-        ? tPair(lang, "正在由 AI 评估策略（未经你确认不会切换引擎）…", "Asking AI to evaluate strategy (nothing switches without your confirmation)…")
-        : tPair(lang, "正在由 AI 视觉模型直接识谱，请稍候…", "Analyzing directly with your AI vision model…"),
+        ? tPair(lang, `正在由 ${activeTargetLabel} 评估策略（未经你确认不会切换引擎）…`, `Asking ${activeTargetLabel} to evaluate strategy (nothing switches without your confirmation)…`)
+        : sourceSong && !file
+          ? tPair(lang, `正在由 ${activeTargetLabel} 重新识谱，请稍候…`, `Re-analyzing stored source with ${activeTargetLabel}…`)
+          : tPair(lang, `正在由 ${activeTargetLabel} 直接识谱，请稍候…`, `Analyzing directly with ${activeTargetLabel}…`),
     );
     try {
-      const val = await studioApi.analyzeAI(
-        file,
-        settings.endpoint,
-        settings.model,
-        settings.key,
-        scoreName.trim(),
-        effectiveStrategy,
-      );
+      const cliCommand =
+        effectiveCliPreset === agentSettings?.cliPreset ? (agentSettings?.cliCommand ?? "") : "";
+      const cliArgs =
+        effectiveCliPreset === agentSettings?.cliPreset ? (agentSettings?.cliArgs ?? "") : "";
+      const val = file
+        ? await studioApi.analyzeAI(
+            file,
+            useLocalCli ? "" : settings.endpoint,
+            useLocalCli ? "" : settings.model,
+            useLocalCli ? "" : settings.key,
+            scoreName.trim(),
+            effectiveStrategy,
+            useLocalCli
+              ? {
+                  signal: ctrl.signal,
+                  provider: "local-cli",
+                  cliPreset: effectiveCliPreset,
+                  cliCommand,
+                  cliArgs,
+                }
+              : { signal: ctrl.signal },
+          )
+        : await studioApi.analyzeExistingSourceAI(
+            sourceSong!,
+            useLocalCli ? "" : settings.endpoint,
+            useLocalCli ? "" : settings.model,
+            useLocalCli ? "" : settings.key,
+            scoreName.trim(),
+            useLocalCli
+              ? {
+                  signal: ctrl.signal,
+                  strategy: effectiveStrategy,
+                  provider: "local-cli",
+                  cliPreset: effectiveCliPreset,
+                  cliCommand,
+                  cliArgs,
+                }
+              : { signal: ctrl.signal, strategy: effectiveStrategy },
+          );
+      if (ctrl.signal.aborted) return;
       if (val.strategy === "omr_suggested") {
         setOmrSuggestion({
-          name: val.name || scoreName.trim() || file.name.replace(/\.[^.]+$/, ""),
+          name: val.name || scoreName.trim() || (file?.name || sourceSong || "").replace(/\.[^.]+$/, ""),
           reason:
             val.reason ||
             tPair(
@@ -303,13 +510,13 @@ export const AIImportModal: React.FC<{
       }
       if (val.strategy === "omr" && val.name) {
         onOMRStarted?.(val.name);
-        onClose();
+        handleClose();
         return;
       }
       setToken(val.token || null);
       setLastSampling(val.sampling || null);
       setLastHasAudio(Boolean(val.hasAudio));
-      if (!scoreName) setScoreName(file.name.replace(/\.[^.]+$/, ""));
+      if (!scoreName) setScoreName((file?.name || sourceSong || "").replace(/\.[^.]+$/, ""));
       const lines: string[] = [];
       if (val.reason) lines.push(val.reason, "");
       lines.push(
@@ -337,8 +544,15 @@ export const AIImportModal: React.FC<{
       );
       setResultText(lines.join("\n"));
     } catch (e) {
+      if (ctrl.signal.aborted || (e instanceof Error && e.name === "AbortError")) {
+        setResultText(tPair(lang, "已取消 AI 识谱分析", "AI analysis cancelled"));
+        return;
+      }
       setResultText(e instanceof Error ? e.message : String(e));
     } finally {
+      if (analyzeAbortRef.current === ctrl) {
+        analyzeAbortRef.current = null;
+      }
       setRunning(false);
       onBusyChange(-1);
     }
@@ -349,11 +563,15 @@ export const AIImportModal: React.FC<{
       setResultText(tPair(lang, "请填写歌曲名称", "Enter a score name"));
       return;
     }
+    const targetName = scoreName.trim();
+    const shouldReplace = Boolean(sourceSong && !file && targetName === sourceSong);
     setRunning(true);
     onBusyChange(1);
     try {
-      const res = await studioApi.importAICandidate(scoreName.trim(), token);
-      onClose();
+      const res = shouldReplace
+        ? await studioApi.importAICandidate(targetName, token, true)
+        : await studioApi.importAICandidate(targetName, token);
+      handleClose();
       await onImported(res.name);
     } catch (e) {
       setResultText(e instanceof Error ? e.message : String(e));
@@ -366,34 +584,50 @@ export const AIImportModal: React.FC<{
   const handleAdoptLocalOMR = async () => {
     if (!file || !omrSuggestion) return;
     const targetName = scoreName.trim() || omrSuggestion.name;
-    onClose();
+    handleClose();
     await onSwitchToLocalOMR?.(file, targetName);
   };
 
-  const showSetup = !isConfigured || editingConfig;
+  const useSettingsRedirect = Boolean(onOpenAISettings);
+  const showSetup = !isConfigured || (!useSettingsRedirect && editingConfig);
 
   return (
     <ModalDialog
       open
       id="aiImportModal"
       onOpenChange={(next) => {
-        if (!next) onClose();
+        if (!next) handleClose();
       }}
       title={tPair(lang, "AI 扒谱", "AI Transcribe")}
       closeLabel={tr(lang, "close")}
       footer={
         showSetup ? (
-          <>
-            <Button onClick={isConfigured ? () => setEditingConfig(false) : onClose}>
-              {tr(lang, "cancel")}
-            </Button>
-            <Button variant="primary" onClick={() => void handleSaveConfig()}>
-              {tPair(lang, "保存并继续", "Save & Continue")}
-            </Button>
-          </>
+          useSettingsRedirect ? (
+            <>
+              <Button onClick={handleClose}>{tr(lang, "cancel")}</Button>
+              <Button variant="primary" onClick={() => onOpenAISettings?.()}>
+                {tPair(lang, "前往 AI 设置", "Open AI Settings")}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button onClick={isConfigured ? () => setEditingConfig(false) : handleClose}>
+                {tr(lang, "cancel")}
+              </Button>
+              <Button variant="primary" onClick={() => void handleSaveConfig()}>
+                {tPair(lang, "保存并继续", "Save & Continue")}
+              </Button>
+            </>
+          )
         ) : (
           <>
-            <Button onClick={onClose}>{tr(lang, "close")}</Button>
+            {running ? (
+              <Button id="aiCancelBtn" variant="danger" onClick={handleCancelAnalyze}>
+                {tPair(lang, "取消分析", "Cancel Analysis")}
+              </Button>
+            ) : (
+              <Button onClick={handleClose}>{tr(lang, "close")}</Button>
+            )}
             <Button variant="primary" disabled={running} onClick={() => void handleAnalyze()}>
               {tr(lang, "analyze")}
             </Button>
@@ -405,68 +639,209 @@ export const AIImportModal: React.FC<{
       }
     >
       {showSetup ? (
-        <>
+        useSettingsRedirect ? (
           <div className="wb-ai-guide">
-            <strong>{tPair(lang, "使用说明", "How AI Transcribe Works")}</strong>
+            <strong>{tPair(lang, "尚未配置 AI 模型", "AI Not Configured")}</strong>
             <p className="wb-note">
               {tPair(
                 lang,
-                "本地 OMR（规则引擎）和本地 ADT（音频听音）完全离线免费；配置支持视觉的大模型后，图片、PDF 和动态鼓谱视频均可直接由 AI 视觉识谱（视频自动去重关键帧并提取伴奏），绝不会未经你同意静默切换为规则 OMR。",
-                "Local OMR and local ADT run offline for free. Once you bind a vision-capable Chat Completions model, images, PDFs, and drum-sheet videos can be transcribed directly via AI Vision (with smart keyframe dedup and auto backing audio)—never silently switched to rule-based OMR.",
-              )}
-            </p>
-            <p className="wb-note">
-              {tPair(
-                lang,
-                "填写方法：填入完整的 Chat Completions 接口地址（如 https://api.openai.com/v1/chat/completions）、支持图片的模型名（如 gpt-4o）及 API Key。",
-                "Setup: enter your full Chat Completions Endpoint URL, a vision-capable Model name, and your API Key.",
+                "请先在「设置 → AI 设置」中选择本机 CLI 或填写 API 接口，保存后即可继续识别当前文件。",
+                "Select a local CLI or configure an API endpoint in Settings → AI Settings to continue transcribing.",
               )}
             </p>
           </div>
-          <label className="wb-form-label">
-            Endpoint URL
-            <Input
-              type="url"
-              placeholder="https://api.openai.com/v1/chat/completions"
-              value={endpointDraft}
-              onChange={(e) => setEndpointDraft(e.target.value)}
-            />
-          </label>
-          <label className="wb-form-label">
-            Model
-            <Input
-              type="text"
-              placeholder="gpt-4o"
-              value={modelDraft}
-              onChange={(e) => setModelDraft(e.target.value)}
-            />
-          </label>
-          <label className="wb-form-label">
-            API Key
-            <Input
-              type="password"
-              autoComplete="off"
-              value={keyDraft}
-              onChange={(e) => setKeyDraft(e.target.value)}
-            />
-          </label>
-          <label className="wb-form-check">
-            <Switch
-              checked={persistKey}
-              onCheckedChange={setPersistKey}
-            />
-            {tPair(lang, "使用系统加密保存密钥", "Save key with OS encryption")}
-          </label>
-          {configError && <p className="wb-error">{configError}</p>}
+        ) : (
+          <>
+            <div className="wb-ai-mode-row" role="tablist" aria-label={tPair(lang, "AI 接入方式", "AI Mode")}>
+              <Button
+                size="sm"
+                variant={providerDraft === "local-cli" ? "toggle" : "default"}
+                active={providerDraft === "local-cli"}
+                onClick={() => {
+                  setProviderDraft("local-cli");
+                  setConfigError("");
+                }}
+              >
+                {tPair(lang, "本地 CLI", "Local CLI")}
+              </Button>
+              <Button
+                size="sm"
+                variant={providerDraft === "api" ? "toggle" : "default"}
+                active={providerDraft === "api"}
+                onClick={() => {
+                  setProviderDraft("api");
+                  setConfigError("");
+                }}
+              >
+                {tPair(lang, "API 接口", "API Endpoint")}
+              </Button>
+            </div>
+            {providerDraft === "local-cli" ? (
+              <>
+                <div className="wb-ai-guide">
+                  <strong>{tPair(lang, "本地 CLI", "Local CLI")}</strong>
+                  <p className="wb-note">
+                    {tPair(
+                      lang,
+                      "使用本机已安装的本地 CLI（如 Codex / Claude / Gemini / Antigravity）直接识谱，无需单独填写 API Key。识谱时会将渲染好的页面/关键帧放入临时目录供 CLI 查看，完成后自动清理。",
+                      "Uses your locally installed CLI (Codex, Claude, Gemini, Antigravity, etc.) with no separate API key. Rendered pages/keyframes are placed in a temporary folder and deleted automatically afterwards.",
+                    )}
+                  </p>
+                </div>
+              <div className="wb-form-label">
+                {tPair(lang, "本地 CLI 预设", "Local CLI Preset")}
+                <div className="wb-ai-cli-picker-row">
+                  <WheelSelect
+                    id="aiCliPresetSelect"
+                    ariaLabel={tPair(lang, "本地 CLI 预设", "Local CLI Preset")}
+                    value={cliPresetDraft}
+                    options={AI_CLI_PRESETS.map((preset) => {
+                      const found = detectedClis.find((c) => c.id === preset);
+                      const suffix =
+                        preset === "custom"
+                          ? ""
+                          : found?.available
+                            ? tPair(lang, "（已安装）", " (Installed)")
+                            : tPair(lang, "（未检测）", " (Not found)");
+                      return {
+                        value: preset,
+                        label: `${formatCliPresetLabel(preset, lang)}${suffix}`,
+                      };
+                    })}
+                    onChange={(nextVal) => {
+                      const nextPreset = nextVal as AgentCliPreset;
+                      setCliPresetDraft(nextPreset);
+                      if (nextPreset === "custom") setCliAdvancedOpen(true);
+                      setConfigError("");
+                    }}
+                  />
+                  {onRefreshClis && (
+                    <Button
+                      size="sm"
+                      disabled={cliScanning}
+                      onClick={() => void handleRefreshLocalClis()}
+                    >
+                      <RefreshCw size={13} aria-hidden="true" />
+                      {tPair(lang, "重新检测", "Rescan")}
+                    </Button>
+                  )}
+                </div>
+              </div>
+              {(cliPresetDraft === "custom" || cliAdvancedOpen) ? (
+                <>
+                  <label className="wb-form-label">
+                    {tPair(lang, "命令或路径（可选）", "Command or Path (optional)")}
+                    <Input
+                      type="text"
+                      placeholder={cliPresetDraft === "custom" ? "my-cli" : cliPresetDraft}
+                      value={cliCommandDraft}
+                      onChange={(e) => setCliCommandDraft(e.target.value)}
+                    />
+                  </label>
+                  <label className="wb-form-label">
+                    {tPair(lang, "自定义参数模板（可选）", "Custom Arguments (optional)")}
+                    <Input
+                      type="text"
+                      placeholder="--img {{images}} -p {{prompt}}"
+                      value={cliArgsDraft}
+                      onChange={(e) => setCliArgsDraft(e.target.value)}
+                    />
+                  </label>
+                </>
+              ) : (
+                <Button size="xs" variant="ghost" onClick={() => setCliAdvancedOpen(true)}>
+                  {tPair(lang, "高级：自定义命令 / 参数", "Advanced: custom command / args")}
+                </Button>
+              )}
+              {configError && <p className="wb-error">{configError}</p>}
+            </>
+          ) : (
+            <>
+              <div className="wb-ai-guide">
+                <strong>{tPair(lang, "使用说明", "How AI Transcribe Works")}</strong>
+                <p className="wb-note">
+                  {tPair(
+                    lang,
+                    "本地 OMR（规则引擎）和本地 ADT（音频听音）完全离线免费；配置支持视觉的大模型后，图片、PDF 和动态鼓谱视频均可直接由 AI 视觉识谱（视频自动去重关键帧并提取伴奏），绝不会未经你同意静默切换为规则 OMR。",
+                    "Local OMR and local ADT run offline for free. Once you bind a vision-capable Chat Completions model, images, PDFs, and drum-sheet videos can be transcribed directly via AI Vision (with smart keyframe dedup and auto backing audio)—never silently switched to rule-based OMR.",
+                  )}
+                </p>
+                <p className="wb-note">
+                  {tPair(
+                    lang,
+                    "填写方法：填入完整的 Chat Completions 接口地址（如 https://api.openai.com/v1/chat/completions）、支持图片的模型名（如 gpt-4o）及 API Key。",
+                    "Setup: enter your full Chat Completions Endpoint URL, a vision-capable Model name, and your API Key.",
+                  )}
+                </p>
+              </div>
+              <label className="wb-form-label">
+                Endpoint URL
+                <Input
+                  type="url"
+                  placeholder="https://api.openai.com/v1/chat/completions"
+                  value={endpointDraft}
+                  onChange={(e) => setEndpointDraft(e.target.value)}
+                />
+              </label>
+              <label className="wb-form-label">
+                Model
+                <Input
+                  type="text"
+                  placeholder="gpt-4o"
+                  value={modelDraft}
+                  onChange={(e) => setModelDraft(e.target.value)}
+                />
+              </label>
+              <label className="wb-form-label">
+                API Key
+                <Input
+                  type="password"
+                  autoComplete="off"
+                  value={keyDraft}
+                  onChange={(e) => setKeyDraft(e.target.value)}
+                />
+              </label>
+              <label className="wb-form-check">
+                <Switch
+                  checked={persistKey}
+                  onCheckedChange={setPersistKey}
+                />
+                {tPair(lang, "使用系统加密保存密钥", "Save key with OS encryption")}
+              </label>
+              {configError && <p className="wb-error">{configError}</p>}
+            </>
+          )}
         </>
+        )
       ) : (
         <>
           <div className="wb-toolbar-row" style={{ padding: 0, justifyContent: "space-between" }}>
-            <span className="wb-note">
-              {tPair(lang, "当前模型：", "Model: ")}
-              <Badge variant="ok">{settings.model}</Badge>
+            <span className="wb-ai-cli-meta wb-note">
+              {effectiveProvider === "local-cli" ? (
+                <>
+                  {tPair(lang, "当前方式：", "Engine: ")}
+                  <Badge variant="ok">{formatCliPresetLabel(effectiveCliPreset, lang)}</Badge>
+                </>
+              ) : (
+                <>
+                  {tPair(lang, "当前模型：", "Model: ")}
+                  <Badge variant="ok">{settings.model}</Badge>
+                </>
+              )}
             </span>
-            <Button size="xs" variant="ghost" onClick={() => setEditingConfig(true)}>
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => {
+                if (onOpenAISettings) {
+                  onOpenAISettings();
+                  return;
+                }
+                setProviderDraft(effectiveProvider);
+                setConfigError("");
+                setEditingConfig(true);
+              }}
+            >
               {tPair(lang, "修改 AI 设置", "Edit AI Settings")}
             </Button>
           </div>
@@ -493,6 +868,7 @@ export const AIImportModal: React.FC<{
               onChange={(e) => {
                 const nextFile = e.target.files?.[0] || null;
                 setFile(nextFile);
+                if (nextFile) setSourceSong(null);
                 setToken(null);
                 setOmrSuggestion(null);
                 setLastSampling(null);
@@ -500,12 +876,17 @@ export const AIImportModal: React.FC<{
               }}
             />
           </label>
-          {file && (
+          {file ? (
             <div className="wb-note">
               {tPair(lang, "已选文件：", "Selected file: ")}
               <strong>{file.name}</strong>
             </div>
-          )}
+          ) : sourceSong ? (
+            <div className="wb-note">
+              {tPair(lang, "来源曲目：", "Source song: ")}
+              <Badge>{sourceSong}</Badge>
+            </div>
+          ) : null}
           {isVideoFile && (
             <div className="wb-ai-strategy-box">
               <span className="wb-note" style={{ fontWeight: 600 }}>
@@ -1082,6 +1463,9 @@ export const SettingsModal: React.FC<{
   drumVariants: Record<string, string>;
   drumMix?: DrumMixMap;
   aiSettings: AISettings;
+  aiProvider?: AIProviderMode | null;
+  agentSettings?: AgentPublicSettings | null;
+  detectedClis?: DetectedLocalCli[];
   updateState: UpdateState;
   backupPreferences?: Record<string, unknown>;
   onRestoreLibrary?: (result: LibraryRestorePreview) => void;
@@ -1105,6 +1489,11 @@ export const SettingsModal: React.FC<{
   onPreviewDrum: (drum: string) => void;
   onPreviewKitGroove: () => void;
   onSaveAISettings: (next: AISettings) => void;
+  onSaveAIProvider?: (next: AIProviderMode) => void;
+  onSaveCliSettings?: (
+    patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs">,
+  ) => Promise<AgentPublicSettings | void>;
+  onRefreshClis?: () => Promise<DetectedLocalCli[] | void>;
   onUpdateStateChange: (next: UpdateState) => void;
   onClose: () => void;
 }> = ({
@@ -1117,6 +1506,9 @@ export const SettingsModal: React.FC<{
   drumVariants,
   drumMix = {},
   aiSettings,
+  aiProvider = null,
+  agentSettings = null,
+  detectedClis = [],
   updateState,
   backupPreferences = {},
   onRestoreLibrary,
@@ -1140,14 +1532,30 @@ export const SettingsModal: React.FC<{
   onPreviewDrum,
   onPreviewKitGroove,
   onSaveAISettings,
+  onSaveAIProvider,
+  onSaveCliSettings,
+  onRefreshClis,
   onUpdateStateChange,
   onClose,
 }) => {
+  const effectiveAIProvider = resolveEffectiveAIProvider({
+    preferredProvider: aiProvider,
+    aiSettings,
+    agentSettings,
+    detectedClis,
+  });
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [aiMode, setAiMode] = useState<AIProviderMode>(effectiveAIProvider);
   const [endpoint, setEndpoint] = useState(aiSettings.endpoint);
   const [model, setModel] = useState(aiSettings.model);
   const [apiKey, setApiKey] = useState(aiSettings.key);
   const [persistKey, setPersistKey] = useState(true);
+  const [cliPreset, setCliPreset] = useState<AgentCliPreset>(
+    resolvePreferredCliPreset(agentSettings, detectedClis),
+  );
+  const [cliCommand, setCliCommand] = useState(agentSettings?.cliCommand ?? "");
+  const [cliArgs, setCliArgs] = useState(agentSettings?.cliArgs ?? "");
+  const [cliScanning, setCliScanning] = useState(false);
   const [aiError, setAiError] = useState("");
   const [aiSaved, setAiSaved] = useState(false);
 
@@ -1168,6 +1576,17 @@ export const SettingsModal: React.FC<{
     setAiError("");
     setAiSaved(false);
   }, [aiSettings]);
+
+  useEffect(() => {
+    setAiMode(effectiveAIProvider);
+  }, [effectiveAIProvider]);
+
+  useEffect(() => {
+    if (!agentSettings) return;
+    setCliPreset(resolvePreferredCliPreset(agentSettings, detectedClis));
+    setCliCommand(agentSettings.cliCommand);
+    setCliArgs(agentSettings.cliArgs);
+  }, [agentSettings, detectedClis]);
 
   useEffect(() => {
     setUpdateError(updateState.error || "");
@@ -1197,6 +1616,41 @@ export const SettingsModal: React.FC<{
     setAiError("");
     setAiSaved(false);
     try {
+      if (aiMode === "local-cli") {
+        const trimmedCmd = cliCommand.trim();
+        const isInstalled = detectedClis.some((c) => c.id === cliPreset && c.available);
+        if (cliPreset === "custom" && !trimmedCmd) {
+          throw new Error(tPair(lang, "请填写自定义 CLI 命令或路径", "Enter a custom CLI command or path"));
+        }
+        if (cliPreset !== "custom" && !isInstalled && !trimmedCmd) {
+          throw new Error(
+            tPair(
+              lang,
+              `未检测到 ${formatCliPresetLabel(cliPreset, lang)}，请先安装或填写自定义命令路径`,
+              `${formatCliPresetLabel(cliPreset, lang)} was not detected; install it or enter a custom command path`,
+            ),
+          );
+        }
+        const patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs"> = {
+          cliPreset,
+          cliCommand: trimmedCmd,
+          cliArgs,
+          ...(agentSettings?.provider !== "openai-compatible" && agentSettings?.provider !== "external-mcp"
+            ? { provider: "local-cli" as const }
+            : {}),
+        };
+        if (onSaveCliSettings) {
+          await onSaveCliSettings(patch);
+        } else if (bridge?.writeAgentSettings) {
+          await bridge.writeAgentSettings(patch);
+        } else {
+          await studioApi.saveAICliConfig(patch);
+        }
+        onSaveAIProvider?.("local-cli");
+        setAiSaved(true);
+        return;
+      }
+
       const url = new URL(endpoint.trim());
       if (!["https:", "http:"].includes(url.protocol)) {
         throw new Error(tPair(lang, "需要 HTTP(S) 接口地址", "HTTP(S) endpoint required"));
@@ -1216,6 +1670,7 @@ export const SettingsModal: React.FC<{
         await bridge.writeAISettings(next);
       }
       onSaveAISettings(next);
+      onSaveAIProvider?.("api");
       setAiSaved(true);
     } catch (e) {
       setAiError(e instanceof Error ? e.message : String(e));
@@ -1474,47 +1929,153 @@ export const SettingsModal: React.FC<{
 
           {tab === "ai" && (
             <div className="wb-settings-section">
-              <p className="wb-note">
-                {tPair(
-                  lang,
-                  "填写兼容 Chat Completions 的完整接口地址。密钥由系统加密保存在本机，不会写入鼓谱文件。",
-                  "Enter the complete Chat Completions endpoint URL. Keys are encrypted by the OS and never written into score documents.",
-                )}
-              </p>
-              <label className="wb-form-label">
-                Endpoint URL
-                <Input
-                  type="url"
-                  placeholder="https://example.com/v1/chat/completions"
-                  value={endpoint}
-                  onChange={(e) => setEndpoint(e.target.value)}
-                />
-              </label>
-              <label className="wb-form-label">
-                Model
-                <Input
-                  type="text"
-                  placeholder="vision-model"
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                />
-              </label>
-              <label className="wb-form-label">
-                API Key
-                <Input
-                  type="password"
-                  autoComplete="off"
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                />
-              </label>
-              <label className="wb-form-check">
-                <Switch
-                  checked={persistKey}
-                  onCheckedChange={setPersistKey}
-                />
-                {tPair(lang, "使用系统加密保存密钥", "Save key with OS encryption")}
-              </label>
+              <div className="wb-ai-mode-row" role="tablist" aria-label={tPair(lang, "AI 接入方式", "AI Mode")}>
+                <Button
+                  size="sm"
+                  variant={aiMode === "local-cli" ? "toggle" : "default"}
+                  active={aiMode === "local-cli"}
+                  onClick={() => {
+                    setAiMode("local-cli");
+                    setAiError("");
+                    setAiSaved(false);
+                  }}
+                >
+                  {tPair(lang, "本地 CLI", "Local CLI")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant={aiMode === "api" ? "toggle" : "default"}
+                  active={aiMode === "api"}
+                  onClick={() => {
+                    setAiMode("api");
+                    setAiError("");
+                    setAiSaved(false);
+                  }}
+                >
+                  {tPair(lang, "API 接口", "API Endpoint")}
+                </Button>
+              </div>
+              {aiMode === "local-cli" ? (
+                <>
+                  <p className="wb-note">
+                    {tPair(
+                      lang,
+                      "使用本机已安装的本地 CLI（如 Codex / Claude / Gemini / Antigravity），与 Agent 共享配置，无需填写 API Key。",
+                      "Use a locally installed CLI (Codex, Claude, Gemini, Antigravity, etc.); shares configuration with Agent and needs no API key.",
+                    )}
+                  </p>
+                  <div className="wb-form-label">
+                    {tPair(lang, "本地 CLI 预设", "Local CLI Preset")}
+                    <div className="wb-ai-cli-picker-row">
+                      <WheelSelect
+                        id="settingsAiCliPreset"
+                        ariaLabel={tPair(lang, "本地 CLI 预设", "Local CLI Preset")}
+                        value={cliPreset}
+                        options={AI_CLI_PRESETS.map((preset) => {
+                          const found = detectedClis.find((c) => c.id === preset);
+                          const suffix =
+                            preset === "custom"
+                              ? ""
+                              : found?.available
+                                ? tPair(lang, "（已安装）", " (Installed)")
+                                : tPair(lang, "（未检测）", " (Not found)");
+                          return {
+                            value: preset,
+                            label: `${formatCliPresetLabel(preset, lang)}${suffix}`,
+                          };
+                        })}
+                        onChange={(v) => {
+                          setCliPreset(v as AgentCliPreset);
+                          setAiSaved(false);
+                          setAiError("");
+                        }}
+                      />
+                      {onRefreshClis && (
+                        <Button
+                          size="sm"
+                          disabled={cliScanning}
+                          onClick={async () => {
+                            setCliScanning(true);
+                            setAiError("");
+                            try {
+                              await onRefreshClis();
+                            } catch (e) {
+                              setAiError(e instanceof Error ? e.message : String(e));
+                            } finally {
+                              setCliScanning(false);
+                            }
+                          }}
+                        >
+                          <RefreshCw size={13} aria-hidden="true" />
+                          {tPair(lang, "重新检测", "Rescan")}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  <label className="wb-form-label">
+                    {tPair(lang, "命令或路径（可选）", "Command or Path (optional)")}
+                    <Input
+                      type="text"
+                      placeholder={cliPreset === "custom" ? "my-cli" : cliPreset}
+                      value={cliCommand}
+                      onChange={(e) => setCliCommand(e.target.value)}
+                    />
+                  </label>
+                  <label className="wb-form-label">
+                    {tPair(lang, "自定义参数模板（可选）", "Custom Arguments (optional)")}
+                    <Input
+                      type="text"
+                      placeholder="--img {{images}} -p {{prompt}}"
+                      value={cliArgs}
+                      onChange={(e) => setCliArgs(e.target.value)}
+                    />
+                  </label>
+                </>
+              ) : (
+                <>
+                  <p className="wb-note">
+                    {tPair(
+                      lang,
+                      "填写兼容 Chat Completions 的完整接口地址。密钥由系统加密保存在本机，不会写入鼓谱文件。",
+                      "Enter the complete Chat Completions endpoint URL. Keys are encrypted by the OS and never written into score documents.",
+                    )}
+                  </p>
+                  <label className="wb-form-label">
+                    Endpoint URL
+                    <Input
+                      type="url"
+                      placeholder="https://example.com/v1/chat/completions"
+                      value={endpoint}
+                      onChange={(e) => setEndpoint(e.target.value)}
+                    />
+                  </label>
+                  <label className="wb-form-label">
+                    Model
+                    <Input
+                      type="text"
+                      placeholder="vision-model"
+                      value={model}
+                      onChange={(e) => setModel(e.target.value)}
+                    />
+                  </label>
+                  <label className="wb-form-label">
+                    API Key
+                    <Input
+                      type="password"
+                      autoComplete="off"
+                      value={apiKey}
+                      onChange={(e) => setApiKey(e.target.value)}
+                    />
+                  </label>
+                  <label className="wb-form-check">
+                    <Switch
+                      checked={persistKey}
+                      onCheckedChange={setPersistKey}
+                    />
+                    {tPair(lang, "使用系统加密保存密钥", "Save key with OS encryption")}
+                  </label>
+                </>
+              )}
               <div className="wb-toolbar-row" style={{ padding: 0 }}>
                 <Button variant="primary" onClick={() => void handleSaveAI()}>
                   {tr(lang, "save")}

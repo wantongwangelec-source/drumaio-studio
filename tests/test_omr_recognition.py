@@ -599,3 +599,81 @@ def test_musicxml_fallback_preserves_a_straight_chart_triplet(tmp_path):
     assert overlays == {0: [{"start": 0, "len": 4, "count": 3, "rows": ["Kick"],
                             "hits": [{"slot": 0, "drums": {"Kick": 1}},
                                      {"slot": 1, "drums": {"Kick": 1}}]}]}
+
+
+def test_build_grid_keeps_song_and_warns_on_unresolved_omr_notes(tmp_path, monkeypatch):
+    rows = [
+        {"start": 1, "path": "", "ytop": 20, "ybot": 100, "sp": 10,
+         "cells": [(0, 100, 1), (100, 200, 1)]},
+    ]
+    unresolved = [("Snare", "4"), ("Hi-Hat Closed", "4"), ("Hi-Hat Closed", "9/2")]
+
+    def fake_omr_row(_song, _row, _wd, *, meta_out=None, broken_out=None, shuffle_8=False):
+        if broken_out is not None:
+            broken_out.append(1)
+        return [
+            omr_bars.Measure({"Kick": {0: 1}}),
+            omr_bars.Measure({"Kick": {0: 1}}, [], unresolved),
+        ]
+
+    monkeypatch.setattr(omr_bars, "omr_row", fake_omr_row)
+    grid, total, info = omr_bars.build_grid(
+        "fixture", rows_override=rows, bars_dir=tmp_path, cache_dir=tmp_path, allow_visual=False,
+    )
+    assert total == 2
+    by_drum = dict(zip(omr_bars.DRUMS, grid))
+    assert np.flatnonzero(by_drum["Kick"]).tolist() == [0, 16]
+    assert not any(by_drum["Snare"])
+    assert not any(by_drum["Hi-Hat Closed"])
+    assert info["unresolvedBars"] == {"2": unresolved}
+    assert info["rhythmBroken"] == [2]
+    assert any("[2]" in w and "Snare@4, Hi-Hat Closed@4, Hi-Hat Closed@9/2" in w for w in info["warnings"])
+    assert not any("声部时值未对齐" in w for w in info["warnings"])
+
+
+def test_sparse_high_order_drifted_tuplet_flags_broken_and_retries_isolated_bar(tmp_path, monkeypatch):
+    # Beat 2 (q=1..2) has a 1/12-beat drifted note at 1 + 11/12 -> sparse 12-tuplet with 2 hits
+    xml_path = tmp_path / "drifted.xml"
+    xml_path.write_text(score_xml([
+        attrs().replace("<divisions>8</divisions>", "<divisions>12</divisions>")
+        + note(12, "BD")
+        + note(11, "HH") + note(1, "SD")
+        + note(24, extra="<rest/>"),
+    ]))
+    broken = []
+    tuplets = {}
+    musicxml_to_grid.parse(xml_path, broken_out=broken, tuplets_out=tuplets)
+    assert tuplets[0][0]["count"] == 12
+    assert musicxml_to_grid.is_suspicious_omr_tuplet(tuplets[0][0])
+    assert broken == [0]
+
+    # build_grid retries omr_single_bar when row image is available and adopts the clean bar
+    chart = tmp_path / "row.png"
+    assert cv2.imwrite(str(chart), bars_image(stems=(50, 140)))
+    drifted_tuplet = {"start": 4, "len": 4, "count": 12, "rows": ["Hi-Hat Closed"],
+                      "hits": [{"slot": 0, "drums": {"Hi-Hat Closed": 1}}, {"slot": 5, "drums": {"Hi-Hat Closed": 1}}]}
+    rows_with_img = [{"start": 1, "path": str(chart), "ytop": 20, "ybot": 100, "sp": 10,
+                      "cells": [(0, 100, 1), (100, 200, 1)]}]
+    monkeypatch.setattr(omr_bars, "omr_row", lambda *_a, **_k: [
+        omr_bars.Measure({"Kick": {0: 1}}),
+        omr_bars.Measure({"Kick": {0: 1}}, [drifted_tuplet], []),
+    ])
+    monkeypatch.setattr(omr_bars, "omr_single_bar", lambda *_a, **_k: omr_bars.Measure({"Kick": {0: 1}, "Snare": {4: 1}}))
+    grid, total, info = omr_bars.build_grid(
+        "fixture", rows_override=rows_with_img, bars_dir=tmp_path, cache_dir=tmp_path, allow_visual=False,
+    )
+    assert total == 2
+    assert grid[omr_bars.DRUMS.index("Snare")][16 + 4] == 1
+    assert "1" not in info["barTuplets"]
+    assert info["rhythmBroken"] == []
+    assert not any("12" in w for w in info["warnings"])
+
+    # When isolated bar cannot improve (no image path), flags bar and emits clickable warning
+    rows_no_img = [{"start": 1, "path": "", "ytop": 20, "ybot": 100, "sp": 10,
+                    "cells": [(0, 100, 1), (100, 200, 1)]}]
+    _, _, info2 = omr_bars.build_grid(
+        "fixture", rows_override=rows_no_img, bars_dir=tmp_path, cache_dir=tmp_path, allow_visual=False,
+    )
+    assert info2["rhythmBroken"] == [2]
+    assert any("[2]" in w and "12" in w for w in info2["warnings"])
+    assert not any("声部时值未对齐" in w for w in info2["warnings"])

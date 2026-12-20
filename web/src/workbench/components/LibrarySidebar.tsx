@@ -136,8 +136,6 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
         ) : (
           filteredSongs.map((item) => {
             const active = item.name === currentName;
-            const job = item.job;
-            const jobRunning = Boolean(job && job.pct < 100 && !job.error);
             const isRenaming = renamingOf === item.name;
             return (
               <div
@@ -217,18 +215,6 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
                     </>
                   )}
                 </div>
-                <div className="wb-song-meta">
-                  {item.bars ? (
-                    <Badge>{tPair(lang, `${item.bars} 小节`, `${item.bars} bars`)}</Badge>
-                  ) : null}
-                  {item.annotated && (
-                    <Badge variant="ok">{tPair(lang, "已标注", "Annotated")}</Badge>
-                  )}
-                  {item.reviewStatus === "candidate" && (
-                    <Badge variant="warn">{tPair(lang, "AI候选", "AI Candidate")}</Badge>
-                  )}
-                </div>
-                {job?.error && <div className="wb-error">{job.error}</div>}
               </div>
             );
           })

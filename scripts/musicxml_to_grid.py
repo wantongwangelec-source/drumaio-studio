@@ -71,6 +71,13 @@ def project_attacks(attacks, width, shuffle_8=False, *, short_notes=()):
                             "hits": [{"slot": int(q * count), "drums": drums} for q, drums in sorted(hits.items())]})
     return cells, tuplets
 
+
+def is_suspicious_omr_tuplet(tuplet: dict) -> bool:
+    """Detect sparse high-order (>=9) overlays caused by Audiveris 1/12-beat offset drift."""
+    count = int(tuplet.get("count") or 0)
+    hits = tuplet.get("hits") or []
+    return count >= 9 and len(hits) < count / 2
+
 GM_TO_DRUM = {
     "Bass_Drum_1": "Kick", "Acoustic_Bass_Drum": "Kick",
     "Acoustic_Snare": "Snare", "Electric_Snare": "Snare", "Side_Stick": "Snare",
@@ -256,9 +263,10 @@ def parse(path: Path, cells_per_bar: int = 16, meta_out: dict | None = None,
             if tuplets_out is None:
                 raise ValueError(f"第 {mi + 1} 小节需要精确的连音覆盖层")
             tuplets_out[mi] = overlays
+        suspicious_tuplet = any(is_suspicious_omr_tuplet(t) for t in overlays)
         if (
             broken_out is not None
-            and (unresolved or (nominal > 0 and bar_hits and max_offset != nominal))
+            and (unresolved or suspicious_tuplet or (nominal > 0 and bar_hits and max_offset != nominal))
         ):
             broken_out.append(mi)
         for drum, row in cells.items():

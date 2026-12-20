@@ -218,4 +218,145 @@ describe("workbench supplementary requests", () => {
     ]);
     expect(fetch).toHaveBeenLastCalledWith(`/api/detect-tempo?name=${encodeURIComponent(piece)}`);
   });
+
+  it("throws server errors array message when deleteSong returns ok: false", async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ ok: false, errors: ["faint: [WinError 5] Access denied"] }, { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        Response.json(
+          { ok: false, error: "faint: locked", errors: ["faint: locked"] },
+          { status: 500 },
+        ),
+      );
+    vi.stubGlobal("fetch", fetch);
+    await expect(studioApi.deleteSong("faint")).rejects.toThrow("faint: [WinError 5] Access denied");
+    await expect(studioApi.deleteSong("faint")).rejects.toThrow("faint: locked");
+  });
+
+  it("supports cancelling jobs, abortable AI analyze, existing PDF analyze, and replace import", async () => {
+    const fetch = vi.fn(async (_input: string, _init?: RequestInit) => Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetch);
+    const controller = new AbortController();
+    const pdf = new File(["%PDF-1.4"], "faint.pdf", { type: "application/pdf" });
+
+    await studioApi.cancelJob("faint");
+    await studioApi.analyzeAI(pdf, "https://example.invalid/v1/chat", "vision", "k", "faint", undefined, {
+      signal: controller.signal,
+    });
+    await studioApi.analyzeExistingPdfAI("faint", "https://example.invalid/v1/chat", "vision", "k", "faint", {
+      signal: controller.signal,
+    });
+    await studioApi.importAICandidate("faint", "tok", true);
+
+    expect(fetch.mock.calls[0][0]).toBe("/api/cancel-job");
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ name: "faint" });
+
+    expect(fetch.mock.calls[1][0]).toBe("/api/ai/analyze");
+    expect(fetch.mock.calls[1][1]?.signal).toBe(controller.signal);
+
+    expect(fetch.mock.calls[2][0]).toBe("/api/ai/analyze");
+    expect(fetch.mock.calls[2][1]?.signal).toBe(controller.signal);
+    expect((fetch.mock.calls[2][1]?.body as FormData).get("source_song")).toBe("faint");
+
+    expect(fetch.mock.calls[3][0]).toBe("/api/ai/import");
+    expect(JSON.parse(String(fetch.mock.calls[3][1]?.body))).toEqual({
+      name: "faint",
+      token: "tok",
+      replace: true,
+    });
+  });
+
+  it("forwards custom name/replace on uploadMedia and forceVision strategy on AI analyze", async () => {
+    const fetch = vi.fn(async (_input: string, _init?: RequestInit) => Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetch);
+    const controller = new AbortController();
+    const mp4 = new File(["mp4"], "clip.mp4", { type: "video/mp4" });
+
+    await studioApi.uploadMedia(mp4, 8, "omr", {
+      name: "CustomClip",
+      replace: true,
+      signal: controller.signal,
+    });
+    await studioApi.analyzeAI(mp4, "https://example.invalid/v1/chat", "vision", "k", "CustomClip", "suggest", {
+      signal: controller.signal,
+      forceVision: true,
+    });
+    await studioApi.analyzeExistingSourceAI(
+      "ClipSong",
+      "https://example.invalid/v1/chat",
+      "vision",
+      "k",
+      "ClipSong",
+      { signal: controller.signal, forceVision: true },
+    );
+
+    const uploadBody = fetch.mock.calls[0][1]?.body as FormData;
+    expect(fetch.mock.calls[0][0]).toBe("/api/upload");
+    expect(uploadBody.get("name")).toBe("CustomClip");
+    expect(uploadBody.get("replace")).toBe("true");
+    expect(uploadBody.get("route")).toBe("omr");
+    expect(fetch.mock.calls[0][1]?.signal).toBe(controller.signal);
+
+    const aiBody = fetch.mock.calls[1][1]?.body as FormData;
+    expect(aiBody.get("strategy")).toBe("vision");
+
+    const srcBody = fetch.mock.calls[2][1]?.body as FormData;
+    expect(srcBody.get("source_song")).toBe("ClipSong");
+    expect(srcBody.get("strategy")).toBe("vision");
+  });
+
+  it("supports AI CLI status/config endpoints and local-cli FormData fields", async () => {
+    const fetch = vi.fn(async (_input: string, _init?: RequestInit) =>
+      Response.json({
+        ok: true,
+        detected: [{ id: "codex", available: true, command: "codex.exe" }],
+        agentConfig: {
+          provider: "local-cli",
+          endpoint: "",
+          model: "",
+          hasKey: false,
+          cliPreset: "codex",
+          cliCommand: "",
+          cliArgs: "",
+          mcpEnabled: true,
+          activeSkills: [],
+        },
+      }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const pdf = new File(["%PDF-1.4"], "cli.pdf", { type: "application/pdf" });
+
+    const status = await studioApi.getAICliStatus();
+    expect(status.agentConfig.cliPreset).toBe("codex");
+    await studioApi.saveAICliConfig({ cliPreset: "claude", cliCommand: "claude", cliArgs: "" });
+    await studioApi.analyzeAI(pdf, "", "", "", "cli", "vision", {
+      provider: "local-cli",
+      cliPreset: "codex",
+      cliCommand: "codex.exe",
+      cliArgs: "",
+    });
+    await studioApi.analyzeExistingSourceAI("cli", "", "", "", "cli", {
+      provider: "local-cli",
+      cliPreset: "codex",
+    });
+
+    expect(fetch.mock.calls[0][0]).toBe("/api/ai/cli-status");
+    expect(fetch.mock.calls[1][0]).toBe("/api/ai/cli-config");
+    expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual({
+      cliPreset: "claude",
+      cliCommand: "claude",
+      cliArgs: "",
+    });
+    const cliBody = fetch.mock.calls[2][1]?.body as FormData;
+    expect(cliBody.get("provider")).toBe("local-cli");
+    expect(cliBody.get("cli_preset")).toBe("codex");
+    expect(cliBody.get("cli_command")).toBe("codex.exe");
+    expect(cliBody.get("cli_args")).toBe("");
+    const srcCliBody = fetch.mock.calls[3][1]?.body as FormData;
+    expect(srcCliBody.get("provider")).toBe("local-cli");
+    expect(srcCliBody.get("cli_preset")).toBe("codex");
+  });
 });

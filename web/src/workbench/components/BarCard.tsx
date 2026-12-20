@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Image as ImageIcon, MoreHorizontal, Play, Square } from "lucide-react";
+import { AlertTriangle, Image as ImageIcon, MoreHorizontal, Play, Square, X } from "lucide-react";
 import {
   type CellState,
   type DynamicsMode,
@@ -9,7 +9,7 @@ import {
   type TupletHitKind,
 } from "../../drummer-shared/types/pattern";
 import type { CursorStepMode } from "../../drummer-shared/utils/cursor";
-import { sameMeter, sixteenthSteps } from "../../drummer-shared/domain/meter";
+import { sixteenthSteps } from "../../drummer-shared/domain/meter";
 import type { DrumMixMap } from "../../drummer-shared/domain/drumMix";
 import { barNotationDynamics, type NotationDynamic } from "../../drummer-shared/utils/notationDynamics";
 import { TECHNIQUE_MARKS, type DrumTechnique } from "../../drummer-shared/domain/techniques";
@@ -95,6 +95,7 @@ export interface BarCardProps {
   ) => void;
   onDrumLabelContextMenu?: (barIndex: number, drumIdx: number, drum: string, e: React.MouseEvent) => void;
   onFocusBar?: (barIndex: number) => void;
+  onInspectWarning?: (barIndex: number) => void;
 }
 
 export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
@@ -106,7 +107,6 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
   barGrid,
   cellsPerBar,
   timeSignature,
-  prevTimeSignature,
   hasMeterOverride = false,
   totalBars,
   globalBpm,
@@ -147,6 +147,7 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
   onTupletSlotContextMenu,
   onDrumLabelContextMenu,
   onFocusBar,
+  onInspectWarning,
 }) {
   const tuplets: PatternTuplet[] = barMeta.tuplets?.length ? barMeta.tuplets : EMPTY_TUPLETS;
   const formatTechnique = useCallback((technique: DrumTechnique) =>
@@ -159,10 +160,35 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
   const hasBpmOverride = typeof barBpm === "number" && Number.isFinite(barBpm);
   const bpmInputRef = useRef<HTMLInputElement>(null);
   const bpmWheelTravel = useRef<{ pixels: number; dir: number; time: number } | null>(null);
-  const showMeterSign = barIndex === 0 || (prevTimeSignature != null && !sameMeter(timeSignature, prevTimeSignature));
   const isLastBar = typeof totalBars === "number" ? barIndex === totalBars - 1 : false;
   const displayBarNum = barMeta.bar ?? barIndex + 1;
   const [sourceOverride, setSourceOverride] = useState<boolean | null>(null);
+  const [bpmDraft, setBpmDraft] = useState<string>(barBpm !== undefined ? String(barBpm) : "");
+  const [editingBpm, setEditingBpm] = useState(false);
+  const skipBpmBlurCommitRef = useRef(false);
+  useEffect(() => {
+    if (!editingBpm) {
+      setBpmDraft(barBpm !== undefined ? String(barBpm) : "");
+    }
+  }, [barBpm, editingBpm]);
+  const commitBpmDraft = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setBpmDraft("");
+      if (barBpm !== undefined) onBarBpmChange(barIndex, undefined);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setBpmDraft(barBpm !== undefined ? String(barBpm) : "");
+      return;
+    }
+    const clamped = Math.max(20, Math.min(360, parsed));
+    setBpmDraft(String(clamped));
+    if (clamped !== barBpm) {
+      onBarBpmChange(barIndex, clamped);
+    }
+  };
   const [enlargedSource, setEnlargedSource] = useState<
     { kind: "image" } | { kind: "video"; startTime: number; autoPlay: boolean; playbackRate: number } | null
   >(null);
@@ -218,6 +244,7 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
       if (!stepped) return;
       const base = typeof barBpm === "number" && Number.isFinite(barBpm) ? barBpm : globalBpm;
       const next = Math.max(20, Math.min(360, Math.round(base) + dir));
+      setBpmDraft(String(next));
       onBarBpmChange(barIndex, next);
     };
     input.addEventListener("wheel", onWheel, { passive: false });
@@ -289,6 +316,66 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
               {compact ? `#${displayBarNum}` : `${tr(lang, "barPrefix")} #${displayBarNum}`}
             </button>
             <div className="wb-bar-timing-controls">
+              <div
+                className={`wb-bar-bpm-wrap ${hasBpmOverride ? "is-override" : ""}`.trim()}
+                title={tPair(lang, "小节 BPM（滚轮 ±1 BPM）", "Bar BPM (wheel ±1 BPM)")}
+              >
+                <input
+                  ref={bpmInputRef}
+                  type="number"
+                  className={`wb-bar-bpm-input ${hasBpmOverride ? "is-override" : ""}`.trim()}
+                  aria-label={tPair(lang, `第 ${barIndex + 1} 小节 BPM`, `Bar ${barIndex + 1} BPM`)}
+                  min={20}
+                  max={360}
+                  step={0.5}
+                  placeholder={String(globalBpm)}
+                  value={bpmDraft}
+                  onFocus={() => {
+                    skipBpmBlurCommitRef.current = false;
+                    setEditingBpm(true);
+                  }}
+                  onChange={(e) => setBpmDraft(e.target.value)}
+                  onBlur={(e) => {
+                    setEditingBpm(false);
+                    if (skipBpmBlurCommitRef.current) {
+                      skipBpmBlurCommitRef.current = false;
+                      return;
+                    }
+                    commitBpmDraft(e.target.value);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      skipBpmBlurCommitRef.current = true;
+                      setEditingBpm(false);
+                      commitBpmDraft(e.currentTarget.value);
+                      e.currentTarget.blur();
+                    } else if (e.key === "Escape") {
+                      skipBpmBlurCommitRef.current = true;
+                      setEditingBpm(false);
+                      setBpmDraft(barBpm !== undefined ? String(barBpm) : "");
+                      e.currentTarget.blur();
+                    }
+                  }}
+                />
+                {hasBpmOverride && (
+                  <button
+                    type="button"
+                    className="wb-bar-bpm-clear"
+                    aria-label={tPair(lang, `清除第 ${barIndex + 1} 小节自定义 BPM`, `Clear custom BPM for bar ${barIndex + 1}`)}
+                    title={tPair(lang, "清除自定义 BPM", "Clear custom BPM")}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      skipBpmBlurCommitRef.current = true;
+                      setEditingBpm(false);
+                      setBpmDraft("");
+                      onBarBpmChange(barIndex, undefined);
+                    }}
+                  >
+                    <X size={10} strokeWidth={2.4} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
               {onBarMeterChange && (
                 <MeterPopover
                   lang={lang}
@@ -308,26 +395,6 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
                   {meterLabel(timeSignature)}
                 </MeterPopover>
               )}
-              <label
-                className={`wb-field wb-bar-bpm-field ${hasBpmOverride ? "is-override" : ""}`.trim()}
-                title={tPair(lang, "小节 BPM（滚轮 ±1 BPM）", "Bar BPM (wheel ±1 BPM)")}
-              >
-                <input
-                  ref={bpmInputRef}
-                  type="number"
-                  className={`wb-bar-bpm-input ${hasBpmOverride ? "is-override" : ""}`.trim()}
-                  aria-label={tPair(lang, `第 ${barIndex + 1} 小节 BPM`, `Bar ${barIndex + 1} BPM`)}
-                  min={20}
-                  max={360}
-                  step={1}
-                  placeholder={String(globalBpm)}
-                  value={barBpm ?? ""}
-                  onChange={(e) => {
-                    const raw = e.target.value.trim();
-                    onBarBpmChange(barIndex, raw ? Math.max(20, Number(raw) || globalBpm) : undefined);
-                  }}
-                />
-              </label>
             </div>
           </div>
           {hasSystemBreak && (
@@ -338,11 +405,6 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
               ↵
             </Badge>
           )}
-          {barMeta.rhythmBroken && (
-            <Badge variant="warn" title={tPair(lang, "需复核", "Check rhythm")}>
-              {compact ? "!" : tPair(lang, "需复核", "Check rhythm")}
-            </Badge>
-          )}
           {barMeta.copied && !compact && (
             <Badge>
               {tPair(lang, "视觉复用", "Copied")}
@@ -351,6 +413,21 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
         </div>
 
         <div className="wb-bar-tools">
+          {barMeta.rhythmBroken && (
+            <Button
+              size="xs"
+              className="wb-bar-icon-btn wb-bar-warn-btn"
+              variant="ghost"
+              title={tPair(lang, "需复核（点击查看提示）", "Needs review (click to view notice)")}
+              aria-label={tPair(lang, `第 ${barIndex + 1} 小节需复核`, `Bar ${barIndex + 1} needs review`)}
+              onClick={(e) => {
+                e.stopPropagation();
+                onInspectWarning?.(barIndex);
+              }}
+            >
+              <AlertTriangle size={12} aria-hidden="true" />
+            </Button>
+          )}
           {showPreview && hasSource && (
             <Button size="xs" className="wb-bar-icon-btn wb-bar-source-btn"
               variant="ghost" active={sourceVisible} aria-pressed={sourceVisible} aria-label={sourceLabel}
@@ -361,8 +438,9 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
           )}
           <Button
             size="xs"
-            className="wb-bar-icon-btn wb-bar-audition-btn"
-            variant={auditioning ? "accent" : "ghost"}
+            className={`wb-bar-icon-btn wb-bar-audition-btn ${auditioning ? "is-auditioning" : ""}`.trim()}
+            variant="ghost"
+            aria-pressed={auditioning}
             title={`${tr(lang, "auditionBar")} (P)`}
             aria-label={tr(lang, "auditionBar")}
             onClick={() => onAuditionBar(barIndex)}
@@ -416,8 +494,8 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
                 cellTechniques={barMeta.cellTechniques}
                 sticking={barMeta.sticking}
                 dynamics={notationDynamics}
-                showClef={naturalSpacing}
-                showTimeSignature={naturalSpacing && showMeterSign}
+                showClef={false}
+                showTimeSignature={false}
                 isLastBar={isLastBar}
                 spacingMode={naturalSpacing ? "natural" : "grid"}
                 cursorCell={playingCell}

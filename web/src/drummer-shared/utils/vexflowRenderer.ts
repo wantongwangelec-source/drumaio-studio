@@ -90,7 +90,8 @@ export interface ScoreMeasure {
 }
 
 export const SCORE_SYSTEM_INSET = 58;
-const SCORE_STAFF_Y = 10;
+const SCORE_STAFF_Y = 38;
+const SCORE_BPM_LABEL_Y = 11;
 const TUPLET_LABEL_CLEARANCE = 14;
 const OPEN_HIHAT_RADIUS = 3;
 const OPEN_HIHAT_STEM_GAP = 4;
@@ -1045,6 +1046,16 @@ function fitNotationHeight(
   }
 }
 
+function fitScoreSystemHeight(svg: SVGSVGElement | null, width: number, height: number, bounds: VerticalBounds) {
+  if (!svg) return;
+  svg.setAttribute("preserveAspectRatio", "xMinYMid meet");
+  if (bounds.top === 0 && bounds.bottom === height) return;
+  const totalHeight = bounds.bottom - bounds.top;
+  svg.setAttribute("viewBox", `0 ${bounds.top} ${width} ${totalHeight}`);
+  svg.setAttribute("height", String(totalHeight));
+  svg.style.aspectRatio = `${width} / ${totalHeight}`;
+}
+
 function createNotationSurface(container: HTMLElement, width: number, height: number) {
   const renderer = new Renderer(container as HTMLDivElement, Renderer.Backends.SVG);
   renderer.resize(width, height);
@@ -1124,13 +1135,11 @@ export function renderScoreSystem(
 ): BarNotationMetrics[] {
   container.replaceChildren();
   const { ctx, svg } = createNotationSurface(container, options.width, options.height);
-  // Always map 0..options.width to 100% of the system box so centered staves and measure hitboxes align 1:1.
-  if (svg) {
-    svg.setAttribute("preserveAspectRatio", "none");
-  }
   const bounds: VerticalBounds = { top: 0, bottom: options.height };
   let x = SCORE_SYSTEM_INSET;
   let maxStaffBottom = 0;
+  let systemUpperTop = Infinity;
+  const bpmLabels: Array<{ group: SVGGElement; x: number; bpm: number }> = [];
   const barStickingRows: Array<{ group: SVGGElement; columns: StickingColumnEntry[] }> = [];
   const metrics = measures.map((bar, index) => {
     const group: SVGGElement = ctx.openGroup("score-measure");
@@ -1164,13 +1173,10 @@ export function renderScoreSystem(
         number.setAttribute("stroke-width", "0.14");
       }
     }
+    systemUpperTop = Math.min(systemUpperTop, measureUpperVisualTop(group, staffTopY));
     if (bar.bpmChange) {
-      const upperTop = measureUpperVisualTop(group, staffTopY);
-      const bpmX = index === 0 ? SCORE_SYSTEM_INSET : (multi ? x + 40 : x + 6);
-      const bpmY = Math.min(staffTopY - 18, upperTop - 8);
-      const bpmLabel = addScoreLabel(group, `♩ = ${bar.bpmChange}`, bpmX, bpmY, "vf-bpm-change");
-      bpmLabel.setAttribute("data-y", bpmY.toFixed(2));
-      bounds.top = Math.min(bounds.top, Math.floor(bpmY - 14));
+      const bpmX = index === 0 ? SCORE_SYSTEM_INSET : (multi ? x + 40 : x + 8);
+      bpmLabels.push({ group, x: bpmX, bpm: bar.bpmChange });
     }
     ctx.closeGroup();
     x += bar.width;
@@ -1182,7 +1188,16 @@ export function renderScoreSystem(
       drawStickingEntries(group, columns, rowTopY, "#1f1e1b", bounds);
     }
   }
-  fitNotationHeight(svg, options.width, options.height, bounds, false);
+  if (bpmLabels.length) {
+    const safeTop = Number.isFinite(systemUpperTop) ? systemUpperTop - 8 : SCORE_BPM_LABEL_Y;
+    const bpmY = Math.min(SCORE_BPM_LABEL_Y, safeTop, bounds.top < 0 ? bounds.top - 4 : SCORE_BPM_LABEL_Y);
+    for (const entry of bpmLabels) {
+      const bpmLabel = addScoreLabel(entry.group, `♩ = ${entry.bpm}`, entry.x, bpmY, "vf-bpm-change");
+      bpmLabel.setAttribute("data-y", bpmY.toFixed(2));
+    }
+    bounds.top = Math.min(bounds.top, Math.floor(bpmY - SCORE_BPM_LABEL_Y));
+  }
+  fitScoreSystemHeight(svg, options.width, options.height, bounds);
   return metrics;
 }
 
