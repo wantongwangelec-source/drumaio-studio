@@ -804,12 +804,13 @@ def install(app, studio):
         return FileResponse(path, filename=name + '.dmo', media_type='application/vnd.drumaio.document+zip')
 
     @app.get('/api/convert')
-    def convert(name: str, format: str):
+    def convert(name: str, format: str, expandShuffle: str = ''):
         if not studio.valid_name(name):
             return JSONResponse({'error': 'Invalid name'}, status_code=400)
         try:
             from score_formats import export_score
-            path = export_score(studio, name, format)
+            expand_flag = str(expandShuffle).strip().lower() in {'1', 'true', 'yes'}
+            path = export_score(studio, name, format, expand_shuffle=expand_flag)
             return FileResponse(path, filename=path.name)
         except (ValueError, OSError) as exc:
             return JSONResponse({'error': str(exc)}, status_code=400)
@@ -834,13 +835,15 @@ def install(app, studio):
         out_stem = studio.safe_song_name(d.get('outputName')) if d.get('outputName') else name
         if not out_stem:
             out_stem = name
+        expand_flag = bool(d.get('expandShuffle'))
         try:
             from score_formats import export_score
-            src_path = await run_in_threadpool(export_score, studio, name, fmt)
+            src_path = await run_in_threadpool(export_score, studio, name, fmt, expand_shuffle=expand_flag)
             exports_dir = studio.ROOT / 'exports'
             exports_dir.mkdir(parents=True, exist_ok=True)
-            dest = exports_dir / f'{out_stem}{src_path.suffix}'
-            tmp = exports_dir / f'.{out_stem}{src_path.suffix}.tmp'
+            out_suffix = f'.compat{src_path.suffix}' if expand_flag and not out_stem.endswith('.compat') else src_path.suffix
+            dest = exports_dir / f'{out_stem}{out_suffix}'
+            tmp = exports_dir / f'.{out_stem}{out_suffix}.tmp'
             tmp.write_bytes(src_path.read_bytes())
             tmp.replace(dest)
             return {

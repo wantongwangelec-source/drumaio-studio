@@ -113,6 +113,15 @@ describe("import and export requests", () => {
     expect(fetch).toHaveBeenCalledWith(`/api/convert?name=${encodeURIComponent(piece)}&format=dmo`);
   });
 
+  it("appends expandShuffle=1 only when compatibility expansion is requested", async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response(new Uint8Array([1, 2])));
+    vi.stubGlobal("fetch", fetch);
+    await studioApi.convertDownload(piece, "zip", { expandShuffle: true });
+    expect(fetch).toHaveBeenCalledWith(
+      `/api/convert?name=${encodeURIComponent(piece)}&format=zip&expandShuffle=1`,
+    );
+  });
+
   it("preserves the JSON refusal from lossless conversion and falls back for a non-JSON error", async () => {
     vi.stubGlobal("fetch", vi.fn()
       .mockResolvedValueOnce(Response.json({ error: "Guitar Pro cannot retain this overlay" }, { status: 400 }))

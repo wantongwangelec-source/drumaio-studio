@@ -2356,6 +2356,33 @@ button.wb-brand-title:hover:not(:disabled) {
   font-size: 1.4em;
 }
 
+.wb-score-tempo > .wb-score-feel {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 0.72em;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.35;
+  vertical-align: middle;
+}
+
+.wb-lan-compat-option {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wb-lan-compat-option .wb-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
 .wb-score-legend {
   grid-column: 2;
   line-height: 0;

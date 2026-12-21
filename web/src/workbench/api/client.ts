@@ -795,9 +795,14 @@ export const studioApi = {
     return parseJson(res);
   },
 
-  async convertDownload(name: string, format: string): Promise<{ blob: Blob; filename: string }> {
+  async convertDownload(
+    name: string,
+    format: string,
+    opts?: { expandShuffle?: boolean },
+  ): Promise<{ blob: Blob; filename: string }> {
+    const expandQuery = opts?.expandShuffle ? "&expandShuffle=1" : "";
     const res = await fetch(
-      `/api/convert?name=${encodeURIComponent(name)}&format=${encodeURIComponent(format)}`,
+      `/api/convert?name=${encodeURIComponent(name)}&format=${encodeURIComponent(format)}${expandQuery}`,
     );
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
@@ -821,8 +826,11 @@ export const studioApi = {
   lanReceiveRespond: (offerId: string, accept: boolean) =>
     postJson<{ ok: boolean }>("/api/lan/receive/respond", { offerId, accept }),
 
-  lanBroadcastStart: (name: string) =>
-    postJson<LanBroadcastStatus>("/api/lan/broadcast/start", { name }),
+  lanBroadcastStart: (name: string, opts?: { expandShuffle?: boolean }) =>
+    postJson<LanBroadcastStatus>(
+      "/api/lan/broadcast/start",
+      opts?.expandShuffle ? { name, expandShuffle: true } : { name },
+    ),
 
   lanBroadcastStatus: (jobId: string) =>
     getJson<LanBroadcastStatus>(`/api/lan/broadcast/status?jobId=${encodeURIComponent(jobId)}`),

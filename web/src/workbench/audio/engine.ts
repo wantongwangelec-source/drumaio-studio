@@ -85,14 +85,16 @@ export function playbackPosition(
   const { barIndex } = locateTimeCell(gridSec, starts, 1, barCells);
   const cells = barCells[barIndex];
   const duration = starts[barIndex + 1] - starts[barIndex];
-  const end = cellOffsetInBeats(cells, feel);
+  const end = cells / 4;
   const beat = Math.max(0, Math.min(end, (gridSec - starts[barIndex]) * end / duration));
   let cellIndex = Math.min(cells - 1, Math.floor(beat) * 4);
   while (cellIndex + 1 < cells && cellOffsetInBeats(cellIndex + 1, feel) <= beat + 1e-9) {
     cellIndex++;
   }
   const cellStart = cellOffsetInBeats(cellIndex, feel);
-  const cellFraction = Math.max(0, Math.min(1, (beat - cellStart) / cellStepBeats(cellIndex, feel)));
+  const cellEnd = Math.min(end, cellStart + cellStepBeats(cellIndex, feel));
+  const cellSpan = Math.max(1e-9, cellEnd - cellStart);
+  const cellFraction = Math.max(0, Math.min(1, (beat - cellStart) / cellSpan));
   return { barIndex, cellIndex, cellFraction };
 }
 
@@ -864,7 +866,7 @@ export class WorkbenchAudioEngine {
     const feel = song.grooveFeel ?? "straight";
     const from = auditionBar === null && insideLoop ? Math.max(0, Math.min(fromCell, barCells[bi] - 1)) : 0;
     const startSec = barStarts[bi] + (barStarts[bi + 1] - barStarts[bi]) *
-      cellOffsetInBeats(from, feel) / cellOffsetInBeats(barCells[bi], feel);
+      cellOffsetInBeats(from, feel) / (barCells[bi] / 4);
 
     practice.beforeStart?.();
     // Establish clocks strictly AFTER async decode completes
@@ -913,7 +915,7 @@ export class WorkbenchAudioEngine {
         // twelve cells fill its three quarter notes and its padding columns stay silent.
         const stepSec = barDur / cells[bi];
         const feel: GrooveFeel = s.grooveFeel === "shuffle-8" ? "shuffle-8" : "straight";
-        const beatSec = barDur / cellOffsetInBeats(cells[bi], feel);
+        const beatSec = barDur / (cells[bi] / 4);
         const [playBars, muteBars] = practice.gap ?? [1, 0];
         const practiceBar = bi - (loop?.[0] ?? 0) + (loop ? loopPass * (loop[1] - loop[0] + 1) : 0);
         if (practice.metronome && practiceBar % (playBars + muteBars) < playBars) {
@@ -935,7 +937,7 @@ export class WorkbenchAudioEngine {
           const hitSec = bStart + cellOffsetInBeats(ci, feel) * beatSec;
           if (hitSec <= this.lastScheduledSec || hitSec > horizon) continue;
           const when = this.startCtxTime + (hitSec - this.startGridSec) / this.rate;
-          const cellDurSec = cellStepBeats(ci, feel) * beatSec;
+          const cellDurSec = Math.min(Math.max(0, bEnd - hitSec), cellStepBeats(ci, feel) * beatSec);
           const globalSub = bi * s.cellsPerBar + ci;
           s.drums.forEach((drum, di) => {
             const st = (s.grid[di]?.[globalSub] ?? CELL_OFF) as CellState;

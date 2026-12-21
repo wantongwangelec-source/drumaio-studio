@@ -1,14 +1,20 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, Download } from "lucide-react";
+import type { GrooveFeel } from "../api/client";
 import { tPair, type Lang } from "../i18n";
 import { DEFAULT_EXPORT_FORMAT, EXPORT_FORMATS } from "./exportFormats";
+
+export interface ExportOptions {
+  expandShuffle?: boolean;
+}
 
 export interface SplitExportButtonProps {
   lang: Lang;
   disabled?: boolean;
   /** Format exported by the main (left) part. Defaults to the lossless DMO. */
   defaultFormat?: string;
-  onExport: (format: string) => void;
+  grooveFeel?: GrooveFeel;
+  onExport: (format: string, opts?: ExportOptions) => void;
 }
 
 /**
@@ -20,12 +26,20 @@ export const SplitExportButton: React.FC<SplitExportButtonProps> = ({
   lang,
   disabled = false,
   defaultFormat = DEFAULT_EXPORT_FORMAT,
+  grooveFeel = "straight",
   onExport,
 }) => {
   const [open, setOpen] = useState(false);
+  const [expandShuffle, setExpandShuffle] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const checkedRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (grooveFeel !== "shuffle-8" && expandShuffle) {
+      setExpandShuffle(false);
+    }
+  }, [grooveFeel, expandShuffle]);
 
   // Close on outside press and on Escape; return focus to the chevron.
   useEffect(() => {
@@ -120,7 +134,8 @@ export const SplitExportButton: React.FC<SplitExportButtonProps> = ({
               className="wb-split-btn-item"
               onClick={() => {
                 setOpen(false);
-                onExport(f.value);
+                if (expandShuffle) onExport(f.value, { expandShuffle: true });
+                else onExport(f.value);
               }}
             >
               <span className="wb-split-btn-check" aria-hidden="true">
@@ -129,6 +144,24 @@ export const SplitExportButton: React.FC<SplitExportButtonProps> = ({
               {f.label}
             </button>
           ))}
+          {grooveFeel === "shuffle-8" && (
+            <>
+              <div className="wb-context-divider" role="separator" />
+              <button
+                id="exportExpandShuffle"
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={expandShuffle}
+                className="wb-split-btn-item"
+                onClick={() => setExpandShuffle((v) => !v)}
+              >
+                <span className="wb-split-btn-check" aria-hidden="true">
+                  {expandShuffle ? "✓" : ""}
+                </span>
+                {tPair(lang, "展开 Shuffle 为连音（兼容导出）", "Expand shuffle to tuplets (compat)")}
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>

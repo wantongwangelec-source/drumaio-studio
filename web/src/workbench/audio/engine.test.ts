@@ -4,7 +4,7 @@ import {
   CELL_NORMAL, CELL_OFF, CELL_ROLL, type CellState,
 } from "../../drummer-shared/types/pattern";
 import type { SongPayload } from "../api/client";
-import { backingTrackTime, WorkbenchAudioEngine } from "./engine";
+import { backingTrackTime, playbackPosition, WorkbenchAudioEngine } from "./engine";
 
 function score(overrides: Partial<SongPayload> = {}): SongPayload {
   return {
@@ -756,5 +756,37 @@ it("falls back to AudioBufferSourceNode when pitch-preserved media element play(
   } finally {
     engine.stop();
     h.restoreUrls();
+  }
+});
+
+it("aligns odd-eighth (7/8) shuffle-8 playback timing and cursor to true 3.5 quarter-note bar length", async () => {
+  // 7/8 = 14 sixteenth cells = 3.5 quarter notes. At 120 BPM (0.5s per quarter), bar lasts 1.75s.
+  // Cell 12 (beat 3 sub 0) starts at 3.0q = 1.5s; cell 13 (beat 3 sub 1) starts at 3 + 1/3q = 5/3s.
+  const pos12 = playbackPosition(1.5, [0, 1.75], [14], "shuffle-8");
+  expect(pos12.barIndex).toBe(0);
+  expect(pos12.cellIndex).toBe(12);
+  expect(pos12.cellFraction).toBeCloseTo(0, 6);
+
+  const pos13 = playbackPosition(5 / 3, [0, 1.75], [14], "shuffle-8");
+  expect(pos13.barIndex).toBe(0);
+  expect(pos13.cellIndex).toBe(13);
+  expect(pos13.cellFraction).toBeCloseTo(0, 6);
+
+  const audio = audioHarness();
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 404 })));
+  const engine = new WorkbenchAudioEngine();
+  const row = Array<CellState>(14).fill(CELL_OFF);
+  row[12] = CELL_NORMAL;
+  row[13] = CELL_NORMAL;
+  try {
+    await engine.start(score({ meter: [7, 8], ts: 7, cellsPerBar: 14, bpm: 120, grooveFeel: "shuffle-8", grid: [row] }), 0, 12, vi.fn());
+    audio.clock.currentTime = 0.05;
+    audio.intervals[0]?.();
+    const times = audio.oscillators.map((n) => n.start.mock.calls[0][0] as number);
+    expect(times).toHaveLength(2);
+    // 1/3 of a quarter note at 120 BPM = 1/6 second (~0.1667s), not skewed by 3+2/3 denominator
+    expect(times[1] - times[0]).toBeCloseTo(1 / 6, 4);
+  } finally {
+    engine.stop();
   }
 });

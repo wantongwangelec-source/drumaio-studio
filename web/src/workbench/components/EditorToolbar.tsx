@@ -92,7 +92,7 @@ export interface EditorToolbarProps {
   onCycleTuplet?: () => void;
   onCycleDynamics?: () => void;
   /** Export in the given format (the split button's main part uses DMO). */
-  onExport: (format: string) => void;
+  onExport: (format: string, opts?: { expandShuffle?: boolean }) => void;
   onBroadcastLan?: () => void;
   onSave: () => void;
   dirty?: boolean;
@@ -719,7 +719,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
               onClick={onBroadcastLan}>
               <Share2 size={13} aria-hidden="true" />
             </Button>}
-            <SplitExportButton lang={lang} disabled={!hasSong} onExport={onExport} />
+            <SplitExportButton lang={lang} disabled={!hasSong} grooveFeel={grooveFeel} onExport={onExport} />
           </div>
         </div>
       </div>

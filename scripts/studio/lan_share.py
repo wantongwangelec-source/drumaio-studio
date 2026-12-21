@@ -954,10 +954,11 @@ class LanBroadcaster:
         exclude_token: str = "",
         peers_override: list[dict] | None = None,
         discovery_seconds: float = DISCOVERY_SECONDS,
+        expand_shuffle: bool = False,
     ) -> dict:
         from scripts import score_formats
 
-        zip_src = score_formats.export_score(studio, song_name, "zip")
+        zip_src = score_formats.export_score(studio, song_name, "zip", expand_shuffle=expand_shuffle)
         fd, raw_tmp = tempfile.mkstemp(prefix="drumaio-lan-send-", suffix=".zip")
         os.close(fd)
         zip_copy = Path(raw_tmp)

@@ -1401,7 +1401,7 @@ def detect_beats(name):
     return payload
 
 
-def build_zip(name, grid, total, bpm_override=None, offset_override=None, bar_bpm=None):
+def build_zip(name, grid, total, bpm_override=None, offset_override=None, bar_bpm=None, out_path=None):
     """Build an importable drummer .zip: pattern.json (corrected grid, CellState
     0-14 preserved, plus barTuplets/dynamics overlays) + embedded audio. bpm /
     playback offset come from the manual override if given, else the ADT beat
@@ -1419,6 +1419,12 @@ def build_zip(name, grid, total, bpm_override=None, offset_override=None, bar_bp
             offset_override = tempo.get("offsetMs", 0)
         if bar_bpm is None:
             bar_bpm = _bar_bpm(name)
+    elif tempo.get("source") == "manual":
+        # Honor saved manual offsetMs / bpm from annotated_grid.json on OMR and ADT songs too.
+        if offset_override is None and tempo.get("offsetMs") is not None:
+            offset_override = tempo["offsetMs"]
+        if bpm_override is None and tempo.get("bpm"):
+            bpm_override = tempo["bpm"]
     num = int(tempo.get("ts") or beats.get("time_signature_numerator") or 4)
     bpm = _round_bpm(bpm_override) if bpm_override else _round_bpm(beats.get("bpm") or 120.0)
     if offset_override is not None:
@@ -1538,7 +1544,7 @@ def build_zip(name, grid, total, bpm_override=None, offset_override=None, bar_bp
     metadata = json.loads(studio_meta.read_text(encoding="utf-8")) if studio_meta.exists() else {}
     metadata["score"] = json.loads((song_dir(name) / "annotated_grid.json").read_text(encoding="utf-8")) if (song_dir(name) / "annotated_grid.json").exists() else {}
     backup["pattern"]["documentData"] = metadata
-    out = song_dir(name) / f"{name}.dmo"
+    out = Path(out_path) if out_path is not None else song_dir(name) / f"{name}.dmo"
     write_document(out, backup, metadata)
     return out, {"bpm": bpm, "ts": num, "offsetMs": -fdb_ms,
                  "overrides": len(overrides), "source": beats.get("source"),
@@ -3516,7 +3522,12 @@ async def lan_broadcast_start(req: Request):
     studio = sys.modules[__name__]
     mgr = lan_share.get_manager(studio)
     try:
-        return mgr.broadcaster.start(studio, name, exclude_token=mgr.receiver.status().get("token", ""))
+        return mgr.broadcaster.start(
+            studio,
+            name,
+            exclude_token=mgr.receiver.status().get("token", ""),
+            expand_shuffle=bool(d.get("expandShuffle")),
+        )
     except FileNotFoundError as exc:
         return JSONResponse({"error": str(exc)}, status_code=404)
     except ValueError as exc:

@@ -73,7 +73,12 @@ def events_in_bar(data, bi, cpb):
             for drum, kind in hit.get('drums', {}).items():
                 if drum not in GM_PITCH:
                     raise ValueError('Unsupported tuplet drum')
-                events.append({'q': Fraction(start, 4) + Fraction(hit['slot'] * length, 4 * count), 'pitch': GM_PITCH[drum], 'kind': kind, 'grace': False})
+                events.append({
+                    'q': Fraction(start, 4) + Fraction(hit['slot'] * length, 4 * count),
+                    'pitch': GM_PITCH[drum],
+                    'kind': kind,
+                    'grace': drum in (hit.get('graceDrums') or ()),
+                })
     if len({(e['q'], e['pitch']) for e in events}) != len(events):
         raise ValueError('Duplicate simultaneous drum events')
     return sorted(events, key=lambda e: (e['q'], e['pitch']))
@@ -263,23 +268,52 @@ def refuse_lossy(data, song_dir, format):
         raise ValueError('Shuffle feel requires DMO or MIDI; refusing a lossy conversion / Shuffle 律动请使用 DMO 无损保存或导出 MIDI')
 
 
-def export_score(studio, name, format):
+def export_score(studio, name, format, *, expand_shuffle=False):
     if format not in FORMATS:
         raise ValueError('Unsupported output format')
     data, bpm, ts, cpb = load_score(studio.song_dir(name))
-    if format == 'dmo':
-        return studio.build_zip(name, data['grid'], data['total'], bpm_override=bpm, bar_bpm=data.get('barBpm'))[0]
-    path = studio.song_dir(name) / (name + '.' + format)
+    orig_grid = data['grid']
     from scripts.omr_studio_import import atomic_write
-    if format in {'zip', 'json'}:
-        from document import read_document
-        backup, _ = read_document(export_score(studio, name, 'dmo').read_bytes(), True)
-        payload = json.dumps(backup, ensure_ascii=False).encode()
-        if format == 'zip':
-            out = io.BytesIO()
-            with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z: z.writestr('pattern.json', payload)
-            payload = out.getvalue()
-        atomic_write(path, payload); return path
+    if expand_shuffle:
+        from studio.shuffle_expand import expand_shuffle_backup, expand_shuffle_score
+        data = expand_shuffle_score(data, cpb)
+        path = studio.song_dir(name) / (name + '.compat.' + format)
+        if format in {'dmo', 'zip', 'json'}:
+            from document import read_document, write_document
+            with tempfile.TemporaryDirectory(prefix='score-compat-') as td:
+                tmp_dmo = Path(td) / (name + '.dmo')
+                studio.build_zip(name, orig_grid, data['total'],
+                                 bpm_override=bpm, bar_bpm=data.get('barBpm'), out_path=tmp_dmo)
+                backup, metadata = read_document(tmp_dmo.read_bytes(), True)
+            backup = expand_shuffle_backup(backup)
+            if isinstance(metadata, dict) and isinstance(metadata.get('score'), dict):
+                score_meta = dict(metadata['score'])
+                score_meta['grid'] = data['grid']
+                score_meta['grooveFeel'] = 'straight'
+                score_meta['bars'] = data['bars']
+                metadata = {**metadata, 'score': score_meta}
+                backup.setdefault('pattern', {})['documentData'] = metadata
+            if format == 'dmo':
+                write_document(path, backup, metadata); return path
+            payload = json.dumps(backup, ensure_ascii=False).encode()
+            if format == 'zip':
+                out = io.BytesIO()
+                with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z: z.writestr('pattern.json', payload)
+                payload = out.getvalue()
+            atomic_write(path, payload); return path
+    else:
+        if format == 'dmo':
+            return studio.build_zip(name, data['grid'], data['total'], bpm_override=bpm, bar_bpm=data.get('barBpm'))[0]
+        path = studio.song_dir(name) / (name + '.' + format)
+        if format in {'zip', 'json'}:
+            from document import read_document
+            backup, _ = read_document(export_score(studio, name, 'dmo').read_bytes(), True)
+            payload = json.dumps(backup, ensure_ascii=False).encode()
+            if format == 'zip':
+                out = io.BytesIO()
+                with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z: z.writestr('pattern.json', payload)
+                payload = out.getvalue()
+            atomic_write(path, payload); return path
     from scripts.performance import song_performance
     refuse_lossy(data, song_dir=studio.song_dir(name), format=format)
     if format == 'mid':

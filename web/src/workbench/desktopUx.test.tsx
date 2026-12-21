@@ -42,6 +42,7 @@ import { LibrarySidebar } from "./components/LibrarySidebar";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { TopBar } from "./components/TopBar";
 import { DrumSoundsModal, SettingsModal } from "./components/modals/WorkbenchModals";
+import { PerformanceScoreHeader } from "./components/modals/PerformanceScore";
 import { WheelSelect } from "./components/WheelSelect";
 import { tr } from "./i18n";
 import { PortalContainerProvider } from "./ui";
@@ -1858,6 +1859,59 @@ describe("Home hub, header trimming & export split button", () => {
     expect(onExport).toHaveBeenLastCalledWith("mid");
   });
 
+  it("shows a shuffle compatibility expansion toggle in the export menu only for shuffle-8 scores", () => {
+    const onExport = vi.fn();
+    const straight = renderToolbar({ onExport, grooveFeel: "straight" });
+    fireEvent.click(straight.container.querySelector("#convertScoreMenuBtn") as HTMLButtonElement);
+    expect(straight.container.querySelector("#exportExpandShuffle")).toBeNull();
+    straight.unmount();
+
+    const { container } = renderToolbar({ onExport, grooveFeel: "shuffle-8" });
+    fireEvent.click(container.querySelector("#convertScoreMenuBtn") as HTMLButtonElement);
+    const toggle = container.querySelector("#exportExpandShuffle") as HTMLButtonElement;
+    expect(toggle).toBeInTheDocument();
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    const zipItem = container.querySelector('[role="menuitemradio"][data-format="zip"]') as HTMLButtonElement;
+    fireEvent.click(zipItem);
+    expect(onExport).toHaveBeenLastCalledWith("zip", { expandShuffle: true });
+  });
+
+  it("renders a Shuffle feel cue in PerformanceScoreHeader only when grooveFeel is shuffle-8", () => {
+    const baseSong = {
+      name: "Demo",
+      drums: ["Kick"],
+      grid: [Array<CellState>(16).fill(CELL_OFF)],
+      total: 1,
+      meter: [4, 4] as [number, number],
+      ts: 4,
+      cellsPerBar: 16,
+      bpm: 92,
+      offsetMs: 0,
+      barBpm: {},
+      bars: [{ bar: 1, imgBar: 0, img: false, mr: 0, ins: false, tuplets: [] }],
+      dynamics: [],
+      systemBreaks: [],
+      hasAudio: false,
+      hasVideo: false,
+      hasFullScore: false,
+      warnings: [],
+      scoreTitle: "Demo",
+      subtitle: "",
+      author: "Drumaio",
+    };
+    const { container, rerender } = render(
+      <PerformanceScoreHeader song={{ ...baseSong, grooveFeel: "straight" }} legend={[]} lang="zh" />,
+    );
+    expect(container.querySelector(".wb-score-feel")).toBeNull();
+
+    rerender(
+      <PerformanceScoreHeader song={{ ...baseSong, grooveFeel: "shuffle-8" }} legend={[]} lang="zh" />,
+    );
+    expect(container.querySelector(".wb-score-feel")).toHaveTextContent("Shuffle");
+  });
+
   it("places Offset (ms) before the volume sliders inside a right-aligned mix group", () => {
     const { container } = renderToolbar();
     const offset = container.querySelector("#offIn")!.closest(".wb-field") as HTMLElement;
@@ -2997,6 +3051,131 @@ describe("Home hub, header trimming & export split button", () => {
     await waitFor(() => expect(calls.filter((url) => url === "/api/lan/broadcast/cancel")).toHaveLength(1));
     expect(document.querySelector("#lanBroadcastModal")).toBeNull();
   });
+
+  it("lets users choose Drummer compatibility tuplet expansion before LAN-broadcasting a shuffle-8 score", async () => {
+    const startPayloads: Array<Record<string, unknown>> = [];
+    const shuffleSong = {
+      name: "SwingLan",
+      drums: ["Kick", "Hi-Hat Closed"],
+      grid: [
+        [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      ],
+      total: 1,
+      ts: 4,
+      timeSignature: [4, 4],
+      cellsPerBar: 16,
+      bpm: 96,
+      offsetMs: 0,
+      grooveFeel: "shuffle-8",
+      barBpm: {},
+      bars: [{ bar: 1, imgBar: 0, img: false, mr: 0, ins: false, tuplets: [] }],
+      dynamics: [],
+      systemBreaks: [],
+      hasAudio: false,
+      hasVideo: false,
+      hasFullScore: false,
+      warnings: [],
+      scoreTitle: "SwingLan",
+      subtitle: "",
+      author: "Drumaio",
+      source: "score",
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/api/videos") {
+          return Response.json([{ name: "SwingLan", total: 1, bpm: 96, ts: 4, hasAudio: false, source: "score" }]);
+        }
+        if (url.startsWith("/api/song?")) {
+          return Response.json({
+            ...shuffleSong,
+            tempo: { bpm: 96, offsetMs: 0 },
+          });
+        }
+        if (url.startsWith("/api/grid?")) {
+          return Response.json({
+            grid: shuffleSong.grid,
+            total: 1,
+            drums: shuffleSong.drums,
+            cellsPerBar: 16,
+            source: "score",
+            bars: [{ bar: 1, grid: shuffleSong.grid, tuplets: [] }],
+          });
+        }
+        if (url === "/api/lan/broadcast/start") {
+          startPayloads.push(JSON.parse(String(init?.body || "{}")));
+          return Response.json({ jobId: "bc-swing", state: "done", peers: [], sent: 1, failed: 0, error: null });
+        }
+        return Response.json({ ok: true });
+      }),
+    );
+
+    const { container, findByRole } = render(<App />);
+    await waitFor(() => expect(container.querySelector(".wb-song-item")).toBeInTheDocument());
+    fireEvent.click(container.querySelector(".wb-song-item")!);
+    await waitFor(() => expect(container.querySelectorAll(".wb-bar-card")).toHaveLength(1));
+
+    fireEvent.click(container.querySelector("#broadcastLanBtn")!);
+    const modal = await findByRole("dialog", { name: /发送到局域网设备|Send to LAN Devices/ });
+    const compatCheck = modal.querySelector("#lanExpandShuffle") as HTMLInputElement;
+    expect(compatCheck).toBeInTheDocument();
+    expect(compatCheck.checked).toBe(true);
+    // Must wait for explicit send on shuffle-8 scores
+    expect(startPayloads).toHaveLength(0);
+
+    const sendBtn = modal.querySelector("#lanBroadcastSendBtn") as HTMLButtonElement;
+    expect(sendBtn).toBeInTheDocument();
+    fireEvent.click(sendBtn);
+
+    await waitFor(() => expect(startPayloads).toHaveLength(1));
+    expect(startPayloads[0]).toEqual({ name: "SwingLan", expandShuffle: true });
+    // Auto-closes the dialog after a clean send finishes and reports confirmation in status bar
+    await waitFor(() => expect(document.querySelector("#lanBroadcastModal")).toBeNull(), { timeout: 2500 });
+    expect(container.querySelector(".wb-hud-status")).toHaveTextContent(/SwingLan/);
+  });
+
+  it("keeps the LAN broadcast dialog open when no device received the score or a transfer failed", async () => {
+    const song = makeSongFixture();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/api/videos") {
+          return Response.json([{ name: song.name, total: 1, bpm: 120, ts: 4, hasAudio: false, source: "score" }]);
+        }
+        if (url.startsWith("/api/song?")) {
+          return Response.json({ ...song, tempo: { bpm: 120, offsetMs: 0 } });
+        }
+        if (url.startsWith("/api/grid?")) {
+          return Response.json({
+            grid: song.grid,
+            total: 1,
+            drums: song.drums,
+            cellsPerBar: 16,
+            source: "score",
+            bars: [{ bar: 1, grid: song.grid, tuplets: [] }],
+          });
+        }
+        if (url === "/api/lan/broadcast/start") {
+          return Response.json({ jobId: "bc-fail", state: "done", peers: [], sent: 1, failed: 1, error: null });
+        }
+        return Response.json({ ok: true });
+      }),
+    );
+
+    const { container } = render(<App />);
+    await waitFor(() => expect(container.querySelector(".wb-song-item")).toBeInTheDocument());
+    fireEvent.click(container.querySelector(".wb-song-item")!);
+    await waitFor(() => expect(container.querySelectorAll(".wb-bar-card")).toHaveLength(song.total));
+
+    fireEvent.click(container.querySelector("#broadcastLanBtn")!);
+    await waitFor(() => expect(document.querySelector("#lanBroadcastModal")).toHaveTextContent(/未完成 1|1 failed/i));
+    await new Promise((r) => setTimeout(r, 1150));
+    expect(document.querySelector("#lanBroadcastModal")).toBeInTheDocument();
+  });
 });
 
 describe("Save button state", () => {
@@ -3562,6 +3741,160 @@ describe("Marquee & selection blank-area dismiss", () => {
     expect(
       container.querySelector(`.grid-cell[data-bar-idx="0"][data-drum-idx="${snareRow}"][data-cell-idx="0"]`),
     ).toHaveAttribute("data-state", "3");
+  });
+
+  it("opens the tuplet slot menu even inside a marquee and subdivides a 3-tuplet slot into double 6-tuplet hits", async () => {
+    localStorage.clear();
+    localStorage.setItem("drumaio.onboardingCompleted", "1");
+    const songFixture = makeSongFixture();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("/api/videos")) {
+          return Response.json({ videos: [{ name: songFixture.name, bars: songFixture.total, annotated: true }] });
+        }
+        if (url.startsWith("/api/song")) {
+          return Response.json(songFixture);
+        }
+        return Response.json({ ok: true });
+      }),
+    );
+
+    const { container } = render(<App />);
+    const songItem = await waitFor(() => {
+      const el = container.querySelector(".wb-song-item");
+      expect(el).toBeInTheDocument();
+      return el!;
+    });
+    fireEvent.click(songItem);
+    await waitFor(() => expect(container.querySelectorAll(".grid-cell").length).toBeGreaterThan(0));
+
+    // Select beat 0 on Snare and create a 3-tuplet (keeping marquee active!)
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    const marqueeBar = await waitFor(() => {
+      const el = container.querySelector("#marqueeActionBar");
+      expect(el).toBeInTheDocument();
+      return el!;
+    });
+    fireEvent.click(marqueeBar.querySelector('[data-action="tuplet3"]')!);
+    const slots = () => container.querySelectorAll<HTMLElement>(".tuplet-row-overlay .tuplet-slot");
+    await waitFor(() => expect(slots()).toHaveLength(3));
+
+    // Right-click slot 0 while marquee is STILL active -> must show tuplet slot menu, NOT straight-grid batch menu
+    fireEvent.contextMenu(slots()[0], { clientX: 100, clientY: 140 });
+    const menu = await waitFor(() => {
+      const el = container.querySelector(".wb-context-menu");
+      expect(el).toBeInTheDocument();
+      return el!;
+    });
+    expect(within(menu as HTMLElement).getByText(/倚音|Grace|Flam/i)).toBeInTheDocument();
+    expect(within(menu as HTMLElement).queryByText(/框选设为双 32 分|Selection -> Double 32nd/i)).toBeNull();
+    fireEvent.click(within(menu as HTMLElement).getByText(/倚音|Grace|Flam/i));
+    await waitFor(() => expect(slots()[0]).toHaveClass("grace"));
+
+    // Split slot 1 into double 6-tuplet hits (3→6) while preserving slot 0 flam
+    fireEvent.contextMenu(slots()[1], { clientX: 130, clientY: 140 });
+    const menuSplit = await waitFor(() => {
+      const el = container.querySelector(".wb-context-menu");
+      expect(el).toBeInTheDocument();
+      return el!;
+    });
+    fireEvent.click(within(menuSplit as HTMLElement).getByText(/拆分为双击 \(3→6\)|Split Double \(3→6\)/));
+    await waitFor(() => expect(slots()).toHaveLength(6));
+    expect(slots()[0]).toHaveClass("grace");
+    expect(slots()[2]).toHaveClass("active");
+    expect(slots()[3]).toHaveClass("active");
+
+    // Switching to 7-tuplet disables further ×2 subdivision (max 12)
+    fireEvent.contextMenu(slots()[0], { clientX: 130, clientY: 140 });
+    const menuToSeven = await waitFor(() => {
+      const el = container.querySelector(".wb-context-menu");
+      expect(el).toBeInTheDocument();
+      return el!;
+    });
+    fireEvent.click(within(menuToSeven as HTMLElement).getByText(/7 连音|7-Tuplet/));
+    await waitFor(() => expect(slots()).toHaveLength(7));
+    fireEvent.contextMenu(slots()[0], { clientX: 130, clientY: 140 });
+    const menuSeven = await waitFor(() => {
+      const el = container.querySelector(".wb-context-menu");
+      expect(el).toBeInTheDocument();
+      return el!;
+    });
+    const maxHint = within(menuSeven as HTMLElement).getByText(/上限 12 连音|max 12-tuplet/i).closest("button");
+    expect(maxHint).toBeDisabled();
+  });
+
+  it("restores triplet slot 2 to cell 2 in shuffle-8 mode and collapses compatible tuplets via Command Palette", async () => {
+    localStorage.clear();
+    localStorage.setItem("drumaio.onboardingCompleted", "1");
+    const songFixture = makeSongFixture();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("/api/videos")) {
+          return Response.json({ videos: [{ name: songFixture.name, bars: songFixture.total, annotated: true }] });
+        }
+        if (url.startsWith("/api/song")) {
+          return Response.json(songFixture);
+        }
+        return Response.json({ ok: true });
+      }),
+    );
+
+    const { container, baseElement } = render(<App />);
+    const songItem = await waitFor(() => {
+      const el = container.querySelector(".wb-song-item");
+      expect(el).toBeInTheDocument();
+      return el!;
+    });
+    fireEvent.click(songItem);
+    await waitFor(() => expect(container.querySelectorAll(".grid-cell").length).toBeGreaterThan(0));
+
+    // Create a 3-tuplet on Snare (row 0), beat 0, and activate slot 2 (2/3 beat)
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    const marqueeBar = await waitFor(() => {
+      const el = container.querySelector("#marqueeActionBar");
+      expect(el).toBeInTheDocument();
+      return el!;
+    });
+    fireEvent.click(marqueeBar.querySelector('[data-action="tuplet3"]')!);
+    const slots = () => container.querySelectorAll<HTMLElement>(".tuplet-row-overlay .tuplet-slot");
+    await waitFor(() => expect(slots()).toHaveLength(3));
+    fireEvent.click(slots()[2]);
+    await waitFor(() => expect(slots()[2]).toHaveClass("active"));
+
+    // Run Ctrl+K -> Collapse Compatible Tuplets to Shuffle
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    await waitFor(() => expect(baseElement.querySelector("#commandPalette")).toBeInTheDocument());
+    const collapseBtn = within(baseElement.querySelector("#commandPalette") as HTMLElement)
+      .getByText(/折叠为 Shuffle|Collapse Compatible Tuplets to Shuffle/i)
+      .closest("button")!;
+    fireEvent.click(collapseBtn);
+
+    await waitFor(() => expect(slots()).toHaveLength(0));
+    expect((container.querySelector("#grooveFeel") as HTMLSelectElement).value).toBe("shuffle-8");
+    // slot 2 MUST land on cell 2 (2/3 beat), NOT cell 3 (5/6 beat)!
+    expect(container.querySelector('.grid-cell[data-bar-idx="0"][data-drum-idx="0"][data-cell-idx="2"]')).toHaveAttribute("data-state", "1");
+    expect(container.querySelector('.grid-cell[data-bar-idx="0"][data-drum-idx="0"][data-cell-idx="3"]')).toHaveAttribute("data-state", "0");
+
+    // Undo restores the 3-tuplet and straight feel cleanly; switching to Shuffle and removing restores to cell 2 too!
+    fireEvent.click(container.querySelector("#undoEdit")!);
+    await waitFor(() => expect(slots()).toHaveLength(3));
+    fireEvent.change(container.querySelector("#grooveFeel") as HTMLSelectElement, { target: { value: "shuffle-8" } });
+    fireEvent.contextMenu(slots()[2], { clientX: 140, clientY: 160 });
+    const menu = await waitFor(() => container.querySelector(".wb-context-menu") as HTMLElement);
+    fireEvent.click(within(menu).getByText(/取消连音|Remove Tuplet/i));
+    await waitFor(() => expect(slots()).toHaveLength(0));
+    expect(container.querySelector('.grid-cell[data-bar-idx="0"][data-drum-idx="0"][data-cell-idx="2"]')).toHaveAttribute("data-state", "1");
+    expect(container.querySelector('.grid-cell[data-bar-idx="0"][data-drum-idx="0"][data-cell-idx="3"]')).toHaveAttribute("data-state", "0");
   });
 
   it("keeps URL fetch row on top above divider and supports unified intake (image->AI, MIDI conflict, drop audio, unsupported error)", async () => {

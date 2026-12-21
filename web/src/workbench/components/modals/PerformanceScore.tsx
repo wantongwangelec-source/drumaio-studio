@@ -46,7 +46,10 @@ export function PerformanceScoreHeader({ song, legend, lang, onMetadataChange }:
       ? <ScoreMetadataInput name={tPair(lang, "副标题", "Subtitle")} field="subtitle" value={song.subtitle} onChange={onMetadataChange} />
       : song.subtitle}</p>
     <div className="wb-score-meta">
-      <span className="wb-score-tempo"><span>♩</span> = {song.bpm}</span>
+      <span className="wb-score-tempo">
+        <span>♩</span> = {song.bpm}
+        {song.grooveFeel === "shuffle-8" && <span className="wb-score-feel">Shuffle</span>}
+      </span>
       {legend.length > 0 && <div className="wb-score-legend">
         <div ref={legendHost} aria-hidden="true" />
         <div className="wb-score-legend-labels">

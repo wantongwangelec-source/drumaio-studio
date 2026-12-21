@@ -91,6 +91,15 @@ import {
   toggleGhostPreserving32,
 } from "./workbench/editor/keyboard";
 import {
+  scaleTupletExact,
+  subdivideTupletSlot,
+  type TupletSubdivideMode,
+} from "./workbench/editor/tupletSubdivide";
+import {
+  collapseSongTupletsToShuffle,
+  tryCollapseTupletToShuffle,
+} from "./workbench/editor/shuffleCollapse";
+import {
   DRUMMER_LANGUAGE_OPTIONS,
   isValidLanguagePreference,
   languageTag,
@@ -521,6 +530,8 @@ export const App: React.FC = () => {
   const [lanResponding, setLanResponding] = useState(false);
   const [lanSendError, setLanSendError] = useState("");
   const [lanBroadcast, setLanBroadcast] = useState<LanBroadcastStatus | null>(null);
+  const [lanExpandShuffle, setLanExpandShuffle] = useState(true);
+  const [lanSendStarted, setLanSendStarted] = useState(false);
   const lanReceiverQueue = useRef(Promise.resolve());
   const lanBroadcasterQueue = useRef(Promise.resolve());
   const handledLanImportsRef = useRef<Set<string>>(new Set());
@@ -1380,8 +1391,26 @@ export const App: React.FC = () => {
     };
   }, [showLanReceive]);
 
+  const lanSendNeedsConfirm = Boolean(lanSendSong && song?.grooveFeel === "shuffle-8");
+
   useEffect(() => {
-    if (!lanSendSong) return;
+    if (!lanSendSong) {
+      setLanSendStarted(false);
+      setLanSendError("");
+      setLanBroadcast(null);
+      return;
+    }
+    if (songRef.current?.grooveFeel === "shuffle-8") {
+      setLanExpandShuffle(true);
+      setLanSendStarted(false);
+    } else {
+      setLanExpandShuffle(false);
+      setLanSendStarted(true);
+    }
+  }, [lanSendSong]);
+
+  useEffect(() => {
+    if (!lanSendSong || !lanSendStarted) return;
     setLanSendError("");
     let cancelled = false;
     let polling = false;
@@ -1409,7 +1438,10 @@ export const App: React.FC = () => {
     const start = lanBroadcasterQueue.current.then(async () => {
       if (cancelled) return;
       try {
-        const st = await studioApi.lanBroadcastStart(lanSendSong);
+        const st = await studioApi.lanBroadcastStart(
+          lanSendSong,
+          lanExpandShuffle ? { expandShuffle: true } : undefined,
+        );
         if (st.state === "searching" || st.state === "sending") jobId = st.jobId;
         if (cancelled) return;
         setLanBroadcast(st);
@@ -1438,7 +1470,24 @@ export const App: React.FC = () => {
       if (!cancelled) stopBroadcast();
       setLanBroadcast(null);
     };
-  }, [lanSendSong]);
+  }, [lanSendSong, lanSendStarted, lanExpandShuffle]);
+
+  useEffect(() => {
+    if (!lanSendSong || !lanBroadcast) return;
+    if (lanBroadcast.state !== "done" || lanBroadcast.failed > 0 || lanBroadcast.sent <= 0) return;
+    const sentCount = lanBroadcast.sent;
+    const timer = window.setTimeout(() => {
+      setStatusText(
+        tPair(
+          lang,
+          `已发送「${lanSendSong}」到 ${sentCount} 台局域网设备`,
+          `Sent "${lanSendSong}" to ${sentCount} LAN device(s)`,
+        ),
+      );
+      setLanShare(null);
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [lang, lanBroadcast, lanSendSong, setStatusText]);
 
   const mutateSong = useCallback(
     (updater: (prev: SongPayload) => SongPayload, pushHistory = true) => {
@@ -1618,8 +1667,28 @@ export const App: React.FC = () => {
   );
 
   const restoreTupletsToGrid = useCallback(
-    (grid: CellState[][], drums: string[], barIdx: number, tupletsToRestore: PatternTuplet[], cpb: number) => {
+    (
+      grid: CellState[][],
+      drums: string[],
+      barIdx: number,
+      tupletsToRestore: PatternTuplet[],
+      cpb: number,
+      grooveFeel?: GrooveFeel,
+      barSticking?: Record<string, string>,
+    ) => {
       for (const tp of tupletsToRestore) {
+        if (grooveFeel === "shuffle-8") {
+          const plan = tryCollapseTupletToShuffle(tp, grid, drums, barIdx, cpb, barSticking);
+          if (plan) {
+            for (const w of plan.gridWrites) {
+              grid[w.di][w.cellIdx] = w.state;
+            }
+            if (barSticking) {
+              Object.assign(barSticking, plan.stickingWrites);
+            }
+            continue;
+          }
+        }
         const r = tupletRangeOf(tp, cpb);
         if (!r || tp.count < 2) continue;
         for (const hit of tp.hits || []) {
@@ -1645,10 +1714,20 @@ export const App: React.FC = () => {
         const r = tupletRangeOf(target, prev.cellsPerBar);
         if (!r) return prev;
         const nextGrid = prev.grid.map((row) => [...row]);
+        const nextSticking: Record<string, string> = { ...(prev.bars[barIdx]?.sticking || {}) };
         const filtered = existing.filter((_, idx) => idx !== tupletIdx);
-        restoreTupletsToGrid(nextGrid, prev.drums, barIdx, [target], prev.cellsPerBar);
+        restoreTupletsToGrid(nextGrid, prev.drums, barIdx, [target], prev.cellsPerBar, prev.grooveFeel, nextSticking);
 
-        if (nextCount >= 2) {
+        if (nextCount >= 2 && nextCount <= 12 && nextCount % target.count === 0) {
+          filtered.push(scaleTupletExact(target, nextCount));
+          for (const drum of prev.drums) {
+            if (target.rows?.length && !target.rows.includes(drum)) continue;
+            const di = prev.drums.indexOf(drum);
+            for (let c = r.start; c < r.start + r.len; c++) {
+              nextGrid[di][barIdx * prev.cellsPerBar + c] = CELL_OFF;
+            }
+          }
+        } else if (nextCount >= 2) {
           const migrated = migrateRangeGridToTuplet(
             nextGrid,
             prev.drums,
@@ -1668,11 +1747,89 @@ export const App: React.FC = () => {
           filtered.push(migrated);
         }
         filtered.sort((a, b) => a.start - b.start);
-        const nextBars = prev.bars.map((b, bi) => (bi === barIdx ? { ...b, tuplets: filtered } : b));
+        const nextBars = prev.bars.map((b, bi) => {
+          if (bi !== barIdx) return b;
+          const updated = { ...b, tuplets: filtered };
+          if (nextCount < 2 && Object.keys(nextSticking).length > 0) updated.sticking = nextSticking;
+          return updated;
+        });
         return { ...prev, grid: nextGrid, bars: nextBars };
       });
     },
     [mutateSong, restoreTupletsToGrid],
+  );
+
+  const handleCollapseSingleTupletToShuffle = useCallback(
+    (barIdx: number, tupletIdx: number) => {
+      mutateSong((prev) => {
+        const existing = prev.bars[barIdx]?.tuplets || [];
+        const target = existing[tupletIdx];
+        if (!target) return prev;
+        const nextGrid = prev.grid.map((row) => [...row]);
+        const nextSticking: Record<string, string> = { ...(prev.bars[barIdx]?.sticking || {}) };
+        const plan = tryCollapseTupletToShuffle(target, nextGrid, prev.drums, barIdx, prev.cellsPerBar, nextSticking);
+        if (!plan) return prev;
+        for (const w of plan.gridWrites) {
+          nextGrid[w.di][w.cellIdx] = w.state;
+        }
+        Object.assign(nextSticking, plan.stickingWrites);
+        const filtered = existing.filter((_, idx) => idx !== tupletIdx);
+        const nextBars = prev.bars.map((b, bi) => {
+          if (bi !== barIdx) return b;
+          const updated = { ...b, tuplets: filtered };
+          if (Object.keys(nextSticking).length > 0) updated.sticking = nextSticking;
+          else delete updated.sticking;
+          return updated;
+        });
+        return { ...prev, grooveFeel: "shuffle-8", grid: nextGrid, bars: nextBars };
+      });
+    },
+    [mutateSong],
+  );
+
+  const handleCollapseSongToShuffle = useCallback(() => {
+    const cur = songRef.current;
+    if (!cur) return;
+    const result = collapseSongTupletsToShuffle(cur);
+    if (result.collapsed === 0 && cur.grooveFeel === "shuffle-8") {
+      setStatusText(
+        tPair(
+          lang,
+          result.kept > 0
+            ? `没有可折叠的连音（保留 ${result.kept} 个无法精确映射的连音）`
+            : "当前谱面没有连音",
+          result.kept > 0
+            ? `No collapsible tuplets (kept ${result.kept} incompatible tuplet(s))`
+            : "No tuplets in the current score",
+        ),
+      );
+      return;
+    }
+    mutateSong(() => result.song);
+    setStatusText(
+      tPair(
+        lang,
+        `已无损折叠 ${result.collapsed} 个连音为 Shuffle${result.kept > 0 ? `（保留 ${result.kept} 个无法精确映射的连音）` : ""}`,
+        `Collapsed ${result.collapsed} tuplet(s) to Shuffle${result.kept > 0 ? ` (kept ${result.kept} incompatible)` : ""}`,
+      ),
+    );
+  }, [lang, mutateSong, setStatusText]);
+
+  const handleTupletSubdivide = useCallback(
+    (barIdx: number, tupletIdx: number, slot: number, drum: string, mode: TupletSubdivideMode) => {
+      mutateSong((prev) => {
+        const existing = prev.bars[barIdx]?.tuplets || [];
+        const target = existing[tupletIdx];
+        if (!target || target.count < 2 || target.count > 6) return prev;
+        const nextTuplet = subdivideTupletSlot(target, slot, drum, mode);
+        const nextTuplets = existing
+          .map((t, idx) => (idx === tupletIdx ? nextTuplet : t))
+          .sort((a, b) => a.start - b.start);
+        const nextBars = prev.bars.map((b, bi) => (bi === barIdx ? { ...b, tuplets: nextTuplets } : b));
+        return { ...prev, bars: nextBars };
+      });
+    },
+    [mutateSong],
   );
 
   const applyTupletSelection = useCallback(
@@ -1761,6 +1918,7 @@ export const App: React.FC = () => {
       }
       mutateSong((prev) => {
         const nextGrid = prev.grid.map((r) => [...r]);
+        const nextSticking: Record<string, string> = { ...(prev.bars[barIdx]?.sticking || {}) };
         const prevTuplets = prev.bars[barIdx]?.tuplets || [];
         const removed: PatternTuplet[] = [];
         const filtered = prevTuplets.filter((t) => {
@@ -1770,7 +1928,7 @@ export const App: React.FC = () => {
           return !overlaps;
         });
 
-        restoreTupletsToGrid(nextGrid, prev.drums, barIdx, removed, prev.cellsPerBar);
+        restoreTupletsToGrid(nextGrid, prev.drums, barIdx, removed, prev.cellsPerBar, prev.grooveFeel, nextSticking);
 
         if (nextCount > 0) {
           const migrated = migrateRangeGridToTuplet(
@@ -1792,7 +1950,12 @@ export const App: React.FC = () => {
           filtered.push(migrated);
         }
         filtered.sort((a, b) => a.start - b.start);
-        const nextBars = prev.bars.map((b, bi) => (bi === barIdx ? { ...b, tuplets: filtered } : b));
+        const nextBars = prev.bars.map((b, bi) => {
+          if (bi !== barIdx) return b;
+          const updated = { ...b, tuplets: filtered };
+          if (nextCount === 0 && Object.keys(nextSticking).length > 0) updated.sticking = nextSticking;
+          return updated;
+        });
         return { ...prev, grid: nextGrid, bars: nextBars };
       });
     },
@@ -2959,7 +3122,7 @@ export const App: React.FC = () => {
   );
 
   const handleConvertExport = useCallback(
-    async (format: string) => {
+    async (format: string, opts?: { expandShuffle?: boolean }) => {
       const cur = songRef.current;
       if (!cur) return;
       if (isTutorialDemoSong(cur)) {
@@ -2970,7 +3133,7 @@ export const App: React.FC = () => {
       if (!saved) return;
       setBusyCount((c) => c + 1);
       try {
-        const { blob, filename } = await studioApi.convertDownload(cur.name, format);
+        const { blob, filename } = await studioApi.convertDownload(cur.name, format, opts);
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
@@ -3511,20 +3674,6 @@ export const App: React.FC = () => {
 
       setSelectedCell({ bar: bi, drum: di, cell: ci });
 
-      const activeMarquee = marqueeRef.current;
-      const inMarquee =
-        activeMarquee &&
-        activeMarquee.barIndex === bi &&
-        di >= activeMarquee.startDrum &&
-        di <= activeMarquee.endDrum &&
-        ci >= activeMarquee.startCell &&
-        ci <= activeMarquee.endCell;
-
-      if (inMarquee && activeMarquee) {
-        openCellContextMenu(bi, di, ci, e);
-        return;
-      }
-
       const hit = tuplet.hits?.find((h) => h.slot === slot);
       const kind = (hit?.drums?.[drum] ?? 0) as TupletHitKind | 0;
       const isGrace = kind === 1 && Boolean(hit?.graceDrums?.includes(drum));
@@ -3588,6 +3737,32 @@ export const App: React.FC = () => {
         }
       }
 
+      items.push({ id: "tp-div-subdivide", label: "", divider: true });
+      if (tuplet.count <= 6) {
+        const ratio = `${tuplet.count}→${tuplet.count * 2}`;
+        items.push({
+          id: "tp-sub-double",
+          label: tPair(lang, `拆分为双击 (${ratio})`, `Split Double (${ratio})`),
+          onSelect: () => handleTupletSubdivide(bi, ti, slot, drum, "double"),
+        });
+        items.push({
+          id: "tp-sub-second",
+          label: tPair(lang, `移至后半 (${ratio})`, `Move to Second Half (${ratio})`),
+          onSelect: () => handleTupletSubdivide(bi, ti, slot, drum, "second"),
+        });
+        items.push({
+          id: "tp-sub-expand",
+          label: tPair(lang, `翻倍细分 (${ratio})`, `Double Tuplet Grid (${ratio})`),
+          onSelect: () => handleTupletSubdivide(bi, ti, slot, drum, "expand"),
+        });
+      } else {
+        items.push({
+          id: "tp-sub-max",
+          label: tPair(lang, "已达上限，无法再翻倍细分（上限 12 连音）", "Cannot double further (max 12-tuplet)"),
+          disabled: true,
+        });
+      }
+
       items.push({ id: "tp-div-group", label: "", divider: true });
       items.push({
         id: "tp-select-range",
@@ -3609,6 +3784,16 @@ export const App: React.FC = () => {
           onSelect: () => editTupletByIndex(bi, ti, tuplet.count === n ? 0 : n),
         });
       }
+      const canCollapseToShuffle = Boolean(
+        tryCollapseTupletToShuffle(tuplet, cur.grid, cur.drums, bi, cur.cellsPerBar, cur.bars[bi]?.sticking),
+      );
+      if (canCollapseToShuffle) {
+        items.push({
+          id: "tp-collapse-shuffle",
+          label: tPair(lang, "折叠为 Shuffle 格", "Collapse to Shuffle Grid"),
+          onSelect: () => handleCollapseSingleTupletToShuffle(bi, ti),
+        });
+      }
       items.push({
         id: "tp-remove",
         label: tPair(lang, "取消连音", "Remove Tuplet"),
@@ -3619,7 +3804,7 @@ export const App: React.FC = () => {
 
       setContextMenu({ x: e.clientX, y: e.clientY, items });
     },
-    [editTupletByIndex, handleTupletSlotChange, handleTupletSlotSticking, lang, openCellContextMenu],
+    [editTupletByIndex, handleCollapseSingleTupletToShuffle, handleTupletSlotChange, handleTupletSlotSticking, handleTupletSubdivide, lang],
   );
 
   const openDrumLabelContextMenu = useCallback(
@@ -4102,6 +4287,16 @@ export const App: React.FC = () => {
           if (songRef.current) void handleBroadcastLan();
         },
       },
+      {
+        id: "cmd-collapse-shuffle",
+        group: actGroup,
+        label: tPair(lang, "将兼容连音无损折叠为 Shuffle", "Collapse Compatible Tuplets to Shuffle"),
+        detail: song?.bars.some((b) => (b.tuplets?.length ?? 0) > 0)
+          ? tPair(lang, "3/6/12 连音 → Shuffle 格，其余保留", "3/6/12-tuplets -> Shuffle grid; others kept")
+          : tPair(lang, "当前谱面没有连音", "No tuplets in score"),
+        disabled: !song?.bars.some((b) => (b.tuplets?.length ?? 0) > 0),
+        run: handleCollapseSongToShuffle,
+      },
     ];
 
     // Everything above edits or views the open score. With no score open it would all be dead
@@ -4157,6 +4352,7 @@ export const App: React.FC = () => {
     duplicateBarIndex,
     handleBroadcastLan,
     handleCellChange,
+    handleCollapseSongToShuffle,
     handleCycleDynamics,
     handleCycleTuplet,
     handleSaveExportDmo,
@@ -4477,7 +4673,7 @@ export const App: React.FC = () => {
             }}
             onCycleTuplet={handleCycleTuplet}
             onCycleDynamics={handleCycleDynamics}
-            onExport={(format) => void handleConvertExport(format)}
+            onExport={(format, opts) => void handleConvertExport(format, opts)}
             onBroadcastLan={() => void handleBroadcastLan()}
             onSave={() => void handleSaveExportDmo()}
             dirty={dirty}
@@ -5181,14 +5377,53 @@ export const App: React.FC = () => {
           title={tPair(lang, "发送到局域网设备", "Send to LAN Devices")}
           closeLabel={tPair(lang, "关闭", "Close")}
           footer={
-            <Button onClick={() => setLanShare(null)}>
-              {lanBroadcastActive
-                ? tPair(lang, "取消发送", "Cancel")
-                : tPair(lang, "关闭", "Close")}
-            </Button>
+            <>
+              {lanSendNeedsConfirm && !lanSendStarted && (
+                <Button
+                  id="lanBroadcastSendBtn"
+                  variant="primary"
+                  onClick={() => {
+                    setLanSendError("");
+                    setLanSendStarted(true);
+                  }}
+                >
+                  {tPair(lang, "开始发送", "Start Send")}
+                </Button>
+              )}
+              <Button onClick={() => setLanShare(null)}>
+                {lanBroadcastActive
+                  ? tPair(lang, "取消发送", "Cancel")
+                  : tPair(lang, "关闭", "Close")}
+              </Button>
+            </>
           }
         >
-          {lanSendError ? <p className="wb-note is-error" role="alert">{lanSendError}</p>
+          {lanSendNeedsConfirm && !lanSendStarted ? (
+            <div className="wb-lan-compat-option">
+              <p className="wb-note">
+                {tPair(
+                  lang,
+                  "当前鼓谱使用 Shuffle 律动。旧版 Drummer 移动端暂不支持 grooveFeel，勾选下方选项可无损展开为连音副本发送（本地源谱保持不变）。",
+                  "This score uses Shuffle feel. Current Drummer mobile does not interpret grooveFeel yet; expand a lossless tuplet copy before sending (the local source score stays unchanged).",
+                )}
+              </p>
+              <label className="wb-check-row" htmlFor="lanExpandShuffle">
+                <input
+                  id="lanExpandShuffle"
+                  type="checkbox"
+                  checked={lanExpandShuffle}
+                  onChange={(e) => setLanExpandShuffle(e.target.checked)}
+                />
+                <span>
+                  {tPair(
+                    lang,
+                    "兼容旧版 Drummer（将 Shuffle 展开为连音）",
+                    "Compat mode for Drummer (expand shuffle to tuplets)",
+                  )}
+                </span>
+              </label>
+            </div>
+          ) : lanSendError ? <p className="wb-note is-error" role="alert">{lanSendError}</p>
             : !lanBroadcast ? <p className="wb-note" role="status">{tPair(lang, "正在准备发送…", "Preparing LAN transfer…")}</p>
             : <>
           <p className="wb-note">

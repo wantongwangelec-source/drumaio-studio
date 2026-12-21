@@ -109,7 +109,7 @@ export async function recordScoreVideo(options: {
     const starts = computeBarStarts(song.total, song.bpm, song.barBpm, song.ts, cells);
     const feel = song.grooveFeel ?? "straight";
     const startGridSec = starts[position.bar] + (starts[position.bar + 1] - starts[position.bar]) *
-      cellOffsetInBeats(position.cell, feel) / cellOffsetInBeats(cells[position.bar], feel);
+      cellOffsetInBeats(position.cell, feel) / (cells[position.bar] / 4);
 
     const rows = new Map<number, ScoreImage>();
     const prepare = async (index: number) => {
