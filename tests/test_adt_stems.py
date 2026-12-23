@@ -13,6 +13,14 @@ from sidecar.src.drummer_adt import (
 )
 
 
+@pytest.fixture
+def _reset_forecast():
+    """Memory numbers are read once per process; tests must not see each other's."""
+    separate_drums._MEMORY_CACHE.clear()
+    yield
+    separate_drums._MEMORY_CACHE.clear()
+
+
 def test_stem_first_rejects_cross_stem_bleed_but_preserves_real_toms_and_crash_identity(monkeypatch, tmp_path):
     amplitudes = {"kick": 0.3, "snare": 1.0, "hh": 0.2, "toms": 0.02, "crash": 0.8}
     onsets = {0.3: [(0.1, 105)], 1.0: [(0.5, 125)], 0.2: [(0.7, 90)],
@@ -158,6 +166,124 @@ def test_demucs_falls_back_to_cpu_and_publishes_only_the_completed_drum_stem(mon
     assert rate == 8000
     np.testing.assert_allclose(decoded, wav.T, atol=1e-4)
     assert not path.with_name("drums.wav.tmp").exists()
+
+
+def test_memory_forecast_triggers_chunking_only_when_the_peak_would_not_fit(_reset_forecast):
+    """Demucs keeps the whole decoded song plus one full 4-stem output per bag member in
+    memory; a 10 minute stereo 44.1 kHz song peaks around 3.7 GB of *unified* memory on an
+    Apple Silicon Mac. Forecast the peak and chunk only when it would crowd the machine."""
+    estimate = separate_drums.estimate_peak_bytes
+    # One source track of 1 minute of stereo 44.1 kHz float32.
+    one_track = 60 * 44100 * 2 * 4
+    # mix + 4 stems x (bag estimate + sub-model output + shift average) = 13 tracks.
+    assert estimate(seconds=60, samplerate=44100, channels=2, stems=4) == 13 * one_track
+    assert estimate(seconds=60, samplerate=44100, channels=2, stems=4, shifts=False) == 9 * one_track
+    # Linear in length, so the forecast scales to any song.
+    assert estimate(seconds=600, samplerate=44100, channels=2, stems=4) == 10 * estimate(seconds=60, samplerate=44100, channels=2, stems=4)
+
+    # 16 GB machine with 10 GB free, a 4 minute song (1.05 GB peak): comfortable, one pass.
+    assert separate_drums.should_chunk(seconds=240, samplerate=44100, channels=2, stems=4, available_bytes=10 << 30) is False
+    # 8 GB machine with 2 GB free, a 6 minute song (1.58 GB peak): more than 60% of what is free.
+    assert separate_drums.should_chunk(seconds=360, samplerate=44100, channels=2, stems=4, available_bytes=2 << 30) is True
+    # Just under the line stays on the fast path: 4 minutes (1.05 GB) against 2 GB free = 52%.
+    assert separate_drums.should_chunk(seconds=240, samplerate=44100, channels=2, stems=4, available_bytes=2 << 30) is False
+    # Unknown memory must not chunk: never slow the common case down over a missing number.
+    assert separate_drums.should_chunk(seconds=3600, samplerate=44100, channels=2, stems=4, available_bytes=None) is False
+    assert separate_drums.should_chunk(seconds=3600, samplerate=44100, channels=2, stems=4, available_bytes=0) is False
+
+
+def _demucs_fixture(monkeypatch, *, samples, samplerate=8000):
+    """A fake Demucs (real torch tensors, as the real one returns) that echoes the mix into
+    every stem and records each call."""
+    # Intel macOS excludes torch in backend/pyproject.toml; skip there while running for real elsewhere.
+    torch = pytest.importorskip("torch")
+
+    calls = []
+    time_axis = torch.linspace(0.0, 1.0, samples, dtype=torch.float32)
+    wav = torch.stack([time_axis, time_axis])  # (channels, samples)
+    model = SimpleNamespace(audio_channels=2, samplerate=samplerate, sources=["bass", "drums"])
+    monkeypatch.setattr(separate_drums, "_load_track", lambda *_: wav)
+    monkeypatch.setattr(separate_drums, "_load_model", lambda name: model)
+
+    def apply_model(mdl, normalized, *, device, shifts, **_):
+        mix = normalized[0]
+        calls.append({"len": mix.shape[-1], "device": device, "shifts": shifts})
+        return torch.stack([torch.zeros_like(mix), mix])[None]
+
+    monkeypatch.setitem(sys.modules, "demucs.apply", SimpleNamespace(apply_model=apply_model))
+    # Plenty of memory by default so the one-pass tests are about anything but the forecast.
+    monkeypatch.setattr(separate_drums, "machine_memory", lambda: (64 << 30, 32 << 30))
+    return wav, calls
+
+
+def test_short_songs_are_separated_in_one_pass(monkeypatch, tmp_path, _reset_forecast):
+    wav, calls = _demucs_fixture(monkeypatch, samples=8000)
+    monkeypatch.delenv("DRUMMER_DEMUCS_MODEL", raising=False)
+    path = tmp_path / "drums.wav"
+    separate_drums.separate_drums(tmp_path / "input.wav", path, device="cpu")
+    assert len(calls) == 1 and calls[0]["len"] == 8000
+
+
+def test_long_songs_are_chunked_with_overlap_and_stitched_back_to_the_full_length(monkeypatch, tmp_path, _reset_forecast):
+    """Chunking bounds the peak to one chunk instead of the whole song. Neighbouring chunks
+    overlap and are cross-faded, so the seam never lands on a hard cut (a click on every
+    hit near the boundary); the result is exactly as long as the input."""
+    samples, samplerate = 40 * 8000, 8000  # 40 seconds
+    wav, calls = _demucs_fixture(monkeypatch, samples=samples, samplerate=samplerate)
+    monkeypatch.delenv("DRUMMER_DEMUCS_MODEL", raising=False)
+    monkeypatch.setattr(separate_drums, "should_chunk", lambda **_: True)
+    monkeypatch.setattr(separate_drums, "CHUNK_SECONDS", 10)
+    monkeypatch.setattr(separate_drums, "CHUNK_OVERLAP_SECONDS", 2)
+    path = tmp_path / "drums.wav"
+    separate_drums.separate_drums(tmp_path / "input.wav", path, device="cpu")
+
+    assert len(calls) >= 4, "a 40 s song with 10 s chunks needs several passes"
+    assert all(c["len"] <= 10 * samplerate for c in calls), "no call may see more than one chunk"
+    # The caller's device/shifts choice is honoured on every chunk (quality is not traded away).
+    assert all(c["device"] == "cpu" and c["shifts"] == 0 for c in calls)
+    decoded, rate = soundfile.read(path)
+    assert rate == samplerate and decoded.shape == (samples, 2)
+    # The echoed ramp survives stitching: monotonic in time apart from the cross-fades.
+    assert abs(decoded[0, 0]) < 0.05 and abs(decoded[-1, 0] - 1.0) < 0.05
+
+
+def test_crossfade_matches_the_original_ramp_across_every_seam(monkeypatch):
+    """The one thing a seam must never do is jump. Feed the identity model a linear ramp
+    (with a constant offset per source so index mix-ups show up) and check every sample
+    of the stitched result against the original."""
+    torch = pytest.importorskip("torch")
+    from sidecar.src.drummer_adt.separate_drums import _chunk_starts, _crossfade
+
+    samples, samplerate = 40 * 8000, 8000
+    ramp = torch.linspace(0.0, 1.0, samples).mul(10).add(100)  # 100 .. 110
+    wav = torch.stack([ramp, ramp])
+
+    def identity(_model, mix, *, device, shifts, **_):
+        return torch.stack([mix[0] * 0 + 7, mix[0]])[None]  # bass=7 everywhere, drums=ramp
+
+    model = SimpleNamespace(sources=["bass", "drums"])
+    monkeypatch.setattr(separate_drums, "CHUNK_SECONDS", 10)
+    monkeypatch.setattr(separate_drums, "CHUNK_OVERLAP_SECONDS", 2)
+    starts = _chunk_starts(samples, 10 * samplerate, 2 * samplerate)
+    assert starts[0] == 0 and starts[-1] + 10 * samplerate == samples, "the last chunk ends at the song's end"
+
+    out = separate_drums._separate_in_chunks(identity, model, wav, device="cpu", shifts=0, samplerate=samplerate)
+    assert out.shape == (2, 2, samples), "(sources, channels, samples), same as apply_model(...)[0]"
+    torch.testing.assert_close(out[1, 0], ramp, atol=1e-4, rtol=0)
+    torch.testing.assert_close(out[1, 1], ramp, atol=1e-4, rtol=0)
+    torch.testing.assert_close(out[0], torch.full((2, samples), 7.0), atol=1e-5, rtol=0)
+
+
+def test_forcing_the_safe_mode_chunks_even_when_the_forecast_says_it_fits(monkeypatch, tmp_path, _reset_forecast):
+    """The shell restarts a job in safe mode after an out-of-memory kill; that must chunk
+    regardless of what the (wrong) forecast said."""
+    wav, calls = _demucs_fixture(monkeypatch, samples=20 * 8000)
+    monkeypatch.delenv("DRUMMER_DEMUCS_MODEL", raising=False)
+    monkeypatch.setattr(separate_drums, "should_chunk", lambda **_: False)
+    monkeypatch.setattr(separate_drums, "CHUNK_SECONDS", 10)
+    path = tmp_path / "drums.wav"
+    separate_drums.separate_drums(tmp_path / "input.wav", path, device="cpu", safe=True)
+    assert len(calls) >= 2
 
 
 def test_mt3_requires_explicit_cpu_opt_in_and_uses_the_requested_audio_source(monkeypatch, tmp_path):

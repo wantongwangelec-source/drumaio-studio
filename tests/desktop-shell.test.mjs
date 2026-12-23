@@ -1,17 +1,20 @@
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import Module, { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { PassThrough } from 'node:stream';
 import test from 'node:test';
 
 const require = createRequire(import.meta.url);
 
 async function launchShell(t, { setupFailure = false, smoke = false, singleInstance = true } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'drumaio-shell-test-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  // Log writes are queued asynchronously; let Windows-only file handles settle before cleanup.
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 40 }));
   const previousData = process.env.DRUMAIO_DATA_DIR;
   const previousSmoke = process.env.DRUMAIO_SMOKE_EXIT;
   process.env.DRUMAIO_DATA_DIR = root;
@@ -27,7 +30,8 @@ async function launchShell(t, { setupFailure = false, smoke = false, singleInsta
   const handlers = new Map();
   const ipc = new EventEmitter();
   ipc.handle = (name, handler) => handlers.set(name, handler);
-  let window, permissions, auth, serverConfig, tools, agent, backend, spawnOptions;
+  let window, permissions, auth, serverConfig, tools, agent, backend, spawnOptions, diagnostics;
+  const spawns = [];
   let prepares = 0, mcpRunning = false;
   const app = Object.assign(new EventEmitter(), {
     isPackaged: false, getPath: () => root, setPath: t.mock.fn(),
@@ -66,13 +70,16 @@ async function launchShell(t, { setupFailure = false, smoke = false, singleInsta
   };
   const electron = {
     app, BrowserWindow, ipcMain: ipc, safeStorage: storage,
-    dialog: { showMessageBox: t.mock.fn(async () => {}) },
+    crashReporter: { start: t.mock.fn() },
+    dialog: { showMessageBox: t.mock.fn(async () => {}), showSaveDialog: t.mock.fn(async () => ({ canceled: true })) },
     Menu: { setApplicationMenu: t.mock.fn() }, shell: {},
     session: { defaultSession: { setPermissionRequestHandler: value => { permissions = value; } } },
   };
   const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
     switch (new URL(url).pathname) {
       case '/api/songs': return Response.json([]);
+      case '/api/videos': return Response.json({ videos: [{ name: 'Fixture', processed: false, hasAudio: true, job: { stage: '分离鼓轨（Demucs）', pct: 25, error: 'interrupted' } }] });
+      case '/api/capabilities': return Response.json({ ok: true, adt: true, missingAdt: [], runtime: { python: '3.11.9', torch: '2.4.0', mps: true, cuda: false } });
       case '/api/import-score': return Response.json({ name: init.body.get('file').name });
       case '/api/echo': return Response.json({ received: JSON.parse(init.body) });
       case '/api/problem': return Response.json({ ok: false, detail: 'Score is unavailable' }, { status: 404 });
@@ -97,6 +104,12 @@ async function launchShell(t, { setupFailure = false, smoke = false, singleInsta
       }),
     },
     './tool-registry.cjs': { createToolRegistry: options => { tools = options; return {}; } },
+    // The real diagnostics module, wrapped so a test can await the log queue deterministically
+    // instead of guessing with a sleep (the writes are serialised and async).
+    './diagnostics.cjs': {
+      ...require('../desktop/diagnostics.cjs'),
+      createDiagnostics: options => { diagnostics = require('../desktop/diagnostics.cjs').createDiagnostics(options); return diagnostics; },
+    },
     './mcp-server.cjs': {
       createMcpServer: options => {
         serverConfig = options;
@@ -117,7 +130,11 @@ async function launchShell(t, { setupFailure = false, smoke = false, singleInsta
     'node:child_process': {
       spawn: (_command, _args, options) => {
         spawnOptions = options;
-        backend = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), kill: t.mock.fn() });
+        spawns.push(options);
+        // Real child streams are Readables; the shell tees them into the rolling log.
+        backend = Object.assign(new EventEmitter(), {
+          stdout: new PassThrough(), stderr: new PassThrough(), kill: t.mock.fn(),
+        });
         return backend;
       },
     },
@@ -139,7 +156,8 @@ async function launchShell(t, { setupFailure = false, smoke = false, singleInsta
     tools, agent, serverConfig, trusted,
     invoke: (name, ...args) => handlers.get(name)(trusted(), ...args),
     get window() { return window; }, get backend() { return backend; },
-    get spawnOptions() { return spawnOptions; }, get auth() { return auth; },
+    get spawnOptions() { return spawnOptions; }, get spawns() { return spawns; }, get auth() { return auth; },
+    get diagnostics() { return diagnostics; },
     askPermission: (...args) => permissions(...args),
   };
 }
@@ -280,6 +298,122 @@ test('desktop setup can retry after runtime provisioning fails', async t => {
   const stopped = once(shell.events, 'setup-status');
   shell.backend.emit('exit', 1);
   assert.deepEqual(await stopped, [{ phase: 'stopped' }]);
+});
+
+test('an out-of-memory kill relaunches the backend in safe mode once, without a "stopped" page', { timeout: 5000 }, async t => {
+  const shell = await launchShell(t);
+  const logsDir = join(shell.root, 'logs');
+  // Wrap (don't replace) the renderer channel so the test still sees what the page would.
+  const statuses = [];
+  const originalSend = shell.window.webContents.send;
+  shell.window.webContents.send = (channel, payload) => { statuses.push(payload); originalSend.call(shell.window.webContents, channel, payload); };
+  assert.equal(shell.spawns.length, 1);
+  assert.equal(shell.spawns[0].env.DRUMAIO_ADT_SAFE, undefined, 'the first launch is a normal one');
+  // SIGKILL = the OS memory-pressure killer. 137 is how Node reports it on Windows.
+  const relaunched = once(shell.events, 'ready');
+  shell.backend.emit('exit', 137);
+  await relaunched;
+
+  assert.equal(shell.spawns.length, 2);
+  assert.equal(shell.spawns[1].env.DRUMAIO_ADT_SAFE, '1', 'the relaunch asks the backend for memory-safe separation');
+  // The user is told the app is recovering, never that it crashed.
+  assert.ok(statuses.some(s => s.phase === 'retrying'), `expected a retrying status, got ${JSON.stringify(statuses.map(s => s.phase))}`);
+  assert.ok(!statuses.some(s => s.phase === 'stopped'), 'the "backend stopped" page must not be shown');
+  await shell.diagnostics.flush();
+  const mainLog = await readFile(join(logsDir, 'main.log'), 'utf8');
+  assert.match(mainLog, /\[event=backend-exit\].*code=137.*signal=9/);
+  assert.match(mainLog, /\[event=backend-exit\].*freemem=\d/);
+  assert.match(mainLog, /\[event=backend-exit\].*totalmem=\d/);
+  assert.match(mainLog, /\[event=oom-recovery\]/);
+
+  // A second kill means safe mode did not help either: stop and show the page, never loop.
+  const stopped = once(shell.events, 'setup-status');
+  shell.backend.emit('exit', 137);
+  const [payload] = await stopped;
+  assert.equal(payload.phase, 'stopped');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(shell.spawns.length, 2, 'no relaunch loop');
+});
+
+test('a plain backend crash is not mistaken for an out-of-memory kill', { timeout: 5000 }, async t => {
+  const shell = await launchShell(t);
+  const stopped = once(shell.events, 'setup-status');
+  shell.backend.emit('exit', 1);
+  const [payload] = await stopped;
+  assert.equal(payload.phase, 'stopped');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(shell.spawns.length, 1, 'a normal crash is not retried automatically');
+});
+
+test('desktop tees backend output to a rolling log and records crashes for export', async t => {
+  const shell = await launchShell(t);
+  const logsDir = join(shell.root, 'logs');
+  // Python block-buffers stdout/stderr when they are pipes, so without this the last lines
+  // before a SIGKILL (exactly the ones a crash report needs) would still sit in its buffer.
+  assert.equal(shell.spawnOptions.env.PYTHONUNBUFFERED, '1');
+  shell.backend.stderr.write('Traceback: Demucs on mps failed\n');
+  shell.backend.stdout.write('[1/3] Demucs separating drums\n[1/3] done\n');
+  // stdout closing before stderr must not close the shared log writer and drop stderr's tail.
+  shell.backend.stdout.end();
+  await new Promise(resolve => setImmediate(resolve));
+  shell.backend.stderr.write('last gasp before exit\n');
+  const stopped = once(shell.events, 'setup-status');
+  // Not a signal: a plain crash still shows the "backend stopped" page (see the recovery test).
+  shell.backend.emit('exit', 1);
+  await stopped;
+  await shell.diagnostics.flush();
+  const backendLog = await readFile(join(logsDir, 'backend.log'), 'utf8');
+  assert.match(backendLog, /Demucs on mps failed/);
+  assert.match(backendLog, /\[1\/3\] Demucs separating drums/);
+  assert.match(backendLog, /\[1\/3\] done/);
+  assert.match(backendLog, /last gasp before exit/);
+  const mainLog = await readFile(join(logsDir, 'main.log'), 'utf8');
+  assert.match(mainLog, /\[event=backend-exit\].*code=1/);
+  assert.match(mainLog, /\[event=boot\]/);
+  // A plain crash carries no signal, so nothing may be dressed up as an out-of-memory kill.
+  assert.doesNotMatch(mainLog, /signal=/);
+
+  // Export is privileged: only the trusted workbench frame may write a bundle.
+  const subframe = { sender: shell.window.webContents, senderFrame: { url: shell.window.webContents.getURL() } };
+  await assert.rejects(shell.handlers.get('diagnostics-export')(subframe, {}), /Forbidden/);
+  const destination = join(shell.root, 'support.md');
+  const result = await shell.invoke('diagnostics-export', { destination });
+  assert.equal(result.path, destination);
+  assert.ok(result.bytes > 0);
+  const report = await readFile(destination, 'utf8');
+  assert.match(report, /^## System\n/m);
+  assert.match(report, /^## Library\n/m);
+  assert.match(report, /^## Logs\n/m);
+  assert.match(report, /^### logs\/backend\.log\n/m);
+  assert.match(report, /^### logs\/main\.log\n/m);
+  assert.match(report, /\| app version \| 0\.3\.0 \|/);
+  assert.match(report, /\| adt available \| true \|/);
+  // Runtime versions and the accelerator the backend actually has: what tells an MPS driver
+  // crash apart from an out-of-memory kill on a Mac.
+  assert.match(report, /\| python \| 3\.11\.9 \|/);
+  assert.match(report, /\| torch \| 2\.4\.0 \|/);
+  assert.match(report, /\| mps \| yes \|/);
+  assert.match(report, /\| cuda \| no \|/);
+  // The library table shows the interrupted job the way the user saw it.
+  assert.match(report, /\| Fixture \| FAILED 25% — 分离鼓轨（Demucs） — interrupted \|/);
+  // The per-process session token never leaves the machine in a report.
+  assert.ok(!report.includes(shell.spawnOptions.env.DRUMAIO_SESSION));
+});
+
+test('renderer error forwarding is trusted-frame only and rate limited', async t => {
+  const shell = await launchShell(t);
+  const subframe = { sender: shell.window.webContents, senderFrame: { url: shell.window.webContents.getURL() } };
+  const count = () => (readFileSync(join(shell.root, 'logs', 'main.log'), 'utf8').match(/\[renderer-error\]/g) || []).length;
+  // Not a trusted frame: dropped silently (it is fire-and-forget, so nothing to reject).
+  for (let i = 0; i < 20; i += 1) shell.ipc.emit('renderer-error', subframe, { message: `evil ${i}` });
+  for (let i = 0; i < 500; i += 1) shell.ipc.emit('renderer-error', shell.trusted(), { message: `boom ${i}`, stack: 'Error: boom' });
+  // Wait for the queued writes to actually reach disk rather than sleeping a guessed interval.
+  await shell.diagnostics.flush();
+  const text = readFileSync(join(shell.root, 'logs', 'main.log'), 'utf8');
+  const seen = count();
+  assert.ok(seen > 0 && seen <= 120, `renderer errors should be rate limited, got ${seen}`);
+  assert.match(text, /rate limit reached/);
+  assert.doesNotMatch(text, /evil/);
 });
 
 test('a duplicate desktop instance exits without creating a window', async t => {

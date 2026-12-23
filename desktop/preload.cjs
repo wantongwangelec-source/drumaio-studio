@@ -62,6 +62,12 @@ contextBridge.exposeInMainWorld('drumaio', {
   onAgentEvent: callback => subscribe('agent-event', callback),
   writeClipboardText: text => ipcRenderer.invoke('clipboard-write', String(text ?? '')),
 
+  // Diagnostics (Settings → Diagnostics → Export logs). `send` is fire-and-forget so a
+  // crashing renderer never blocks on disk I/O; main rate-limits and trusts only our frame.
+  readDiagnosticsInfo: () => ipcRenderer.invoke('diagnostics-info'),
+  exportDiagnostics: payload => ipcRenderer.invoke('diagnostics-export', payload || {}),
+  reportRendererError: error => ipcRenderer.send('renderer-error', error),
+
   // Workbench Command Bus & Interactive Approval
   onWorkbenchCommand: callback => subscribe('workbench-command', callback),
   sendWorkbenchCommandResult: result => ipcRenderer.send('workbench-command-result', result),

@@ -166,6 +166,8 @@ async function main() {
           PORT: String(backendPort),
           DRUMAIO_DATA_DIR: dataDir,
           DRUMAIO_SESSION: session,
+          // Python block-buffers piped stdout/stderr; show backend output as it happens.
+          PYTHONUNBUFFERED: "1",
         },
         stdio: ["ignore", "pipe", "pipe"],
       },

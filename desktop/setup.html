@@ -151,7 +151,7 @@
       gap: 8px;
     }
 
-    #retry {
+    #retry, #exportLogs {
       margin-top: 12px;
       background: var(--color-primary);
       color: #FFFFFF;
@@ -162,9 +162,21 @@
       font: 600 12px var(--font-family-ui);
       cursor: pointer;
     }
-    #retry:hover { background: var(--color-primary-hover); }
-    #retry:active { transform: scale(0.97); }
-    #retry[hidden] { display: none; }
+    #retry:hover, #exportLogs:hover { background: var(--color-primary-hover); }
+    #retry:active, #exportLogs:active { transform: scale(0.97); }
+    #retry[hidden], #exportLogs[hidden] { display: none; }
+    #exportLogs {
+      background: var(--ui-surface-elevated);
+      color: var(--color-text);
+      border: 1px solid var(--color-border);
+    }
+    #exportLogs:hover { background: var(--ui-surface-hover); }
+    #exportLogsStatus {
+      margin: 6px 0 0;
+      font-size: 12px;
+      color: var(--color-text-secondary);
+      min-height: 1em;
+    }
 
     /* Log pane aligned directly under the heading at the exact same column width; hidden by default. */
     .setup-log-wrap {
@@ -339,7 +351,9 @@
           <p id="description"></p>
           <div class="setup-actions">
             <button id="retry" type="button" hidden></button>
+            <button id="exportLogs" type="button" hidden></button>
           </div>
+          <p id="exportLogsStatus"></p>
         </section>
 
         <div class="setup-launch-wrap" id="launchWrap">

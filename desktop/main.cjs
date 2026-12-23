@@ -1,9 +1,10 @@
-const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, safeStorage, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, clipboard, crashReporter, dialog, ipcMain, safeStorage, session, shell } = require('electron');
 const { spawn } = require('node:child_process');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { rmSync } = require('node:fs');
 const { readFile, writeFile, rename } = require('node:fs/promises');
 const { join, resolve } = require('node:path');
+const os = require('node:os');
 const net = require('node:net');
 const { prepareRuntime, resolveSharedRuntimeRoot } = require('./runtime.cjs');
 const { resolveDevConfig } = require('./dev-origin.cjs');
@@ -14,6 +15,7 @@ const { createToolRegistry } = require('./tool-registry.cjs');
 const { createMcpServer } = require('./mcp-server.cjs');
 const { createAgentSettings } = require('./agent-settings.cjs');
 const { createAgentRuntime, detectLocalClis, discoverCliModels } = require('./agent-runtime.cjs');
+const { createDiagnostics } = require('./diagnostics.cjs');
 
 let updates;
 let window, backend, origin, quitting = false, booting = false, cleanupDone = false;
@@ -23,6 +25,32 @@ require('node:fs').mkdirSync(dataRoot, { recursive: true });
 if (process.env.DRUMAIO_DATA_DIR) { app.setPath('userData', resolve(dataRoot)); }
 const codeRoot = app.isPackaged ? join(process.resourcesPath, 'app') : resolve(__dirname, '..');
 const secret = randomBytes(32).toString('hex');
+// Every diagnostic artifact lives under <dataRoot>/logs. The bundle built from them never
+// contains song media, preferences or key material — see desktop/diagnostics.cjs.
+const diagnostics = createDiagnostics({
+  dataRoot,
+  app,
+  secrets: [secret],
+  // Both providers are best-effort: if the backend is down (the usual reason someone exports
+  // logs) the bundle simply says "unavailable" rather than failing the export.
+  library: async () => {
+    const data = await callBackend('/api/videos');
+    return Array.isArray(data?.videos) ? data.videos : [];
+  },
+  runtimeInfo: async () => {
+    const caps = await callBackend('/api/capabilities');
+    const rows = {
+      'adt available': Boolean(caps?.adt),
+      'adt missing modules': Array.isArray(caps?.missingAdt) ? caps.missingAdt.join(', ') || 'none' : 'unknown',
+    };
+    // torch / mps / cuda versions: an MPS driver crash and an OOM look identical from the
+    // outside, so the report must say what the backend was actually running.
+    for (const [key, value] of Object.entries(caps?.runtime || {})) {
+      if (value !== null && value !== undefined && value !== '') rows[key] = value === true ? 'yes' : value === false ? 'no' : value;
+    }
+    return rows;
+  },
+});
 const safeUiMode = process.env.DRUMAIO_SAFE_UI === '1' || process.argv.includes('--safe-ui');
 const { devOrigin, backendPort: devBackendPort } = resolveDevConfig({ isPackaged: app.isPackaged, env: process.env });
 const uiOrigin = () => devOrigin || origin;
@@ -159,6 +187,25 @@ const agentRuntime = createAgentRuntime({
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
+  // Native crash dumps (GPU / renderer / main-process hard crashes) go next to our logs. The
+  // uploader is never used — the bundle in Settings → Diagnostics is the only way they leave.
+  try {
+    if (typeof crashReporter !== 'undefined' && typeof crashReporter.start === 'function') {
+      crashReporter.start({
+        productName: 'Drumaio Studio',
+        companyName: 'Dongtai Wantongwang Electronic Trading Co., Ltd',
+        submitURL: '',
+        uploadToServer: false,
+        compress: true,
+        extra: { version: app.getVersion(), platform: process.platform, arch: process.arch },
+      });
+    }
+  } catch {
+    // Crash reporting is best-effort; never block startup on it.
+  }
+  process.on('uncaughtException', error => {
+    try { diagnostics.record('uncaught-exception', { message: error?.message, stack: String(error?.stack || '').slice(0, 4000) }); } catch {}
+  });
   app.on('second-instance', (_, argv) => { pendingFiles.push(...argv.filter(x => /\.dmo$/i.test(x)).map(x => resolve(x))); window?.show(); void importPending(); });
   app.on('open-file', (event, path) => { event.preventDefault(); pendingFiles.push(path); void importPending(); });
   app.whenReady().then(() => {
@@ -197,6 +244,39 @@ ipcMain.handle('clipboard-write', (event, text) => {
   return true;
 });
 ipcMain.handle('retry-setup', event => { if (trusted(event)) void boot(); });
+
+// Diagnostics: everything below is read-only on the user's data and writes only into
+// <dataRoot>/logs or a file the user picked in a native save dialog.
+ipcMain.handle('diagnostics-info', async event => {
+  if (!trusted(event)) throw new Error('Forbidden');
+  return { logsDir: diagnostics.logsDir, system: await diagnostics.systemInfo() };
+});
+ipcMain.handle('diagnostics-export', async (event, payload) => {
+  if (!trusted(event)) throw new Error('Forbidden');
+  let destination = typeof payload?.destination === 'string' ? payload.destination.trim() : '';
+  if (!destination) {
+    // No path from the renderer: ask the user where to put it. The renderer cannot pick an
+    // arbitrary location on its own — the native dialog is the consent step.
+    const stamp = new Date().toISOString().slice(0, 10);
+    const picked = await dialog.showSaveDialog(window, {
+      title: 'Export logs / 导出日志',
+      defaultPath: join(app.getPath('documents'), `drumaio-logs-${stamp}.md`),
+      filters: [{ name: 'Markdown', extensions: ['md'] }, { name: 'All files', extensions: ['*'] }],
+    });
+    if (picked.canceled || !picked.filePath) return { canceled: true };
+    destination = picked.filePath;
+  }
+  diagnostics.record('diagnostics-export', { destination });
+  const result = await diagnostics.exportBundle({ destination });
+  diagnostics.record('diagnostics-exported', { bytes: result.bytes });
+  return { ...result, canceled: false };
+});
+// The renderer has no Node access (sandbox + contextIsolation), so uncaught errors there can
+// only reach disk through this channel. Rate limited inside diagnostics.cjs.
+ipcMain.on('renderer-error', (event, error) => {
+  if (!trusted(event) || !error || typeof error !== 'object') return;
+  diagnostics.logRendererError(error);
+});
 const VALID_DRUM_MIX_NAMES = new Set([
   'China', 'Crash 1', 'Crash 2', 'Hi-Hat Open', 'Hi-Hat Closed',
   'Ride', 'Tom 1', 'Tom 2', 'Snare', 'Tom 3', 'Kick',
@@ -425,6 +505,9 @@ async function createWindow() {
     }
   });
   updates = require('./update-manager.cjs').createUpdateManager({ app, ipcMain, safeStorage, shell, window: () => window, trusted, dataRoot });
+  window.webContents.on('render-process-gone', (_event, details) => {
+    diagnostics.record('render-process-gone', { reason: details?.reason, exitCode: details?.exitCode });
+  });
   // Auto-start MCP server eagerly unless the user explicitly disabled it.
   try {
     const agentCfg = await agentSettings.readPublic();
@@ -440,9 +523,19 @@ async function createWindow() {
 
 async function freePort() { return new Promise((resolvePromise, reject) => { const server = net.createServer(); server.on('error', reject); server.listen(0, '127.0.0.1', () => { const port = server.address().port; server.close(() => resolvePromise(port)); }); }); }
 
+let bootAttempts = 0;
+// How many times the backend has been relaunched in memory-safe mode after an OOM kill.
+// Capped at one: if safe mode is killed too, the user is shown the "stopped" page instead.
+let safeModeRelaunches = 0;
+// True once the backend answered its first request, i.e. when the workbench may be showing it.
+// `booting` alone cannot tell: it flips back only after `ready`, so a kill in between would
+// otherwise neither recover nor show the "stopped" page.
+let backendReady = false;
 async function boot() {
   if (booting) return;
   booting = true;
+  bootAttempts += 1;
+  diagnostics.record('boot', { attempt: bootAttempts });
   const runtimeRoot = resolveSharedRuntimeRoot({ dataRoot, env: process.env });
   const progress = value => window?.webContents.send('setup-status', value);
   try {
@@ -460,11 +553,50 @@ async function boot() {
         callback({ requestHeaders: details.requestHeaders });
       }
     });
-    backend = spawn(runtime.python, ['scripts/omr_studio.py'], { cwd: codeRoot, windowsHide: true, env: { ...runtime.env, PORT: String(port), DRUMAIO_DATA_DIR: dataRoot, DRUMAIO_SESSION: secret, DRUMAIO_REQUIRE_SPA: app.isPackaged ? '1' : '', DRUMAIO_NODE: process.execPath, ELECTRON_RUN_AS_NODE: '1', PATH: join(codeRoot, 'assets', 'tools') + require('node:path').delimiter + process.env.PATH }, stdio: ['ignore', 'ignore', 'pipe'] });
+    backend = spawn(runtime.python, ['scripts/omr_studio.py'], { cwd: codeRoot, windowsHide: true, env: { ...runtime.env, PORT: String(port), DRUMAIO_DATA_DIR: dataRoot, DRUMAIO_SESSION: secret, DRUMAIO_REQUIRE_SPA: app.isPackaged ? '1' : '', DRUMAIO_NODE: process.execPath, ELECTRON_RUN_AS_NODE: '1', PYTHONUNBUFFERED: '1', ...(safeModeRelaunches ? { DRUMAIO_ADT_SAFE: '1' } : {}), PATH: join(codeRoot, 'assets', 'tools') + require('node:path').delimiter + process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'] });
+    // Tee everything the backend prints to <dataRoot>/logs/backend.log. The in-memory `failure`
+    // tail only feeds the setup page; the file is what survives a crash and what the user can
+    // send us via Settings → Diagnostics → Export logs.
+    const backendLog = diagnostics.log('backend');
+    // Separate Writables sharing one serialized writer so stdout closing early cannot end stderr.
+    backend.stdout.pipe(backendLog.stream());
+    backend.stderr.pipe(backendLog.stream());
     let failure = '';
     backend.stderr.on('data', data => { failure = (failure + data.toString()).slice(-4000); });
     let exited = false;
-    backend.on('exit', () => { exited = true; if (!quitting && !booting) { void window.loadFile(join(__dirname, 'setup.html')).then(() => window.webContents.send('setup-status', { phase: 'stopped' })); } });
+    backend.on('exit', (code, signal) => {
+      exited = true;
+      // `code` above 128 means the process was terminated by signal N = code - 128; Node
+      // reports that as `code` on Windows and as `signal` on POSIX. Normalise so the log reads
+      // the same everywhere, and snapshot memory: an OOM kill is the crash we most need to see.
+      const signum = signal ? os.constants.signals[signal] : code > 128 ? code - 128 : null;
+      diagnostics.record('backend-exit', {
+        code, signal: signum ?? undefined, booting, quitting,
+        ...(signum ? { meaning: `killed by signal ${signum}${signum === 9 ? ' (SIGKILL: OS out-of-memory killer or user force-quit)' : ''}` } : {}),
+        freemem: os.freemem(), totalmem: os.totalmem(),
+        stderrTail: failure.trim().slice(-2000) || undefined,
+      });
+      // SIGKILL while the backend was up to speed is the OS reclaiming memory (the Demucs
+      // peak on a long song). No Python `except` can catch that, so the shell does: relaunch
+      // once in memory-safe mode and let the backend resume the interrupted job itself. The
+      // user sees "recovering", not "backend exited". A second kill means that did not help.
+      const oomKilled = signum === 9 && backendReady && !quitting && safeModeRelaunches === 0;
+      if (oomKilled) {
+        safeModeRelaunches += 1;
+        backendReady = false;
+        diagnostics.record('oom-recovery', { attempt: safeModeRelaunches, freemem: os.freemem() });
+        void window.loadFile(join(__dirname, 'setup.html')).then(() => {
+          window.webContents.send('setup-status', { phase: 'retrying', reason: 'recovering' });
+          void boot();
+        });
+        return;
+      }
+      if (!quitting && (backendReady || !booting)) {
+        backendReady = false;
+        void window.loadFile(join(__dirname, 'setup.html')).then(() => window.webContents.send('setup-status', { phase: 'stopped' }));
+      }
+    });
+    diagnostics.record('backend-spawn', { port, python: runtime.python, launchMode });
     progress({
       phase: 'opening',
       mode: launchMode,
@@ -483,6 +615,7 @@ async function boot() {
       try {
         const r = await fetch(origin + '/api/songs', { headers: { 'X-Drumaio-Session': secret }, signal: AbortSignal.timeout(2000) });
         if (r.ok) {
+          backendReady = true;
           progress({
             phase: 'opening',
             mode: launchMode,
@@ -540,6 +673,7 @@ async function boot() {
     }
     throw Object.assign(new Error('Backend startup timed out'), { setupPhase: 'timeout' });
   } catch (error) {
+    diagnostics.record('boot-failed', { message: error.message, phase: error.setupPhase || 'failed' });
     await updates?.failed();
     backend?.kill(); backend = undefined; origin = undefined;
     window?.webContents.send('setup-status', { phase: error.setupPhase || 'failed', error: String(error.message) });
@@ -581,7 +715,7 @@ app.on('before-quit', (event) => {
   if (!cleanupDone) {
     event.preventDefault();
     cleanupDone = true;
-    void Promise.resolve(mcpServer.stop()).finally(() => {
+    void Promise.resolve(mcpServer.stop()).then(() => diagnostics.flush()).catch(() => {}).finally(() => {
       rmSync(join(dataRoot, 'mcp-bridge.json'), { force: true });
       app.quit();
     });

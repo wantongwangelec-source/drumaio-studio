@@ -76,6 +76,17 @@ export interface DesktopPreferences {
 export type UpdateInstallMode = "win-portable" | "win-nsis" | "mac-zip" | "manual";
 export type UpdateMirrorMode = "auto" | "cn" | "global";
 
+export interface DiagnosticsInfo {
+  logsDir: string;
+  system: string;
+}
+
+export interface DiagnosticsExportResult {
+  canceled: boolean;
+  path?: string;
+  bytes?: number;
+}
+
 export interface UpdateState {
   status: "idle" | "checking" | "current" | "available" | "downloading" | "ready" | "error";
   currentVersion: string;
@@ -127,6 +138,13 @@ export interface DrumaioDesktopAPI {
   readAISettings?: () => Promise<AISettings>;
   writeAISettings?: (value: AISettings) => Promise<boolean>;
   writeClipboardText?: (text: string) => Promise<boolean | void>;
+
+  // Diagnostics (Settings → Diagnostics). Export asks main to show a native save dialog
+  // unless a destination is given; the bundle never leaves the machine on its own.
+  readDiagnosticsInfo?: () => Promise<DiagnosticsInfo>;
+  exportDiagnostics?: (payload?: { destination?: string }) => Promise<DiagnosticsExportResult>;
+  /** Fire-and-forget: main rate-limits and only trusts the workbench frame. */
+  reportRendererError?: (error: { message: string; stack?: string; source?: string; lineno?: number; colno?: number }) => void;
 
   // Workspace Live UI Overlay
   readWorkspaceUI?: () => Promise<WorkspaceUIState>;

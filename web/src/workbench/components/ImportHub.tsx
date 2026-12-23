@@ -14,6 +14,8 @@ export interface ImportJobBanner {
   pct: number;
   error?: string | null;
   status: "running" | "done" | "error";
+  /** Set when the backend died mid-analysis and the job was recovered from the library after a restart. */
+  interrupted?: boolean;
 }
 
 export interface ImportHubProps {
@@ -27,6 +29,8 @@ export interface ImportHubProps {
   onDismissError?: () => void;
   onOpenImportedSong?: (name: string) => void;
   onDismissJob?: () => void;
+  /** Re-run analysis for a failed job on the media already stored for it (no re-upload). */
+  onRetryJob?: (name: string) => void | Promise<void>;
   onCancelJob?: (name: string) => void | Promise<void>;
   cancellingJob?: boolean;
   onStepChange?: (step: number) => void;
@@ -56,6 +60,7 @@ export const ImportHub: React.FC<ImportHubProps> = ({
   onDismissError,
   onOpenImportedSong,
   onDismissJob,
+  onRetryJob,
   onCancelJob,
   cancellingJob = false,
   onRouteChange,
@@ -303,6 +308,16 @@ export const ImportHub: React.FC<ImportHubProps> = ({
                     onClick={() => onOpenImportedSong(activeJob.name)}
                   >
                     {tPair(lang, "打开鼓谱", "Open Score")}
+                  </Button>
+                )}
+                {activeJob.status === "error" && onRetryJob && (
+                  <Button
+                    id="importRetryBtn"
+                    size="xs"
+                    variant="primary"
+                    onClick={() => void onRetryJob(activeJob.name)}
+                  >
+                    {tPair(lang, "重试", "Retry")}
                   </Button>
                 )}
                 {activeJob.status !== "running" && onDismissJob && (

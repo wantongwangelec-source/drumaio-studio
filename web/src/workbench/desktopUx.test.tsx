@@ -1072,7 +1072,8 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
       expect(settingsRender.baseElement.querySelectorAll(".wb-sound-row").length).toBeGreaterThanOrEqual(10);
     });
     expect(settingsRender.baseElement.querySelector("#drumKitSelect")).toBeInTheDocument();
-    expect(settingsRender.baseElement.querySelectorAll('.wb-settings-nav button').length).toBe(5);
+    // general, sounds, ai, backup, updates + the diagnostics tab added for log export.
+    expect(settingsRender.baseElement.querySelectorAll('.wb-settings-nav button').length).toBe(6);
     for (const row of Array.from(settingsRender.baseElement.querySelectorAll(".wb-sound-row"))) {
       // Each drum's sound is picked with the shared wheel control, not an OS-native <select>.
       expect(row.querySelector(".wb-wheel-select.wb-sound-select .wb-wheel-trigger")).toBeInTheDocument();
@@ -2456,6 +2457,66 @@ describe("Home hub, header trimming & export split button", () => {
     } finally {
       alert.mockRestore();
     }
+  });
+
+  it("surfaces an interrupted analysis after a backend restart and retries it without re-uploading", async () => {
+    localStorage.clear();
+    // The backend died mid-analysis (JOBS lost in memory). After "重新加载" the library must
+    // list the orphan with its error instead of showing 0 songs, and Retry must re-run ADT on
+    // the audio that is already on disk ("曲库为 0 但提示重复" loop).
+    let retried = false;
+    const processCalls: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.startsWith("/api/videos")) {
+          return new Response(
+            JSON.stringify({
+              videos: retried
+                ? [{ name: "Crashed Song", bars: null, processed: false, hasAudio: true, job: { stage: "排队中（ADT）", pct: 1, error: null } }]
+                : [
+                    {
+                      name: "Crashed Song",
+                      bars: null,
+                      processed: false,
+                      hasAudio: true,
+                      job: { stage: "分离鼓轨（Demucs）", pct: 25, error: "上次分析未完成（后台服务意外退出），请重试或删除" },
+                    },
+                  ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.startsWith("/api/process")) {
+          processCalls.push(JSON.parse(String(init?.body)));
+          retried = true;
+          return new Response(JSON.stringify({ ok: true, name: "Crashed Song", route: "adt" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.startsWith("/api/upload")) {
+          throw new Error("retry must not re-upload the file");
+        }
+        return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+      }),
+    );
+
+    const { baseElement } = render(<App />);
+    await waitFor(() => expect(baseElement.querySelector("#songList")).toHaveTextContent("Crashed Song"));
+    await waitFor(() =>
+      expect(baseElement.querySelector("#importProgress")).toHaveAttribute("data-status", "error"),
+    );
+    expect(baseElement.querySelector("#importProgress")).toHaveTextContent(/上次分析未完成/);
+    // An interrupted job is NOT running: imports are not locked.
+    expect(baseElement.querySelector("#uploadBtn")).toBeEnabled();
+
+    fireEvent.click(baseElement.querySelector("#importRetryBtn")!);
+    await waitFor(() => expect(processCalls).toEqual([{ name: "Crashed Song", step: 8, route: "adt" }]));
+    await waitFor(() =>
+      expect(baseElement.querySelector("#importProgress")).toHaveAttribute("data-status", "running"),
+    );
   });
 
   it("orders China first, keeps LibrarySidebar rows constant height, toggles Source/Notation exclusively, and uses Drummer marquee bar", async () => {

@@ -734,6 +734,179 @@ def test_upload_validates_extension_respects_custom_name_and_blocks_overwrite_wi
     assert r_replace.json()["name"] == "ExistingSong"
 
 
+def _inline_thread(monkeypatch):
+    """Run pipeline threads synchronously so crash/orphan scenarios are deterministic."""
+    class InlineThread:
+        def __init__(self, *, target, args, daemon):
+            self.target, self.args = target, args
+
+        def start(self):
+            self.target(*self.args)
+
+    real_threading = __import__("threading")
+    monkeypatch.setattr(
+        studio, "threading",
+        SimpleNamespace(Thread=InlineThread, Lock=real_threading.Lock, Event=real_threading.Event,
+                        get_ident=real_threading.get_ident),
+    )
+
+
+def test_upload_replace_restarts_adt_for_orphaned_audio_without_grid(media, monkeypatch):
+    """A backend crash can leave music/<name>/<name>.audio.mp3 without omr_grid.json.
+    Re-uploading with replace=true must re-queue ADT instead of 409, and must not
+    need the user to pick the file again when the stored audio is still there."""
+    orphan = studio.song_dir("Orphan Song")
+    orphan.mkdir(parents=True)
+    studio.audio_mp3("Orphan Song").write_bytes(b"mp3-bytes")
+    runs = []
+    monkeypatch.setattr(studio, "run_adt_pipeline", lambda name, mp3, *a, **k: runs.append((name, mp3.read_bytes())))
+    _inline_thread(monkeypatch)
+
+    r_restart = media.post("/api/upload", data={"step": "8", "route": "auto", "name": "Orphan Song", "replace": "true"},
+                           files={"file": ("Orphan Song.mp3", b"mp3-bytes", "audio/mpeg")})
+    assert r_restart.status_code == 200, r_restart.text
+    assert r_restart.json()["name"] == "Orphan Song"
+    assert runs == [("Orphan Song", b"mp3-bytes")]
+    # Without replace the orphan still conflicts so the UI can offer the explicit choice.
+    r_conflict = media.post("/api/upload", data={"step": "8", "route": "auto"},
+                            files={"file": ("Orphan Song.mp3", b"mp3-bytes", "audio/mpeg")})
+    assert r_conflict.status_code == 409 and r_conflict.json().get("conflict") is True
+
+
+def test_library_lists_orphaned_intake_as_failed_after_backend_restart(media, monkeypatch):
+    """Regression: a crash erased the in-memory JOBS entry, the library showed 0 songs,
+    yet re-uploading the same file said the name already existed."""
+    (studio.song_dir("Done Song")).mkdir(parents=True)
+    (studio.song_dir("Done Song") / "omr_grid.json").write_text('{"grid":[],"total":0,"drums":[]}', encoding="utf-8")
+    orphan = studio.song_dir("Crashed Song")
+    orphan.mkdir(parents=True)
+    studio.audio_mp3("Crashed Song").write_bytes(b"mp3-bytes")
+    (orphan / "job_state.json").write_text(json.dumps({"stage": "分离鼓轨（Demucs）", "pct": 25, "error": None}), encoding="utf-8")
+    # A directory with no source at all (e.g. deleted mid-write) must not become a ghost entry.
+    (studio.song_dir("Empty Dir")).mkdir(parents=True)
+
+    listed = {item["name"]: item for item in media.get("/api/videos").json()["videos"]}
+    assert set(listed) == {"Done Song", "Crashed Song"}
+    job = listed["Crashed Song"]["job"]
+    assert job["error"] and "未完成" in job["error"]
+    assert job["pct"] == 25 and "分离鼓轨" in job["stage"]
+    assert listed["Crashed Song"]["hasAudio"] is True
+    assert listed["Done Song"].get("job") is None
+
+
+def test_job_state_is_persisted_and_cleared_when_the_job_completes(media, monkeypatch):
+    name = "Persisted Job"
+    studio.song_dir(name).mkdir(parents=True)
+    ctrl = studio._begin_job(name)
+    state = studio.song_dir(name) / "job_state.json"
+    studio.set_status(name, "分离鼓轨（Demucs）", 25)
+    assert json.loads(state.read_text(encoding="utf-8"))["pct"] == 25
+    studio.set_status(name, "完成（ADT）", 100)
+    assert not state.exists()
+    studio.set_status(name, "ADT 失败", 100, error="boom")
+    assert json.loads(state.read_text(encoding="utf-8"))["error"] == "boom"
+    studio._end_job(name, ctrl)
+    # Deleting the song removes the persisted state with its directory.
+    assert media.post("/api/delete-song", json={"name": name}).status_code == 200
+    assert not state.exists()
+
+
+def test_backend_log_records_upload_size_and_duration_but_never_the_file_name(media, monkeypatch, capsys):
+    """The backend log must let us tell "OOM on a long file" apart from "model/driver crash"
+    without leaking what the user uploaded: size and duration only, never the file name."""
+    monkeypatch.setattr(studio, "run_adt_pipeline", lambda name, mp3, *a, **k: None)
+    _inline_thread(monkeypatch)
+    monkeypatch.setattr(studio, "_video_duration", lambda path: 245.7)
+
+    r = media.post("/api/upload", data={"step": "8", "route": "auto", "name": "Gig Take"},
+                   files={"file": ("My Secret Wedding Gig.mp3", b"mp3-bytes" * 100, "audio/mpeg")})
+    assert r.status_code == 200, r.text
+
+    out = capsys.readouterr()
+    line = next(l for l in (out.out + out.err).splitlines() if "[event=upload]" in l)
+    assert "bytes=900" in line and "ext=.mp3" in line
+    # The library name is logged (it is what ties a crash to a row of the Library table) …
+    assert "name=Gig Take" in line
+    # … but the uploaded file's original name is private and must never reach the log.
+    assert "Secret Wedding" not in out.out + out.err
+
+
+def test_capabilities_report_runtime_versions(media):
+    """A crash report needs the versions that were actually running, not just "adt: true"."""
+    caps = media.get("/api/capabilities").json()
+    assert {"python", "torch", "mps", "cuda"} <= set(caps["runtime"])
+    assert caps["runtime"]["python"].count(".") == 2
+    # Booleans, not strings: the System table should read `mps | true`.
+    assert isinstance(caps["runtime"]["mps"], bool) and isinstance(caps["runtime"]["cuda"], bool)
+    assert isinstance(caps["runtime"]["torch"], (str, type(None)))
+
+
+def test_adt_logs_start_and_outcome_with_duration_and_device(media, monkeypatch, capsys):
+    """`adt-start` is the line that tells an out-of-memory kill on a long file apart from a
+    model/driver failure: how long the audio was and what device Demucs was about to run on.
+    The outcome lines say whether the pipeline finished, failed or was cancelled."""
+    monkeypatch.setattr(studio, "_video_duration", lambda path: 245.7)
+    monkeypatch.setattr("drummer_adt.separate_drums._pick_device", lambda: "mps")
+
+    # Failure: only the exception class is logged; the message lives in the job state.
+    def boom(*a, **k):
+        raise RuntimeError("C:/users/someone/private/path/model.ckpt missing")
+    monkeypatch.setattr("drummer_adt.pipeline.run_pipeline", boom)
+    studio.song_dir("Crash Song").mkdir(parents=True)
+    mp3 = studio.audio_mp3("Crash Song")
+    mp3.write_bytes(b"mp3-bytes")
+    ctrl = studio._begin_job("Crash Song")
+    studio.run_adt_pipeline("Crash Song", mp3, ctrl=ctrl)
+    out = capsys.readouterr()
+    start = next(l for l in out.err.splitlines() if "[event=adt-start]" in l)
+    assert "name=Crash Song" in start and "duration_s=246" in start and "device=mps" in start
+    assert "audio_bytes=9" in start
+    failed = next(l for l in out.err.splitlines() if "[event=adt-failed]" in l)
+    assert "error=RuntimeError" in failed
+    assert "private/path" not in out.err, "the exception message may contain user paths"
+
+    # The audio file is gone (e.g. removed under a retry): the device — the field that says
+    # whether Demucs ran on mps/cuda/cpu — must still be logged rather than dropped with it.
+    monkeypatch.setattr("drummer_adt.pipeline.run_pipeline", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
+    monkeypatch.setattr(studio, "_video_duration", lambda path: 245.7 if path.exists() else (_ for _ in ()).throw(OSError("no file")))
+    studio.run_adt_pipeline("Gone Song", studio.audio_mp3("Gone Song"), ctrl=studio._begin_job("Gone Song"))
+    out = capsys.readouterr()
+    start = next(l for l in out.err.splitlines() if "name=Gone Song" in l)
+    assert "device=mps" in start and "duration_s" not in start
+
+
+def test_safe_mode_resume_restarts_only_the_audio_jobs_the_os_killed(media, monkeypatch, capsys):
+    """After an out-of-memory kill the shell relaunches the backend with DRUMAIO_ADT_SAFE=1.
+    The backend then resumes the interrupted audio jobs by itself, so the user never sees
+    "backend exited": finished songs, real failures and PDF jobs are left alone."""
+    killed = studio.song_dir("Killed Song")
+    killed.mkdir(parents=True)
+    studio.audio_mp3("Killed Song").write_bytes(b"mp3-bytes")
+    (killed / "job_state.json").write_text(json.dumps({"stage": "分离鼓轨（Demucs）", "pct": 25, "error": None}), encoding="utf-8")
+    # A job that failed with a real error is a result the user must see, not something to rerun.
+    failed = studio.song_dir("Failed Song")
+    failed.mkdir(parents=True)
+    studio.audio_mp3("Failed Song").write_bytes(b"mp3-bytes")
+    (failed / "job_state.json").write_text(json.dumps({"stage": "ADT 失败", "pct": 100, "error": "no model"}), encoding="utf-8")
+    # A finished song must never be touched.
+    done = studio.song_dir("Done Song")
+    done.mkdir(parents=True)
+    studio.audio_mp3("Done Song").write_bytes(b"mp3-bytes")
+    (done / "omr_grid.json").write_text('{"grid":[],"total":0,"drums":[]}', encoding="utf-8")
+
+    runs = []
+    monkeypatch.setattr(studio, "run_adt_pipeline", lambda name, mp3, *a, **k: runs.append(name))
+    _inline_thread(monkeypatch)
+
+    monkeypatch.delenv("DRUMAIO_ADT_SAFE", raising=False)
+    assert studio.resume_interrupted_adt() == []
+    monkeypatch.setenv("DRUMAIO_ADT_SAFE", "1")
+    assert studio.resume_interrupted_adt() == ["Killed Song"]
+    assert runs == ["Killed Song"]
+    out = capsys.readouterr()
+    assert "[event=adt-resume] name=Killed Song" in out.err
+
+
 def test_fetch_url_allows_blank_name_and_cancel_releases_fetch_lock(media, tmp_path, monkeypatch):
     import threading
     from scripts.studio import fetch as fetch_mod

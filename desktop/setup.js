@@ -8,6 +8,8 @@ const status = document.getElementById('status');
 const launchFill = document.getElementById('launchFill');
 const launchStatus = document.getElementById('launchStatus');
 const retry = document.getElementById('retry');
+const exportLogs = document.getElementById('exportLogs');
+const exportLogsStatus = document.getElementById('exportLogsStatus');
 const logWrap = document.getElementById('logWrap');
 const log = document.getElementById('log');
 const totalFill = document.getElementById('totalFill');
@@ -33,6 +35,8 @@ function render() {
   strip.dataset.kind = view.kind;
   status.textContent = view.status;
   retry.hidden = !view.retryVisible;
+  // The crash page is exactly when a user needs to send us something; offer the bundle here too.
+  if (exportLogs) exportLogs.hidden = !(view.retryVisible && exportLogsAvailable());
 
   const pct = Math.max(0, Math.min(100, Math.round(view.pct)));
   totalFill.style.width = `${pct}%`;
@@ -59,7 +63,8 @@ function applyCopy() {
   log.setAttribute('aria-label', copy.logs);
   totalBar.setAttribute('aria-label', copy.totalProgress);
   retry.textContent = copy.retry;
-  view.status = viewFor({ phase: view.phase, mode: view.mode, overallPct: view.pct }, copy, view.mode).status;
+  if (exportLogs) exportLogs.textContent = copy.exportLogs;
+  view.status = viewFor({ phase: view.phase, mode: view.mode, reason: view.reason, overallPct: view.pct }, copy, view.mode).status;
 }
 
 window.drumaio.onSetupStatus(receive);
@@ -96,4 +101,25 @@ heading.onkeydown = (event) => {
 
 retry.onclick = () => {
   window.drumaio.retrySetup();
+};
+
+function exportLogsAvailable() {
+  return typeof window.drumaio.exportDiagnostics === 'function';
+}
+
+exportLogs.onclick = async () => {
+  if (!exportLogsAvailable()) {
+    exportLogsStatus.textContent = copy.exportLogsUnavailable;
+    return;
+  }
+  exportLogs.disabled = true;
+  exportLogsStatus.textContent = '';
+  try {
+    const result = await window.drumaio.exportDiagnostics();
+    if (!result.canceled && result.path) exportLogsStatus.textContent = copy.exportLogsDone;
+  } catch (error) {
+    exportLogsStatus.textContent = copy.exportLogsFailed + (error && error.message ? error.message : String(error));
+  } finally {
+    exportLogs.disabled = false;
+  }
 };

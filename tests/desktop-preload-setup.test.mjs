@@ -44,10 +44,18 @@ test('preload exposes only the named IPC operations and supports unsubscribing l
     ['sendAgentMessage', 'agent-send', payload],
     ['cancelAgentRun', 'agent-cancel', 'r1'],
     ['writeClipboardText', 'clipboard-write', 'hello clipboard'],
+    ['readDiagnosticsInfo', 'diagnostics-info'],
+    ['exportDiagnostics', 'diagnostics-export', { destination: 'C:/tmp/x.md' }],
   ];
   for (const [name, channel, ...args] of commands) {
     assert.deepEqual(await bridge[name](...args), { channel, args });
   }
+  // Renderer errors are fire-and-forget: no invoke round-trip while the page is crashing.
+  bridge.reportRendererError({ message: 'boom' });
+  assert.equal(ipc.send.mock.calls.at(-1).arguments[0], 'renderer-error');
+  assert.deepEqual(ipc.send.mock.calls.at(-1).arguments[1], { message: 'boom' });
+  // Without a payload the renderer asks main to show the native save dialog.
+  assert.deepEqual(await bridge.exportDiagnostics(), { channel: 'diagnostics-export', args: [{}] });
   const ops = [{ op: 'setDensity', density: 'compact' }];
   for (const [args, expected] of [
     [[ops], { ops, source: 'ui-studio', summary: undefined }],
@@ -74,6 +82,7 @@ test('preload exposes only the named IPC operations and supports unsubscribing l
   bridge.sendWorkbenchCommandResult(payload);
   bridge.sendAgentApprovalResponse(payload);
   assert.deepEqual(ipc.send.mock.calls.map(call => call.arguments), [
+    ['renderer-error', { message: 'boom' }],
     ['workbench-command-result', payload], ['agent-approval-response', payload],
   ]);
   assert.equal(bridge.invoke, undefined);
@@ -109,6 +118,7 @@ test('setup DOM localizes, reports incoming progress and lets the user retry a f
     onSetupStatus: cb => { receive = cb; },
     getSystemLanguage: async () => 'zh-Hans-CN',
     retrySetup: t.mock.fn(),
+    exportDiagnostics: t.mock.fn(async () => ({ canceled: false, path: '/tmp/drumaio-logs.md', bytes: 10 })),
   };
   await import('../desktop/setup.js');
   const element = id => window.document.getElementById(id);
@@ -146,4 +156,73 @@ test('setup DOM localizes, reports incoming progress and lets the user retry a f
   receive({ phase: 'retrying' });
   assert.equal(element('log').textContent, '');
   assert.equal(element('retry').hidden, true);
+  // An out-of-memory recovery is not a setup retry: the analysis continues in the background,
+  // so the status must say so and must never blame the user's machine or mention memory.
+  receive({ phase: 'retrying', reason: 'recovering' });
+  assert.match(element('status').textContent, /正在恢复/);
+  assert.doesNotMatch(element('status').textContent, /内存|memory/i);
+  assert.equal(element('retry').hidden, true);
+  assert.equal(element('exportLogs').hidden, true);
+  // "Backend stopped unexpectedly" is the moment a user most needs to send us something: the
+  // export button appears with Retry, and reports the saved bundle without leaving the page.
+  assert.equal(element('exportLogs').hidden, true);
+  receive({ phase: 'stopped' });
+  assert.equal(element('exportLogs').hidden, false);
+  assert.match(element('exportLogs').textContent, /导出日志/);
+  await element('exportLogs').onclick();
+  assert.equal(window.drumaio.exportDiagnostics.mock.callCount(), 1);
+  assert.match(element('exportLogsStatus').textContent, /日志已导出/);
+  window.drumaio.exportDiagnostics.mock.mockImplementationOnce(async () => { throw new Error('disk full'); });
+  await element('exportLogs').onclick();
+  assert.match(element('exportLogsStatus').textContent, /disk full/);
+});
+
+test('setup view preserves recovering reason across localization refresh', async () => {
+  const { INITIAL_VIEW, applyStatus, viewFor } = await import('../desktop/setup-view.mjs');
+  const { setupCopy } = await import('../desktop/setup-copy.mjs');
+  const zh = setupCopy('zh');
+  const recovering = applyStatus(INITIAL_VIEW, { phase: 'retrying', reason: 'recovering' }, zh);
+  assert.equal(recovering.reason, 'recovering');
+  assert.match(recovering.status, /正在恢复/);
+  const refreshed = viewFor(
+    { phase: recovering.phase, mode: recovering.mode, reason: recovering.reason, overallPct: recovering.pct },
+    zh,
+    recovering.mode,
+  );
+  assert.match(refreshed.status, /正在恢复/);
+  const plainRetry = applyStatus(recovering, { phase: 'retrying' }, zh);
+  assert.equal(plainRetry.reason, undefined);
+  assert.match(plainRetry.status, /正在重新尝试初始化/);
+});
+
+test('setup DOM keeps recovering copy when status arrives before language lookup finishes', async t => {
+  const fs = await import('node:fs/promises');
+  const { window } = new JSDOM(await fs.readFile(new URL('../desktop/setup.html', import.meta.url), 'utf8'));
+  const original = Object.fromEntries(['window', 'document', 'navigator'].map(key => [
+    key, Object.getOwnPropertyDescriptor(globalThis, key),
+  ]));
+  for (const key of ['window', 'document', 'navigator']) {
+    Object.defineProperty(globalThis, key, { value: key === 'window' ? window : window[key], configurable: true });
+  }
+  t.after(() => {
+    window.close();
+    for (const [key, descriptor] of Object.entries(original)) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  });
+  let receive;
+  let resolveLang;
+  const langReady = new Promise(resolve => { resolveLang = resolve; });
+  window.drumaio = {
+    onSetupStatus: cb => { receive = cb; },
+    getSystemLanguage: () => langReady,
+    retrySetup: t.mock.fn(),
+  };
+  const loaded = import('../desktop/setup.js?recovering-race');
+  await new Promise(resolve => setImmediate(resolve));
+  receive({ phase: 'retrying', reason: 'recovering' });
+  resolveLang('zh-Hans-CN');
+  await loaded;
+  assert.match(window.document.getElementById('status').textContent, /正在恢复/);
 });

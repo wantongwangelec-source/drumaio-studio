@@ -10,6 +10,7 @@ import argparse
 import bisect
 import json
 import math
+import os
 import time
 from pathlib import Path
 
@@ -1434,7 +1435,12 @@ def run_pipeline(
         print(f"[1/3] reuse existing drums.wav at {drums_wav}")
     else:
         print(f"[1/3] Demucs separating drums from {audio_path.name} ...")
-        separate_drums(audio_path, drums_wav)
+        if os.environ.get("DRUMAIO_ADT_SAFE") == "1":
+            # Restarted by the shell after an out-of-memory kill: bound the peak to one chunk.
+            print("  memory-safe mode requested by the shell")
+            separate_drums(audio_path, drums_wav, safe=True)
+        else:
+            separate_drums(audio_path, drums_wav)
     _emit("separating", 1.0)
     timings["separate"] = round(time.time() - t0, 2)
 

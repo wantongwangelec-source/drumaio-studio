@@ -131,6 +131,27 @@ def test_pipeline_uses_model_cache_and_can_trim_the_intro_on_explicit_request(rh
     assert calls == ["kit", "jarredou"]
 
 
+def test_safe_mode_env_makes_the_pipeline_separate_in_memory_bounded_chunks(rhythm, tmp_path, monkeypatch):
+    """The shell restarts a job with DRUMAIO_ADT_SAFE=1 after the OS killed the backend for
+    running out of memory; the pipeline must then ask for chunked separation, and must not
+    pass the flag on the normal path (a plain two-argument call)."""
+    audio, _ = rhythm
+    seen = []
+
+    def separate(src, dst, **options):
+        seen.append(options)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dst)
+    monkeypatch.setattr(pipeline, "separate_drums", separate)
+
+    monkeypatch.delenv("DRUMAIO_ADT_SAFE", raising=False)
+    pipeline.run_pipeline(audio, tmp_path / "a.json", workdir=tmp_path / "cache", transcriber="adtof")
+    monkeypatch.setenv("DRUMAIO_ADT_SAFE", "1")
+    pipeline.run_pipeline(audio, tmp_path / "b.json", workdir=tmp_path / "cache", transcriber="adtof")
+    monkeypatch.delenv("DRUMAIO_ADT_SAFE", raising=False)
+    assert seen == [{}, {"safe": True}]
+
+
 def test_pipeline_rejects_an_unknown_transcriber(rhythm, tmp_path):
     audio, _ = rhythm
     with pytest.raises(ValueError, match="unknown transcriber"):

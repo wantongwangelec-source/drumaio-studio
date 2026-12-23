@@ -997,6 +997,7 @@ export const App: React.FC = () => {
     let unsubUpdate: (() => void) | undefined;
     let unsubLibrary: (() => void) | undefined;
     let unsubUI: (() => void) | undefined;
+    let unsubRendererErrors: (() => void) | undefined;
     let unsubApproval: (() => void) | undefined;
     if (bridge.readUpdateState) {
       void bridge
@@ -1037,6 +1038,29 @@ export const App: React.FC = () => {
     if (bridge.onWorkspaceUIChanged) {
       unsubUI = bridge.onWorkspaceUIChanged((next) => setUIState(next));
     }
+    // Uncaught renderer errors have nowhere to go (sandbox + contextIsolation = no fs). Forward
+    // them to main, which rate-limits and writes them to logs/main.log for the Export logs bundle.
+    if (bridge.reportRendererError) {
+      const onError = (event: ErrorEvent) =>
+        bridge.reportRendererError?.({
+          message: String(event.message || ""),
+          stack: event.error?.stack || "",
+          source: event.filename,
+          lineno: event.lineno,
+          colno: event.colno,
+        });
+      const onRejection = (event: PromiseRejectionEvent) =>
+        bridge.reportRendererError?.({
+          message: String(event.reason?.message || event.reason || "unhandled rejection"),
+          stack: String(event.reason?.stack || ""),
+        });
+      window.addEventListener("error", onError);
+      window.addEventListener("unhandledrejection", onRejection);
+      unsubRendererErrors = () => {
+        window.removeEventListener("error", onError);
+        window.removeEventListener("unhandledrejection", onRejection);
+      };
+    }
     if (bridge.onAgentApprovalRequest) {
       unsubApproval = bridge.onAgentApprovalRequest((req) => {
         setApprovalQueue((prev) => [...prev, req]);
@@ -1046,6 +1070,7 @@ export const App: React.FC = () => {
       unsubUpdate?.();
       unsubLibrary?.();
       unsubUI?.();
+      unsubRendererErrors?.();
       unsubApproval?.();
     };
   }, [lang, refreshLibrary]);
@@ -1080,6 +1105,18 @@ export const App: React.FC = () => {
   const trackedSong = useMemo(
     () => (trackedImportName ? songs.find((item) => item.name === trackedImportName) || null : null),
     [songs, trackedImportName],
+  );
+
+  // A job the backend was running when it crashed has no in-memory JOBS entry after the
+  // restart, so nothing tracks it. The backend still lists it with `job.error`, so surface it
+  // here — otherwise the library looks empty while re-uploading the file says the name is taken.
+  const [dismissedInterrupted, setDismissedInterrupted] = useState<Set<string>>(() => new Set());
+  const interruptedSong = useMemo(
+    () =>
+      trackedImportName
+        ? undefined
+        : songs.find((item) => item.job?.error && !item.processed && !item.bars && !dismissedInterrupted.has(item.name)),
+    [dismissedInterrupted, songs, trackedImportName],
   );
 
   const trackedSongSettled = Boolean(
@@ -1120,6 +1157,16 @@ export const App: React.FC = () => {
         status: "error",
       };
     }
+    if (interruptedSong?.job) {
+      return {
+        name: interruptedSong.name,
+        stage: interruptedSong.job.stage || tPair(lang, "导入失败", "Import failed"),
+        pct: interruptedSong.job.pct,
+        error: interruptedSong.job.error,
+        status: "error",
+        interrupted: true,
+      };
+    }
     if (trackedSong && (trackedSong.processed || trackedSong.bars)) {
       return {
         name: trackedSong.name,
@@ -1130,7 +1177,14 @@ export const App: React.FC = () => {
       };
     }
     return null;
-  }, [lang, runningSongJob, submittingImport, trackedSong]);
+  }, [interruptedSong, lang, runningSongJob, submittingImport, trackedSong]);
+
+  const dismissActiveJob = useCallback(() => {
+    if (interruptedSong) {
+      setDismissedInterrupted((prev) => new Set(prev).add(interruptedSong.name));
+    }
+    setTrackedImportName(null);
+  }, [interruptedSong]);
 
   useEffect(() => {
     if (!hasActiveJob && !submittingImport && (!trackedImportName || trackedSongSettled)) return;
@@ -4736,7 +4790,20 @@ export const App: React.FC = () => {
                   setTrackedImportName(null);
                   void loadSongByName(n);
                 }}
-                onDismissJob={() => setTrackedImportName(null)}
+                onDismissJob={dismissActiveJob}
+                onRetryJob={(name) => {
+                  const item = songsRef.current.find((s) => s.name === name);
+                  // Retry re-runs on the media already stored for the song. Pick the route the
+                  // same way the context menu does, so an audio-only orphan goes back to ADT.
+                  const route: "auto" | "omr" | "adt" =
+                    item?.hasVideo ? "auto" : item?.scoreFormat === "pdf" || item?.hasPdf ? "omr" : item?.hasAudio ? "adt" : "auto";
+                  if (interruptedSong?.name === name) {
+                    setDismissedInterrupted((prev) => new Set(prev).add(name));
+                  }
+                  setTrackedImportName(name);
+                  setStatusText(`${name}: ${tPair(lang, "重新排队分析…", "Re-queuing analysis…")}`);
+                  void handleProcessSong(name, importStep, route);
+                }}
                 onCancelJob={handleCancelImportJob}
                 cancellingJob={cancellingJob}
                 onFetchUrl={handleFetchUrl}

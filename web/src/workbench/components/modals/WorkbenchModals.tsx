@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Archive, Cpu, Mic, Palette, Play, RefreshCw, RotateCcw, Upload, Volume2 } from "lucide-react";
+import { Archive, Cpu, FileText, Mic, Palette, Play, RefreshCw, RotateCcw, Upload, Volume2 } from "lucide-react";
 import {
   ALL_DRUMS,
   DRUM_KIT_LABELS,
@@ -1559,8 +1559,83 @@ export const DrumSoundsPanel: React.FC<{
   );
 };
 
+/* ---------- Diagnostics: export a log bundle for support ---------- */
+export const DiagnosticsPanel: React.FC<{ lang: Lang }> = ({ lang }) => {
+  const bridge = getDesktopBridge();
+  const available = Boolean(bridge?.exportDiagnostics);
+  const [logsDir, setLogsDir] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [result, setResult] = useState<{ path: string; bytes: number } | null>(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!bridge?.readDiagnosticsInfo) return;
+    let cancelled = false;
+    bridge.readDiagnosticsInfo().then((info) => { if (!cancelled) setLogsDir(info.logsDir); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  const runExport = async () => {
+    if (!bridge?.exportDiagnostics) return;
+    setExporting(true);
+    setError("");
+    try {
+      const res = await bridge.exportDiagnostics();
+      if (!res.canceled && res.path) setResult({ path: res.path, bytes: res.bytes ?? 0 });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  return (
+    <div className="wb-settings-section">
+      <div className="wb-settings-row">
+        <div>
+          <strong>{tPair(lang, "导出日志", "Export logs")}</strong>
+          <p className="wb-note">
+            {tPair(
+              lang,
+              "打包运行日志、后台引擎输出和系统信息为一个 Markdown 文件，可直接打开查看或发送给支持人员。不包含歌曲音频、API 密钥或个人设置。",
+              "Bundle app logs, engine output and system info into a single Markdown file you can open directly or send to support. Never includes song audio, API keys or preferences.",
+            )}
+          </p>
+          {logsDir && (
+            <p className="wb-note" id="diagnosticsLogsDir">
+              {tPair(lang, "日志目录：", "Logs folder: ")}
+              <code>{logsDir}</code>
+            </p>
+          )}
+        </div>
+        <Button
+          id="diagnosticsExportBtn"
+          variant="primary"
+          disabled={!available || exporting}
+          onClick={() => void runExport()}
+        >
+          {exporting ? tPair(lang, "正在导出…", "Exporting…") : tPair(lang, "导出日志", "Export logs")}
+        </Button>
+      </div>
+      {!available && (
+        <p className="wb-note">
+          {tPair(lang, "日志导出仅在桌面应用中可用。", "Exporting logs is only available in the desktop app.")}
+        </p>
+      )}
+      {result && (
+        <p className="wb-note" id="diagnosticsExportResult" role="status">
+          {tPair(lang, "已导出到：", "Saved to: ")}
+          <code>{result.path}</code>
+          {result.bytes > 0 && ` (${(result.bytes / 1024).toFixed(0)} KB)`}
+        </p>
+      )}
+      {error && <p className="wb-error">{error}</p>}
+    </div>
+  );
+};
+
 /* ---------- Unified Studio Settings Modal ---------- */
-export type SettingsTab = "general" | "sounds" | "ai" | "backup" | "updates";
+export type SettingsTab = "general" | "sounds" | "ai" | "backup" | "updates" | "diagnostics";
 
 export const SettingsModal: React.FC<{
   open: boolean;
@@ -1810,6 +1885,7 @@ export const SettingsModal: React.FC<{
     { id: "ai", label: tPair(lang, "AI 设置", "AI Settings"), icon: <Cpu size={14} aria-hidden="true" /> },
     { id: "backup", label: tPair(lang, "曲库备份", "Library Backup"), icon: <Archive size={14} aria-hidden="true" /> },
     { id: "updates", label: tPair(lang, "软件更新", "Updates"), icon: <RefreshCw size={14} aria-hidden="true" /> },
+    { id: "diagnostics", label: tPair(lang, "诊断与日志", "Diagnostics"), icon: <FileText size={14} aria-hidden="true" /> },
   ];
 
   return (
@@ -2174,6 +2250,8 @@ export const SettingsModal: React.FC<{
               />
             </div>
           )}
+
+          {tab === "diagnostics" && <DiagnosticsPanel lang={lang} />}
 
           {tab === "updates" && (
             <div className="wb-settings-section">

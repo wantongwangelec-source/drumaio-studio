@@ -478,6 +478,79 @@ it("exposes Library Backup inside SettingsModal without native checkboxes", asyn
   expect(document.querySelector(".wb-settings-panel [role='switch']")).toBeInTheDocument();
 });
 
+it("offers Export logs in Settings → Diagnostics, showing where logs live and what is included", async () => {
+  const previous = (window as unknown as { drumaio?: unknown }).drumaio;
+  const exportDiagnostics = vi.fn(async () => ({ canceled: false, path: "/users/me/Documents/drumaio-logs-2026-12-23.md", bytes: 2048 }));
+  (window as unknown as { drumaio?: unknown }).drumaio = {
+    readDiagnosticsInfo: async () => ({ logsDir: "/users/me/Library/Application Support/Drumaio Studio/logs", system: "app version: 0.5.4\n" }),
+    exportDiagnostics,
+  };
+  try {
+    render(
+      <SettingsModal
+        open
+        initialTab="diagnostics"
+        lang="en"
+        themeName="Light"
+        drumKit="rock"
+        drumVariants={{}}
+        aiSettings={{ endpoint: "", model: "", key: "" }}
+        updateState={{ status: "idle", currentVersion: "0.5.4", canInstall: false, loaded: true }}
+        onChangeTheme={vi.fn()}
+        onChangeLang={vi.fn()}
+        onSelectDrumKit={vi.fn()}
+        onSelectVariant={vi.fn()}
+        onPreviewDrum={vi.fn()}
+        onPreviewKitGroove={vi.fn()}
+        onSaveAISettings={vi.fn()}
+        onUpdateStateChange={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(button("Export logs")).toBeInTheDocument();
+    // Privacy is stated up front: the user should know what leaves the machine before clicking.
+    expect(document.querySelector(".wb-settings-panel")).toHaveTextContent(/No song audio, API keys|never includes (song|audio)/i);
+    await waitFor(() => expect(document.querySelector(".wb-settings-panel")).toHaveTextContent(/Drumaio Studio\/logs/));
+    fireEvent.click(button("Export logs"));
+    await waitFor(() => expect(exportDiagnostics).toHaveBeenCalledWith());
+    expect(await screen.findByText(/drumaio-logs-2026-12-23\.md/)).toBeVisible();
+  } finally {
+    (window as unknown as { drumaio?: unknown }).drumaio = previous;
+  }
+});
+
+it("tells the user when Export logs is unavailable outside the desktop app", () => {
+  const previous = (window as unknown as { drumaio?: unknown }).drumaio;
+  delete (window as unknown as { drumaio?: unknown }).drumaio;
+  try {
+    render(
+      <SettingsModal
+        open
+        initialTab="diagnostics"
+        lang="en"
+        themeName="Light"
+        drumKit="rock"
+        drumVariants={{}}
+        aiSettings={{ endpoint: "", model: "", key: "" }}
+        updateState={{ status: "idle", currentVersion: "0.5.4", canInstall: false, loaded: true }}
+        onChangeTheme={vi.fn()}
+        onChangeLang={vi.fn()}
+        onSelectDrumKit={vi.fn()}
+        onSelectVariant={vi.fn()}
+        onPreviewDrum={vi.fn()}
+        onPreviewKitGroove={vi.fn()}
+        onSaveAISettings={vi.fn()}
+        onUpdateStateChange={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(button("Export logs")).toBeDisabled();
+    expect(document.querySelector(".wb-settings-panel")).toHaveTextContent(/desktop app/i);
+  } finally {
+    (window as unknown as { drumaio?: unknown }).drumaio = previous;
+  }
+});
+
 it("renders PracticeModal in grouped cards with switches, wheel pickers, and slider", () => {
   const song = performanceSong(4);
   const onApply = vi.fn();

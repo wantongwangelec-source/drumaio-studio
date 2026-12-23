@@ -8,7 +8,7 @@ corrected grid for downstream ADT packaging:
 Run (in the OMR venv, from repo root):
   .venv-adt/Scripts/python.exe scripts/omr_studio.py     # serves http://127.0.0.1:8731
 """
-import sys, json, time, os, stat, asyncio, threading, subprocess, base64, zipfile, re, tempfile, urllib.parse, shutil, uuid
+import sys, json, time, os, stat, asyncio, threading, subprocess, base64, zipfile, re, tempfile, urllib.parse, shutil, uuid, platform
 from statistics import median
 sys.path.insert(0, "scripts")
 from pathlib import Path
@@ -272,6 +272,57 @@ _bilibili_video_id = _fetch.bilibili_video_id
 _bili_api = _fetch.bili_api
 
 
+def _job_state_path(name):
+    return song_dir(name) / "job_state.json"
+
+
+def _log_event(event, **fields):
+    """One structured line on stderr for the crash-report log. Deliberately terse: a
+    handful of lifecycle events, never per-request access logs, never file names or
+    anything else the user uploaded — size and duration are all we need to tell an
+    out-of-memory crash on a long file apart from a model/driver failure."""
+    detail = " ".join(f"{key}={value}" for key, value in fields.items() if value is not None)
+    print(f"[event={event}]{(' ' + detail) if detail else ''}", file=sys.stderr, flush=True)
+
+
+def _runtime_versions():
+    """What is actually importable right now, for Settings → Diagnostics → Export logs.
+    Never raises: a half-installed runtime is exactly when this must still answer."""
+    info = {"python": platform.python_version(), "torch": None, "mps": False, "cuda": False}
+    try:
+        import torch
+        info["torch"] = getattr(torch, "__version__", None)
+        info["mps"] = bool(getattr(torch.backends, "mps", None) and torch.backends.mps.is_available())
+        info["cuda"] = bool(torch.cuda.is_available())
+    except Exception:
+        pass
+    return info
+
+
+def _write_job_state(name, info):
+    """Mirror job status to disk so an interrupted analysis can be shown after
+    the backend restarts (JOBS is in-memory and is lost when the process dies)."""
+    try:
+        _job_state_path(name).write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _clear_job_state(name):
+    try:
+        _job_state_path(name).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _drop_job(name):
+    """Forget a cancelled job in memory and on disk, so a cancelled analysis is
+    not mistaken later for one that was interrupted by a backend crash."""
+    with LOCK:
+        JOBS.pop(name, None)
+    _clear_job_state(name)
+
+
 def set_status(name, stage, pct, error=None, paused=None):
     with LOCK:
         ctrl = JOB_CONTROLS.get(name)
@@ -279,6 +330,11 @@ def set_status(name, stage, pct, error=None, paused=None):
             return
         JOBS[name] = {"stage": stage, "pct": pct, "error": error,
                       "paused": paused}
+        finished = pct >= 100 and not error
+    if finished:
+        _clear_job_state(name)
+    else:
+        _write_job_state(name, JOBS[name])
 
 
 def _http_download(media_url, dst, name, label):
@@ -323,8 +379,7 @@ def start_media_pipeline(name, mp4_path, step=8.0, route="auto", trim_to_drums=F
                 mp3 = extract_audio(n, p)
                 run_adt_pipeline(n, mp3, trim_to_drums)
             except JobCancelled:
-                with LOCK:
-                    JOBS.pop(n, None)
+                _drop_job(n)
             finally:
                 _end_job(n, ctrl)
     else:
@@ -648,6 +703,27 @@ def run_adt_pipeline(name, audio_path, trim_to_drums=None, ctrl=None):
         workdir.mkdir(parents=True, exist_ok=True)
         grid_out = workdir / f"{Path(audio_path).stem}.json"
 
+        # The one line that tells an out-of-memory crash on a long file apart from a
+        # model/driver failure. Duration is probed here because every ADT path (upload,
+        # retry, replace) converges on this function with the audio already on disk.
+        def _safe(probe, fallback=None):
+            try:
+                return probe()
+            except Exception:
+                return fallback
+        # Reuse the separator's own choice so the log says what Demucs really ran on.
+        def _device():
+            from drummer_adt.separate_drums import _pick_device
+            return _pick_device()
+        # Each field degrades on its own: the device matters most and never depends on
+        # the audio file being readable.
+        _log_event(
+            "adt-start", name=name,
+            device=_safe(_device),
+            audio_bytes=_safe(lambda: audio_path.stat().st_size),
+            duration_s=_safe(lambda: round(_video_duration(audio_path))),
+        )
+
         def cb(phase, value):
             check_job_cancelled(name, active)
             stage, base = _ADT_PHASES.get(phase, ("处理中", 50))
@@ -725,10 +801,14 @@ def run_adt_pipeline(name, audio_path, trim_to_drums=None, ctrl=None):
             trimToDrums=bool(trim_to_drums),
         )
         set_status(name, "完成（ADT）", 100)
+        _log_event("adt-done", name=name)
     except JobCancelled:
-        with LOCK:
-            JOBS.pop(name, None)
+        _log_event("adt-cancelled", name=name)
+        _drop_job(name)
     except Exception as e:
+        # The message itself is already in the job state (Library table); here only the class,
+        # so the log stays one line and free of paths.
+        _log_event("adt-failed", name=name, error=type(e).__name__, stage=JOBS.get(name, {}).get("stage"))
         set_status(name, "ADT 失败", 100, error=str(e))
     finally:
         _end_job(name, active)
@@ -746,8 +826,7 @@ def run_auto_pipeline(name, mp4_path, step, ctrl=None):
         kind = classify_video(mp4_path)
         check_job_cancelled(name, active)
     except JobCancelled:
-        with LOCK:
-            JOBS.pop(name, None)
+        _drop_job(name)
         _end_job(name, active)
         return
     except Exception as e:
@@ -763,8 +842,7 @@ def run_auto_pipeline(name, mp4_path, step, ctrl=None):
             mp3 = extract_audio(name, mp4_path)
             check_job_cancelled(name, active)
         except JobCancelled:
-            with LOCK:
-                JOBS.pop(name, None)
+            _drop_job(name)
             _end_job(name, active)
             return
         except Exception as e:
@@ -906,8 +984,7 @@ def run_pipeline(name, mp4_path, step, ctrl=None):
         )
         set_status(name, "完成", 100)
     except JobCancelled:
-        with LOCK:
-            JOBS.pop(name, None)
+        _drop_job(name)
     except Exception as e:
         set_status(name, "失败", 100, error=str(e))
     finally:
@@ -1031,8 +1108,7 @@ def run_pdf_omr_pipeline(name, pdf_path, ctrl=None):
         )
         set_status(name, "完成（PDF OMR）", 100)
     except JobCancelled:
-        with LOCK:
-            JOBS.pop(name, None)
+        _drop_job(name)
     except Exception as e:
         set_status(name, "PDF 识谱失败", 100, error=str(e))
     finally:
@@ -1730,6 +1806,68 @@ def _cached_song_summary(name: str, mp4, manifest: dict):
     return dict(summary)
 
 
+def _orphaned_intake_job(name):
+    """Job record for `music/<name>/` that holds a source (audio/PDF) but
+    finished nothing and has no live JOBS entry — i.e. the backend died while
+    analysing it. Returns None for complete songs, in-flight jobs and junk dirs."""
+    sdir = song_dir(name)
+    if not sdir.is_dir() or (sdir / "omr_grid.json").exists():
+        return None
+    has_audio = any(next(sdir.glob(f"*{ext}"), None) is not None for ext in AUDIO_EXTS)
+    if not (has_audio or source_pdf(name).exists()):
+        return None
+    try:
+        saved = json.loads(_job_state_path(name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    if not isinstance(saved, dict):
+        saved = {}
+    try:
+        pct = max(0, min(100, int(saved.get("pct") or 0)))
+    except (TypeError, ValueError):
+        pct = 0
+    # Keep a real failure message if the backend managed to write one before it died; only a
+    # state with no error means the process was killed underneath the job.
+    error = str(saved.get("error") or "").strip() or (
+        "上次分析未完成（后台服务意外退出），请重试或删除 / Previous analysis was interrupted. Retry or delete."
+    )
+    return {
+        "stage": str(saved.get("stage") or "分析未完成"),
+        "pct": pct,
+        "error": error,
+        "paused": None,
+    }
+
+
+def resume_interrupted_adt():
+    """Relaunch audio jobs the OS killed (the shell set DRUMAIO_ADT_SAFE=1 for exactly
+    this). Only jobs whose saved state has *no* error are resumed — a real failure is a
+    result the user must see. Returns the names that were restarted."""
+    if os.environ.get("DRUMAIO_ADT_SAFE") != "1":
+        return []
+    music = ROOT / "music"
+    if not music.is_dir():
+        return []
+    resumed = []
+    for folder in sorted(music.glob("*/")):
+        name = folder.name
+        job = _orphaned_intake_job(name)
+        if job is None or not audio_mp3(name).exists():
+            continue
+        try:
+            saved = json.loads(_job_state_path(name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            saved = {}
+        if not isinstance(saved, dict) or str(saved.get("error") or "").strip():
+            continue
+        _log_event("adt-resume", name=name)
+        _begin_job(name)
+        set_status(name, "排队中（ADT，内存安全模式）", 1)
+        threading.Thread(target=run_adt_pipeline, args=(name, audio_mp3(name)), daemon=True).start()
+        resumed.append(name)
+    return resumed
+
+
 @app.get("/api/videos")
 def videos():
     # union: root-level videos + ingested songs (incl. audio-only ADT songs
@@ -1746,6 +1884,16 @@ def videos():
     for jname, jinfo in jobs_snap.items():
         if jinfo and (jinfo.get("pct", 0) < 100 or jinfo.get("error")):
             names.setdefault(jname, None)
+    # Orphaned intake: the backend crashed mid-analysis, so JOBS was lost but the
+    # song directory (with the uploaded audio) is still on disk. Without this the
+    # library shows nothing while /api/upload still reports the name as taken.
+    orphan_jobs = {}
+    for sdir in (ROOT / "music").iterdir():
+        orphan = _orphaned_intake_job(sdir.name) if sdir.is_dir() and sdir.name not in names else None
+        if orphan is not None:
+            names[sdir.name] = None
+            orphan_jobs[sdir.name] = orphan
+    jobs_snap.update(orphan_jobs)
     with _VIDEOS_SUMMARY_LOCK:
         for stale in list(_VIDEOS_SUMMARY_CACHE.keys()):
             if stale not in names:
@@ -1945,13 +2093,20 @@ def _ingest_audio_upload(name, suffix, data):
     mp3 = audio_mp3(name)
     mp3.parent.mkdir(parents=True, exist_ok=True)
     ctrl = _begin_job(name)
+    # Write the job state BEFORE the bytes land: a directory holding audio with no job state is
+    # what `videos()` treats as an interrupted analysis, and that must never be true mid-upload.
+    set_status(name, "写入音频…", 1)
     if suffix == ".mp3":
         mp3.write_bytes(data)
+        # `name` is the library name the user chose (already shown in the Library table), never
+        # the uploaded file's original name.
+        _log_event("upload", name=name, bytes=len(data), ext=suffix)
         set_status(name, "排队中（ADT）", 1)
         threading.Thread(target=run_adt_pipeline, args=(name, mp3), daemon=True).start()
         return
     tmp = mp3.with_suffix(suffix)
     tmp.write_bytes(data)
+    _log_event("upload", name=name, bytes=len(data), ext=suffix)
     set_status(name, "音频转码中…", 2)
 
     def _transcode_and_run():
@@ -1966,8 +2121,7 @@ def _ingest_audio_upload(name, suffix, data):
             run_adt_pipeline(name, mp3)
         except JobCancelled:
             tmp.unlink(missing_ok=True)
-            with LOCK:
-                JOBS.pop(name, None)
+            _drop_job(name)
             _end_job(name, ctrl)
         except Exception as e:
             tmp.unlink(missing_ok=True)
@@ -2180,6 +2334,7 @@ async def cancel_job(req: Request):
         else:
             procs = []
         JOBS.pop(name, None)
+    _clear_job_state(name)
     with _VIDEOS_SUMMARY_LOCK:
         _VIDEOS_SUMMARY_CACHE.pop(name, None)
     for proc in procs:
@@ -2192,7 +2347,8 @@ def capabilities():
     import importlib.util
     adt_modules = ("torch", "torchaudio", "demucs", "audio_separator", "adtof_pytorch", "beat_this", "pretty_midi")
     missing = [m for m in adt_modules if importlib.util.find_spec(m) is None]
-    return {"ok": True, "omr": True, "adt": len(missing) == 0, "missingAdt": missing}
+    return {"ok": True, "omr": True, "adt": len(missing) == 0, "missingAdt": missing,
+            "runtime": _runtime_versions()}
 
 
 def _status_snapshot(name: str):
@@ -2839,8 +2995,7 @@ def _separate_stems_thread(name, drums_only=False, ctrl=None):
             pass
         set_status(name, "完成", 100)
     except JobCancelled:
-        with LOCK:
-            JOBS.pop(name, None)
+        _drop_job(name)
     except Exception as e:  # noqa: BLE001
         set_status(name, "分离失败", 0, error=str(e))
     finally:
@@ -3356,8 +3511,7 @@ async def delete_song(req: Request):
                 removed.append(str(t.relative_to(ROOT)))
         except Exception as e:  # noqa: BLE001
             errors.append(f"{t.name}: {e}")
-    with LOCK:
-        JOBS.pop(name, None)
+    _drop_job(name)
     with _VIDEOS_SUMMARY_LOCK:
         _VIDEOS_SUMMARY_CACHE.pop(name, None)
     if errors:
@@ -3458,8 +3612,7 @@ async def rename_song(req: Request):
                         encoding="utf-8")
             except Exception:  # noqa: BLE001
                 pass
-        with LOCK:
-            JOBS.pop(old, None)
+        _drop_job(old)
     return {"ok": not errors, "new": new, "moved": moved, "errors": errors}
 
 
@@ -3562,4 +3715,12 @@ install_desktop(app, sys.modules[__name__])
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8731"))
     print(f"OMR Studio -> http://127.0.0.1:{port}")
+    _log_event("backend-start", port=port, **_runtime_versions())
+    try:
+        resumed = resume_interrupted_adt()
+        if resumed:
+            _log_event("adt-resume-started", count=len(resumed))
+    except Exception as e:
+        # Resuming is a courtesy; it must never keep the backend from coming up.
+        _log_event("adt-resume-failed", error=type(e).__name__)
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

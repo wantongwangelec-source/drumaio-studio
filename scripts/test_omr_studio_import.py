@@ -355,7 +355,8 @@ def test_restore_keeps_current_files_on_failure_or_busy(client, monkeypatch):
         return real(path, raw)
     monkeypatch.setattr(originals, "atomic_write", fail_second)
     assert client.post("/api/delete-annotated", json={"name": "Song"}).status_code == 500
-    assert {p.name: p.read_bytes() for p in sdir.glob("*.json")} == before
+    # job_state.json is pipeline bookkeeping written by set_status, not a restore target.
+    assert {p.name: p.read_bytes() for p in sdir.glob("*.json") if p.name != "job_state.json"} == before
     assert (sdir / "drums.wav").read_bytes() == b"current stem"
 
 
