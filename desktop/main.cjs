@@ -6,7 +6,7 @@ const { readFile, writeFile, rename } = require('node:fs/promises');
 const { join, resolve } = require('node:path');
 const os = require('node:os');
 const net = require('node:net');
-const { prepareRuntime, resolveSharedRuntimeRoot } = require('./runtime.cjs');
+const { prepareRuntime, resolveSharedRuntimeRoot, readSystemMemory, evaluateMemoryStatus } = require('./runtime.cjs');
 const { resolveDevConfig } = require('./dev-origin.cjs');
 const { createAgentPolicy } = require('./agent-policy.cjs');
 const { createWorkspaceUIStore } = require('./workspace-ui.cjs');
@@ -270,6 +270,17 @@ ipcMain.handle('diagnostics-export', async (event, payload) => {
   const result = await diagnostics.exportBundle({ destination });
   diagnostics.record('diagnostics-exported', { bytes: result.bytes });
   return { ...result, canceled: false };
+});
+ipcMain.handle('system-status-read', event => {
+  if (!trusted(event)) throw new Error('Forbidden');
+  const mem = evaluateMemoryStatus(readSystemMemory());
+  return {
+    platform: process.platform,
+    arch: process.arch,
+    osRelease: os.release(),
+    ...mem,
+    safeModeRecovered: safeModeRelaunches > 0,
+  };
 });
 // The renderer has no Node access (sandbox + contextIsolation), so uncaught errors there can
 // only reach disk through this channel. Rate limited inside diagnostics.cjs.
@@ -537,7 +548,8 @@ async function boot() {
   bootAttempts += 1;
   diagnostics.record('boot', { attempt: bootAttempts });
   const runtimeRoot = resolveSharedRuntimeRoot({ dataRoot, env: process.env });
-  const progress = value => window?.webContents.send('setup-status', value);
+  const memoryStatus = evaluateMemoryStatus(readSystemMemory());
+  const progress = value => window?.webContents.send('setup-status', memoryStatus.lowMemory ? { memoryWarning: memoryStatus, ...value } : value);
   try {
     const runtime = await prepareRuntime(codeRoot, dataRoot, progress, undefined, { runtimeRoot });
     const launchMode = runtime.reused ? 'launch' : 'setup';
@@ -673,10 +685,18 @@ async function boot() {
     }
     throw Object.assign(new Error('Backend startup timed out'), { setupPhase: 'timeout' });
   } catch (error) {
-    diagnostics.record('boot-failed', { message: error.message, phase: error.setupPhase || 'failed' });
+    const setupReason = error && typeof error.setupReason === 'string' ? error.setupReason : undefined;
+    const setupMeta = error && error.setupMeta && typeof error.setupMeta === 'object' ? error.setupMeta : undefined;
+    diagnostics.record('boot-failed', { message: error.message, phase: error.setupPhase || 'failed', ...(setupReason ? { reason: setupReason } : {}) });
     await updates?.failed();
     backend?.kill(); backend = undefined; origin = undefined;
-    window?.webContents.send('setup-status', { phase: error.setupPhase || 'failed', error: String(error.message) });
+    window?.webContents.send('setup-status', {
+      phase: error.setupPhase || 'failed',
+      ...(setupReason ? { reason: setupReason } : {}),
+      ...(setupMeta ? { meta: setupMeta } : {}),
+      ...(memoryStatus.lowMemory ? { memoryWarning: memoryStatus } : {}),
+      error: String(error.message),
+    });
     if (process.env.DRUMAIO_SMOKE_EXIT) {
       rmSync(join(dataRoot, 'mcp-bridge.json'), { force: true });
       await writeFile(join(dataRoot, 'smoke-failed.txt'), error.stack || String(error));

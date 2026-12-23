@@ -1,8 +1,127 @@
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const { mkdir, readFile, writeFile, rename } = require('node:fs/promises');
+const fs = require('node:fs');
 const os = require('node:os');
 const { join } = require('node:path');
 const { createHash } = require('node:crypto');
+
+const MIN_MACOS_MAJOR = 13;
+const GiB = 1024 ** 3;
+// 8 GiB Macs report ~8.0 GiB total; allow headroom for firmware/reserved memory on PCs too.
+const LOW_TOTAL_MEMORY_BYTES = 8.5 * GiB;
+const LOW_AVAILABLE_MEMORY_BYTES = 2.0 * GiB;
+
+function parseDarwinMajorVersion(release = os.release()) {
+  const m = String(release || '').trim().match(/^(\d+)(?:\.|$)/);
+  if (!m) return null;
+  const darwinMajor = Number(m[1]);
+  if (!Number.isFinite(darwinMajor) || darwinMajor < 20) return null;
+  return darwinMajor - 9;
+}
+
+function classifySetupFailure(error, { platform = process.platform, osRelease = os.release() } = {}) {
+  if (platform === 'darwin') {
+    const macOSMajor = parseDarwinMajorVersion(osRelease);
+    if (macOSMajor !== null && macOSMajor < MIN_MACOS_MAJOR) {
+      return { kind: 'unsupported-macos', currentMacOS: macOSMajor, minMacOS: MIN_MACOS_MAJOR };
+    }
+  }
+  const message = stripAnsi(error && error.message ? error.message : String(error || ''));
+  if (/doesn't have a source distribution or wheel for the current platform|only has wheels for the following platform/i.test(message)) {
+    const pkgMatch = message.match(/Distribution `([^`\s@]+)/i) || message.match(/but `([^`]+)`(?:\s*\(v([^)]+)\))?/i);
+    const currentMatch = message.match(/You're on [^\n`]*`([^`]+)`/i);
+    const requiredMatch = message.match(/only has wheels for the following platform:\s*`([^`]+)`/i);
+    let packageName = pkgMatch ? pkgMatch[1] : undefined;
+    if (pkgMatch && pkgMatch[2] && !packageName.includes('==')) {
+      packageName = `${pkgMatch[1]}==${pkgMatch[2]}`;
+    }
+    return {
+      kind: 'wheel-platform-mismatch',
+      packageName,
+      currentPlatform: currentMatch ? currentMatch[1] : undefined,
+      requiredPlatform: requiredMatch ? requiredMatch[1] : undefined,
+    };
+  }
+  return { kind: 'generic' };
+}
+
+function parseDarwinVmStatBytes(vmStatText, pageSize = 4096) {
+  const size = Number(pageSize);
+  if (!Number.isFinite(size) || size <= 0) return null;
+  const counts = {};
+  for (const line of String(vmStatText || '').split(/\r?\n/)) {
+    const idx = line.indexOf(':');
+    if (idx === -1) continue;
+    const key = line.slice(0, idx).trim();
+    const raw = line.slice(idx + 1).trim().replace(/\.$/, '');
+    if (/^\d+$/.test(raw)) counts[key] = Number(raw);
+  }
+  const keys = ['Pages free', 'Pages inactive', 'Pages speculative'];
+  if (!keys.some(k => Object.prototype.hasOwnProperty.call(counts, k))) return null;
+  return keys.reduce((sum, k) => sum + (counts[k] || 0), 0) * size;
+}
+
+function readSystemMemory({
+  platform = process.platform,
+  totalmem = () => os.totalmem(),
+  freemem = () => os.freemem(),
+  exec = execFileSync,
+  readText = p => fs.readFileSync(p, 'utf8'),
+} = {}) {
+  let totalMemBytes = null;
+  let availableMemBytes = null;
+  try {
+    totalMemBytes = Number(totalmem());
+    if (!Number.isFinite(totalMemBytes) || totalMemBytes <= 0) totalMemBytes = null;
+  } catch {
+    totalMemBytes = null;
+  }
+  if (platform === 'darwin') {
+    try {
+      const pageSize = Number(String(exec('sysctl', ['-n', 'hw.pagesize'], { encoding: 'utf8', timeout: 1500 })).trim());
+      const vmStat = String(exec('vm_stat', [], { encoding: 'utf8', timeout: 1500 }));
+      availableMemBytes = parseDarwinVmStatBytes(vmStat, pageSize);
+    } catch {
+      availableMemBytes = null;
+    }
+  } else if (platform === 'linux') {
+    try {
+      const text = readText('/proc/meminfo');
+      const m = text.match(/^MemAvailable:\s*(\d+)\s*kB/m);
+      if (m) availableMemBytes = Number(m[1]) * 1024;
+    } catch {
+      availableMemBytes = null;
+    }
+  }
+  if (availableMemBytes === null) {
+    try {
+      const free = Number(freemem());
+      if (Number.isFinite(free) && free >= 0) availableMemBytes = free;
+    } catch {
+      availableMemBytes = null;
+    }
+  }
+  return { totalMemBytes, availableMemBytes };
+}
+
+function evaluateMemoryStatus({ totalMemBytes, availableMemBytes } = {}) {
+  const total = typeof totalMemBytes === 'number' && Number.isFinite(totalMemBytes) && totalMemBytes > 0 ? totalMemBytes : null;
+  const avail = typeof availableMemBytes === 'number' && Number.isFinite(availableMemBytes) && availableMemBytes >= 0 ? availableMemBytes : null;
+  let lowMemoryReason = null;
+  if (total !== null && total <= LOW_TOTAL_MEMORY_BYTES) {
+    lowMemoryReason = 'low-total';
+  } else if (avail !== null && avail < LOW_AVAILABLE_MEMORY_BYTES) {
+    lowMemoryReason = 'low-available';
+  }
+  return {
+    totalMemBytes: total,
+    availableMemBytes: avail,
+    totalMemGiB: total !== null ? Math.round((total / GiB) * 10) / 10 : null,
+    availableMemGiB: avail !== null ? Math.round((avail / GiB) * 10) / 10 : null,
+    lowMemory: Boolean(lowMemoryReason),
+    lowMemoryReason,
+  };
+}
 
 const STAGE_WEIGHTS = {
   python: 0.15,
@@ -202,6 +321,19 @@ function run(command, args, options = {}) {
 }
 
 async function prepareRuntime(codeRoot, dataRoot, onProgress, execute = run, options = {}) {
+  const platform = options.platform || process.platform;
+  const osRelease = options.osRelease || os.release();
+  if (platform === 'darwin') {
+    const macOSMajor = parseDarwinMajorVersion(osRelease);
+    if (macOSMajor !== null && macOSMajor < MIN_MACOS_MAJOR) {
+      const err = new Error(
+        `macOS ${macOSMajor} is not supported. Drumaio Studio requires macOS ${MIN_MACOS_MAJOR} (Ventura) or newer.`,
+      );
+      err.setupReason = 'unsupported-macos';
+      err.setupMeta = { currentMacOS: macOSMajor, minMacOS: MIN_MACOS_MAJOR };
+      throw err;
+    }
+  }
   const runtimeRoot = options.runtimeRoot || dataRoot;
   const modelsRoot = join(runtimeRoot, 'models');
   const uvCacheDir = String(process.env.DRUMAIO_UV_CACHE_DIR || '').trim() || join(runtimeRoot, 'uv-cache');
@@ -259,8 +391,22 @@ async function prepareRuntime(codeRoot, dataRoot, onProgress, execute = run, opt
           log: '[drumaio] CN mirror sync failed, retrying with official upstream endpoints...\n',
         });
         env = officialEnv;
-        await execute(uv, args, { env, onProgress: forwardLog });
+        try {
+          await execute(uv, args, { env, onProgress: forwardLog });
+        } catch (retryError) {
+          const classified = classifySetupFailure(retryError, { platform, osRelease });
+          if (classified.kind !== 'generic' && retryError && typeof retryError === 'object') {
+            retryError.setupReason = classified.kind;
+            retryError.setupMeta = classified;
+          }
+          throw retryError;
+        }
       } else {
+        const classified = classifySetupFailure(error, { platform, osRelease });
+        if (classified.kind !== 'generic' && error && typeof error === 'object') {
+          error.setupReason = classified.kind;
+          error.setupMeta = classified;
+        }
         throw error;
       }
     }
@@ -316,4 +462,10 @@ module.exports = {
   buildRuntimeMirrorEnv,
   createSetupProgressTracker,
   parseUvProgressLine,
+  parseDarwinMajorVersion,
+  classifySetupFailure,
+  parseDarwinVmStatBytes,
+  readSystemMemory,
+  evaluateMemoryStatus,
+  MIN_MACOS_MAJOR,
 };

@@ -1,4 +1,4 @@
-import { setupCopy, systemLanguage } from './setup-copy.mjs';
+import { formatSetupTemplate, setupCopy, systemLanguage } from './setup-copy.mjs';
 import { INITIAL_VIEW, applyStatus, viewFor } from './setup-view.mjs';
 
 const setupRoot = document.getElementById('setupRoot');
@@ -15,11 +15,27 @@ const log = document.getElementById('log');
 const totalFill = document.getElementById('totalFill');
 const totalPct = document.getElementById('totalPct');
 const totalBar = document.getElementById('totalBar');
+const memoryNotice = document.getElementById('memoryNotice');
+const memoryNoticeText = document.getElementById('memoryNoticeText');
+const memoryNoticeDismiss = document.getElementById('memoryNoticeDismiss');
 
 let language = systemLanguage([], navigator.language);
 let copy = setupCopy(language);
 let view = { ...INITIAL_VIEW, status: copy.launchStatus };
 let logOpen = false;
+let memoryNoticeDismissed = false;
+
+function formatMemoryWarning(warning) {
+  if (!warning || !warning.lowMemory) return '';
+  const isZh = language === 'zh';
+  if (warning.lowMemoryReason === 'low-total' && copy.lowMemoryTotal) {
+    return formatSetupTemplate(copy.lowMemoryTotal, warning, isZh);
+  }
+  if (copy.lowMemoryAvailable) {
+    return formatSetupTemplate(copy.lowMemoryAvailable, warning, isZh);
+  }
+  return '';
+}
 
 function setLogOpen(open) {
   logOpen = Boolean(open);
@@ -48,6 +64,12 @@ function render() {
   log.textContent = view.log;
   // Keep the newest line in view as output streams in.
   log.scrollTop = log.scrollHeight;
+
+  if (memoryNotice && memoryNoticeText) {
+    const warnText = !memoryNoticeDismissed && mode === 'setup' ? formatMemoryWarning(view.memoryWarning) : '';
+    memoryNoticeText.textContent = warnText;
+    memoryNotice.hidden = !warnText;
+  }
 }
 
 function receive(message) {
@@ -64,7 +86,8 @@ function applyCopy() {
   totalBar.setAttribute('aria-label', copy.totalProgress);
   retry.textContent = copy.retry;
   if (exportLogs) exportLogs.textContent = copy.exportLogs;
-  view.status = viewFor({ phase: view.phase, mode: view.mode, reason: view.reason, overallPct: view.pct }, copy, view.mode).status;
+  if (memoryNoticeDismiss) memoryNoticeDismiss.setAttribute('aria-label', copy.dismissNotice || 'Dismiss');
+  view.status = viewFor({ phase: view.phase, mode: view.mode, reason: view.reason, meta: view.meta, overallPct: view.pct }, copy, view.mode).status;
 }
 
 window.drumaio.onSetupStatus(receive);
@@ -102,6 +125,13 @@ heading.onkeydown = (event) => {
 retry.onclick = () => {
   window.drumaio.retrySetup();
 };
+
+if (memoryNoticeDismiss) {
+  memoryNoticeDismiss.onclick = () => {
+    memoryNoticeDismissed = true;
+    if (memoryNotice) memoryNotice.hidden = true;
+  };
+}
 
 function exportLogsAvailable() {
   return typeof window.drumaio.exportDiagnostics === 'function';

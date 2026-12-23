@@ -46,6 +46,7 @@ test('preload exposes only the named IPC operations and supports unsubscribing l
     ['writeClipboardText', 'clipboard-write', 'hello clipboard'],
     ['readDiagnosticsInfo', 'diagnostics-info'],
     ['exportDiagnostics', 'diagnostics-export', { destination: 'C:/tmp/x.md' }],
+    ['readSystemStatus', 'system-status-read'],
   ];
   for (const [name, channel, ...args] of commands) {
     assert.deepEqual(await bridge[name](...args), { channel, args });
@@ -193,6 +194,35 @@ test('setup view preserves recovering reason across localization refresh', async
   const plainRetry = applyStatus(recovering, { phase: 'retrying' }, zh);
   assert.equal(plainRetry.reason, undefined);
   assert.match(plainRetry.status, /正在重新尝试初始化/);
+
+  const unsupportedMac = applyStatus(
+    INITIAL_VIEW,
+    { phase: 'failed', reason: 'unsupported-macos', meta: { currentMacOS: 12, minMacOS: 13 } },
+    zh,
+  );
+  assert.equal(unsupportedMac.reason, 'unsupported-macos');
+  assert.match(unsupportedMac.status, /macOS 12/);
+  assert.match(unsupportedMac.status, /macOS 13/);
+
+  const wheelMismatch = applyStatus(
+    INITIAL_VIEW,
+    {
+      phase: 'failed',
+      reason: 'wheel-platform-mismatch',
+      meta: { packageName: 'torch==2.15.0', currentPlatform: 'macosx_13_0_arm64', requiredPlatform: 'macosx_14_0_arm64' },
+    },
+    zh,
+  );
+  assert.equal(wheelMismatch.reason, 'wheel-platform-mismatch');
+  assert.match(wheelMismatch.status, /torch==2\.15\.0/);
+  assert.match(wheelMismatch.status, /macosx_14_0_arm64/);
+
+  const lowMem = applyStatus(
+    INITIAL_VIEW,
+    { phase: 'preparing', mode: 'setup', overallPct: 10, memoryWarning: { lowMemory: true, lowMemoryReason: 'low-total', totalMemGiB: 8, availableMemGiB: 1.5 } },
+    zh,
+  );
+  assert.equal(lowMem.memoryWarning?.lowMemoryReason, 'low-total');
 });
 
 test('setup DOM keeps recovering copy when status arrives before language lookup finishes', async t => {

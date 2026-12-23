@@ -87,6 +87,19 @@ export interface DiagnosticsExportResult {
   bytes?: number;
 }
 
+export interface SystemStatus {
+  platform: string;
+  arch: string;
+  osRelease: string;
+  totalMemBytes: number | null;
+  availableMemBytes: number | null;
+  totalMemGiB?: number | null;
+  availableMemGiB?: number | null;
+  lowMemory: boolean;
+  lowMemoryReason: "low-total" | "low-available" | null;
+  safeModeRecovered: boolean;
+}
+
 export interface UpdateState {
   status: "idle" | "checking" | "current" | "available" | "downloading" | "ready" | "error";
   currentVersion: string;
@@ -143,6 +156,7 @@ export interface DrumaioDesktopAPI {
   // unless a destination is given; the bundle never leaves the machine on its own.
   readDiagnosticsInfo?: () => Promise<DiagnosticsInfo>;
   exportDiagnostics?: (payload?: { destination?: string }) => Promise<DiagnosticsExportResult>;
+  readSystemStatus?: () => Promise<SystemStatus>;
   /** Fire-and-forget: main rate-limits and only trusts the workbench frame. */
   reportRendererError?: (error: { message: string; stack?: string; source?: string; lineno?: number; colno?: number }) => void;
 

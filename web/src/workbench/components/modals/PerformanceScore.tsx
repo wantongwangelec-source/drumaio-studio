@@ -105,11 +105,7 @@ export const PerformanceScoreSystem = memo(function PerformanceScoreSystem({
       const index = current ? measures.findIndex((bar) => current.bar >= bar.startBar && current.bar <= bar.endBar) : -1;
       if (index >= 0 && current && cursor.current && metrics.current[index]) {
         const measure = measures[index];
-        const cell = cursorStep === "beat"
-          ? snapCursorCell(current.cell, 16 / measure.meter[1], "beat")
-          : cursorStep === "note"
-            ? snapCursorCell(current.cell, 16 / measure.meter[1], "note", measureOnsets?.[index])
-            : current.cell;
+        const cell = snapCursorCell(current.cell, 16 / measure.meter[1], cursorStep, measureOnsets?.[index]);
         cursor.current.style.left = `${scoreCursorX(measure, metrics.current[index], current.bar, cell) * 100 / SCORE_SYSTEM_WIDTH}%`;
       }
       if (readPosition) frame = requestAnimationFrame(draw);

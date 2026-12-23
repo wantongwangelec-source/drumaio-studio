@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ChevronLeft, ChevronRight, Loader2, Radio } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, Loader2, Radio, X } from "lucide-react";
 import {
   CELL_ACCENT,
   CELL_DOUBLE_32,
@@ -49,6 +49,7 @@ import {
   type AISettings,
   type DesktopPreferences,
   type PdfImportMode,
+  type SystemStatus,
   type TranscriptionRoute,
   type UpdateState,
   type VideoImportMode,
@@ -1111,6 +1112,43 @@ export const App: React.FC = () => {
   // restart, so nothing tracks it. The backend still lists it with `job.error`, so surface it
   // here — otherwise the library looks empty while re-uploading the file says the name is taken.
   const [dismissedInterrupted, setDismissedInterrupted] = useState<Set<string>>(() => new Set());
+  const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
+  const [dismissedMemoryNotice, setDismissedMemoryNotice] = useState(false);
+  const [dismissedOomNotice, setDismissedOomNotice] = useState(false);
+  const [dismissedImportMemoryNotice, setDismissedImportMemoryNotice] = useState(false);
+
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge?.readSystemStatus) return;
+    let cancelled = false;
+    bridge
+      .readSystemStatus()
+      .then((status) => {
+        if (!cancelled && status) setSystemStatus(status);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const lowMemoryMessage = useMemo(() => {
+    if (!systemStatus?.lowMemory) return null;
+    if (systemStatus.lowMemoryReason === "low-total") {
+      const total = systemStatus.totalMemGiB ?? 8;
+      return tPair(
+        lang,
+        `检测到本机内存较低（${total} GiB）。音频分离与转录会自动在需要时切换分块安全模式，建议先关闭占用较大的应用。`,
+        `Low system memory detected (${total} GiB). Audio separation will switch to chunked safe mode when needed; closing heavy apps is recommended.`,
+      );
+    }
+    const avail = systemStatus.availableMemGiB ?? "<2";
+    return tPair(
+      lang,
+      `当前可用内存较低（约 ${avail} GiB）。音频分离与转录前建议先关闭占用较大的应用，以减少中断风险。`,
+      `Low available memory (about ${avail} GiB). Consider closing heavy apps before audio separation or transcription.`,
+    );
+  }, [lang, systemStatus]);
   const interruptedSong = useMemo(
     () =>
       trackedImportName
@@ -4775,6 +4813,50 @@ export const App: React.FC = () => {
               </div>
             )}
 
+            {systemStatus?.safeModeRecovered && !dismissedOomNotice && (
+              <div className="wb-notices" id="oomRecoveredNotice" role="status">
+                <div className="wb-notices-head">
+                  <div className="wb-notices-summary">
+                    <span>
+                      {tPair(
+                        lang,
+                        "检测到上次音频分析因内存不足被系统终止，已自动切换为低内存分块模式。建议关闭占用较大的应用后重试。",
+                        "The previous audio analysis was stopped due to low memory. Switched to memory-safe chunked mode automatically. Consider closing heavy apps before retrying.",
+                      )}
+                    </span>
+                  </div>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    aria-label={tr(lang, "close")}
+                    title={tr(lang, "close")}
+                    onClick={() => setDismissedOomNotice(true)}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {!systemStatus?.safeModeRecovered && lowMemoryMessage && !dismissedMemoryNotice && (
+              <div className="wb-notices" id="lowMemoryNotice" role="status">
+                <div className="wb-notices-head">
+                  <div className="wb-notices-summary">
+                    <span>{lowMemoryMessage}</span>
+                  </div>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    aria-label={tr(lang, "close")}
+                    title={tr(lang, "close")}
+                    onClick={() => setDismissedMemoryNotice(true)}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </Button>
+                </div>
+              </div>
+            )}
+
             {!song ? (
               <ImportHub
                 embedded
@@ -4785,6 +4867,8 @@ export const App: React.FC = () => {
                 onRouteChange={handleChangeRoute}
                 activeJob={activeImportJob}
                 importError={importError}
+                lowMemoryHint={dismissedImportMemoryNotice ? null : lowMemoryMessage}
+                onDismissLowMemoryHint={() => setDismissedImportMemoryNotice(true)}
                 onDismissError={() => setImportError(null)}
                 onOpenImportedSong={(n) => {
                   setTrackedImportName(null);

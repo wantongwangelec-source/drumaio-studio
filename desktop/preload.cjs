@@ -66,6 +66,7 @@ contextBridge.exposeInMainWorld('drumaio', {
   // crashing renderer never blocks on disk I/O; main rate-limits and trusts only our frame.
   readDiagnosticsInfo: () => ipcRenderer.invoke('diagnostics-info'),
   exportDiagnostics: payload => ipcRenderer.invoke('diagnostics-export', payload || {}),
+  readSystemStatus: () => ipcRenderer.invoke('system-status-read'),
   reportRendererError: error => ipcRenderer.send('renderer-error', error),
 
   // Workbench Command Bus & Interactive Approval

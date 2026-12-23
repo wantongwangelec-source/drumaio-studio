@@ -8,6 +8,7 @@ import * as performanceRecording from "../../audio/performanceRecording";
 import { CELL_GHOST_SECOND_32 } from "../../../drummer-shared/types/pattern";
 import type { UpdateState } from "../../api/desktopBridge";
 import { AIImportModal, AISettingsModal, DrumSoundsPanel, FullScoreModal, PerformanceModal, ScoreInfoModal, SettingsModal, UpdateModal } from "./WorkbenchModals";
+import { PerformanceScoreSystem } from "./PerformanceScore";
 import { PracticeModal } from "./PracticeModal";
 import { BackingOffsetModal } from "./BackingOffsetModal";
 import type { SongPayload } from "../../api/client";
@@ -1332,4 +1333,63 @@ it("reuses Agent local CLI settings in AIImportModal and syncs edits in Settings
     ),
   );
   expect(onSaveAIProvider).toHaveBeenCalledWith("local-cli");
+});
+
+it("snaps the performance score cursor to integer 16th-note positions in both grid and natural modes when cursorStep is sixteenth", () => {
+  const song = performanceSong(1);
+  song.drums = ["Hi-Hat Closed", "Snare", "Kick"];
+  song.grid = [Array(16).fill(1), Array(16).fill(0), Array(16).fill(0)];
+  song.grid[1][4] = 1;
+  song.grid[2][0] = 1;
+
+  for (const naturalSpacing of [false, true]) {
+    const measures = buildScoreSystems(song, naturalSpacing, true, true)[0];
+    let liveCell = 4;
+    const readPosition = () => ({ bar: 0, cell: liveCell });
+    const view = render(
+      <PerformanceScoreSystem
+        lang="en"
+        measures={measures}
+        drums={song.drums}
+        naturalSpacing={naturalSpacing}
+        selectedBar={0}
+        readPosition={readPosition}
+        cursorStep="sixteenth"
+      />,
+    );
+    const cursor = view.container.querySelector(".wb-performance-cursor") as HTMLSpanElement;
+    expect(cursor).toBeInTheDocument();
+    const cell4Left = cursor.style.left;
+
+    // A fractional playhead between 16th notes (4.75) must stay locked on cell 4's notehead.
+    liveCell = 4.75;
+    view.rerender(
+      <PerformanceScoreSystem
+        lang="en"
+        measures={measures}
+        drums={song.drums}
+        naturalSpacing={naturalSpacing}
+        selectedBar={0}
+        readPosition={() => ({ bar: 0, cell: liveCell })}
+        cursorStep="sixteenth"
+      />,
+    );
+    expect(cursor.style.left).toBe(cell4Left);
+
+    // Crossing into cell 5 advances to cell 5's position.
+    liveCell = 5.05;
+    view.rerender(
+      <PerformanceScoreSystem
+        lang="en"
+        measures={measures}
+        drums={song.drums}
+        naturalSpacing={naturalSpacing}
+        selectedBar={0}
+        readPosition={() => ({ bar: 0, cell: liveCell })}
+        cursorStep="sixteenth"
+      />,
+    );
+    expect(Number.parseFloat(cursor.style.left)).toBeGreaterThan(Number.parseFloat(cell4Left));
+    view.unmount();
+  }
 });

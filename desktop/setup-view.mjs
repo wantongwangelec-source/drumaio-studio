@@ -7,9 +7,16 @@
  * shown as separate cards.
  */
 
+import { formatSetupTemplate } from './setup-copy.mjs';
+
 export const LOG_LIMIT = 60000;
 
 const ERROR_PHASES = new Set(['failed', 'stopped', 'timeout']);
+
+function formatTemplate(template, meta = {}, copy = {}) {
+  const isZh = /[\u3400-\u9fff]/.test(String(copy.failed || ''));
+  return formatSetupTemplate(template, meta, isZh);
+}
 
 /** Newest text goes last; the oldest lines are dropped first when the cap is reached. */
 export function appendLog(existing, chunk) {
@@ -30,15 +37,21 @@ export function viewFor(status, copy, fallbackMode = 'launch') {
   const base =
     status.reason === 'recovering'
       ? copy.recovering
-      : mode === 'launch' && (phase === 'starting' || phase === 'opening')
-        ? (copy.launchStatus || copy.opening)
-        : (copy[phase] || copy.failed);
+      : status.reason === 'unsupported-macos' && copy.unsupportedMacOS
+        ? formatTemplate(copy.unsupportedMacOS, status.meta, copy)
+        : status.reason === 'wheel-platform-mismatch' && copy.wheelPlatformMismatch
+          ? formatTemplate(copy.wheelPlatformMismatch, status.meta, copy)
+          : mode === 'launch' && (phase === 'starting' || phase === 'opening')
+            ? (copy.launchStatus || copy.opening)
+            : (copy[phase] || copy.failed);
   const item = status.currentItem ? String(status.currentItem) : '';
   const pct = Math.max(0, Math.min(100, Number(status.overallPct ?? 0) || 0));
   return {
     mode,
     phase,
     reason: status.reason || undefined,
+    meta: status.meta || undefined,
+    memoryWarning: status.memoryWarning || undefined,
     status: item ? `${base} · ${item}` : base,
     pct,
     kind: isError ? 'error' : 'busy',
@@ -50,6 +63,8 @@ export const INITIAL_VIEW = Object.freeze({
   mode: 'launch',
   phase: 'starting',
   reason: undefined,
+  meta: undefined,
+  memoryWarning: undefined,
   status: '',
   pct: 0,
   kind: 'busy',
@@ -75,13 +90,24 @@ export function applyStatus(view, message, copy) {
 
   if (isRetry) {
     // A new attempt starts from scratch: progress, error state and the log of the failed run.
-    next = { ...INITIAL_VIEW, mode: incoming.mode, phase: 'retrying', reason: incoming.reason, status: incoming.status, pct: incoming.pct };
+    next = {
+      ...INITIAL_VIEW,
+      mode: incoming.mode,
+      phase: 'retrying',
+      reason: incoming.reason,
+      meta: incoming.meta,
+      memoryWarning: incoming.memoryWarning ?? view.memoryWarning,
+      status: incoming.status,
+      pct: incoming.pct,
+    };
     return next;
   }
 
   next.mode = incoming.mode;
   next.phase = message.phase ? incoming.phase : view.phase;
   next.reason = message.phase ? incoming.reason : view.reason;
+  next.meta = message.phase ? incoming.meta : view.meta;
+  if (message.memoryWarning) next.memoryWarning = message.memoryWarning;
   next.status = message.phase ? incoming.status || view.status : view.status;
   next.kind = message.phase ? incoming.kind : view.kind;
   next.retryVisible = message.phase ? incoming.retryVisible : view.retryVisible;

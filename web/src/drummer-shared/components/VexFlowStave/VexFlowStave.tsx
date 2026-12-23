@@ -131,12 +131,7 @@ export const VexFlowStave: React.FC<VexFlowStaveProps> = React.memo(function Vex
         const clamped = Math.max(0, Math.min(Math.max(0, cellsPerBar - 0.001), effectiveCell));
         return (clamped / Math.max(1, cellsPerBar)) * 100;
       }
-      const effectiveCell =
-        cursorStep === "beat"
-          ? snapCursorCell(cellValue, cellsPerBeat, "beat")
-          : cursorStep === "note"
-            ? snapCursorCell(cellValue, cellsPerBeat, "note", noteOnsets)
-            : cellValue;
+      const effectiveCell = snapCursorCell(cellValue, cellsPerBeat, cursorStep, noteOnsets);
       const halfW = 50 / Math.max(1, cellsPerBar);
       const centerPct = cursorFractionForBarMetrics(metrics, effectiveCell, cellsPerBar) * 100;
       return Math.max(0, Math.min(100 - 2 * halfW, centerPct - halfW));

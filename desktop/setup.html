@@ -178,6 +178,31 @@
       min-height: 1em;
     }
 
+    .setup-notice {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 12px;
+      border-radius: var(--ui-radius-control);
+      background: #FEF7E0;
+      border: 1px solid #F2D070;
+      color: #6B4E00;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .setup-notice[hidden] { display: none; }
+    .setup-notice-dismiss {
+      background: transparent;
+      border: 0;
+      color: #6B4E00;
+      font: 600 12px var(--font-family-ui);
+      padding: 0 4px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .setup-notice-dismiss:hover { opacity: 0.75; }
+
     /* Log pane aligned directly under the heading at the exact same column width; hidden by default. */
     .setup-log-wrap {
       width: 100%;
@@ -361,6 +386,11 @@
             <div class="setup-launch-fill" id="launchFill"></div>
           </div>
           <p class="setup-launch-status" id="launchStatus"></p>
+        </div>
+
+        <div class="setup-notice" id="memoryNotice" role="status" hidden>
+          <span id="memoryNoticeText"></span>
+          <button id="memoryNoticeDismiss" class="setup-notice-dismiss" type="button" aria-label="Dismiss">×</button>
         </div>
 
         <div class="setup-log-wrap" id="logWrap" hidden>

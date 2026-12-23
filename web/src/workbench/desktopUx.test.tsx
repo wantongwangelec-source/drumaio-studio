@@ -2519,6 +2519,72 @@ describe("Home hub, header trimming & export split button", () => {
     );
   });
 
+  it("shows dismissible low-memory notices on startup, before audio transcription, and after OOM recovery", async () => {
+    localStorage.clear();
+    const prevBridge = window.drumaio;
+    window.drumaio = {
+      ...prevBridge,
+      readSystemStatus: async () => ({
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "22.6.0",
+        totalMemBytes: 8 * 1024 ** 3,
+        availableMemBytes: 1.1 * 1024 ** 3,
+        lowMemory: true,
+        lowMemoryReason: "low-total",
+        safeModeRecovered: false,
+      }),
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("/api/videos")) {
+          return new Response(JSON.stringify({ videos: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+      }),
+    );
+
+    const view = render(<App />);
+    await waitFor(() => expect(view.baseElement.querySelector("#lowMemoryNotice")).toBeTruthy());
+    expect(view.baseElement.querySelector("#lowMemoryNotice")).toHaveTextContent(/内存|memory/i);
+    // ImportHub also surfaces a non-blocking pre-transcription hint while on auto/adt route.
+    expect(view.baseElement.querySelector("#importMemoryNotice")).toBeTruthy();
+    expect(view.baseElement.querySelector("#uploadBtn")).toBeEnabled();
+
+    // Both notices can be dismissed without blocking import actions.
+    fireEvent.click(view.baseElement.querySelector("#lowMemoryNotice button")!);
+    expect(view.baseElement.querySelector("#lowMemoryNotice")).toBeNull();
+    fireEvent.click(view.baseElement.querySelector("#importMemoryNotice button")!);
+    expect(view.baseElement.querySelector("#importMemoryNotice")).toBeNull();
+    view.unmount();
+
+    // After an automatic OOM safe-mode relaunch, the stronger recovery banner appears.
+    window.drumaio = {
+      ...prevBridge,
+      readSystemStatus: async () => ({
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "22.6.0",
+        totalMemBytes: 8 * 1024 ** 3,
+        availableMemBytes: 2.5 * 1024 ** 3,
+        lowMemory: true,
+        lowMemoryReason: "low-total",
+        safeModeRecovered: true,
+      }),
+    };
+    const recoveredView = render(<App />);
+    await waitFor(() => expect(recoveredView.baseElement.querySelector("#oomRecoveredNotice")).toBeTruthy());
+    expect(recoveredView.baseElement.querySelector("#oomRecoveredNotice")).toHaveTextContent(/分块|chunked/i);
+    fireEvent.click(recoveredView.baseElement.querySelector("#oomRecoveredNotice button")!);
+    expect(recoveredView.baseElement.querySelector("#oomRecoveredNotice")).toBeNull();
+    window.drumaio = prevBridge;
+  });
+
   it("orders China first, keeps LibrarySidebar rows constant height, toggles Source/Notation exclusively, and uses Drummer marquee bar", async () => {
     localStorage.clear();
     localStorage.setItem("drumaio.showDrumLabels", "1");

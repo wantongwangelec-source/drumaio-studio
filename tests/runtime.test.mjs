@@ -171,3 +171,87 @@ test('runtime mirror detection injects CN acceleration env vars without clobberi
   assert.equal(seenEnvs[1].UV_DEFAULT_INDEX, undefined);
   assert.equal(res.env.UV_DEFAULT_INDEX, undefined);
 });
+
+test('parseDarwinMajorVersion maps Darwin kernel releases to macOS major versions', () => {
+  assert.equal(runtime.parseDarwinMajorVersion('22.6.0'), 13);
+  assert.equal(runtime.parseDarwinMajorVersion('23.4.0'), 14);
+  assert.equal(runtime.parseDarwinMajorVersion('24.1.0'), 15);
+  assert.equal(runtime.parseDarwinMajorVersion('21.6.0'), 12);
+  assert.equal(runtime.parseDarwinMajorVersion('invalid'), null);
+});
+
+test('classifySetupFailure distinguishes unsupported macOS and wheel platform mismatches', () => {
+  assert.deepEqual(
+    runtime.classifySetupFailure(new Error('anything'), { platform: 'darwin', osRelease: '21.6.0' }),
+    { kind: 'unsupported-macos', currentMacOS: 12, minMacOS: 13 },
+  );
+  const wheelErr = new Error(
+    "Environment preparation failed (2): error: Distribution `torch==2.15.0 @ registry+https://pypi.org/simple` can't be installed because it doesn't have a source distribution or wheel for the current platform\n" +
+    "hint: You're on macOS (`macosx_13_0_arm64`), but `torch` (v2.15.0) only has wheels for the following platform: `macosx_14_0_arm64`",
+  );
+  assert.deepEqual(
+    runtime.classifySetupFailure(wheelErr, { platform: 'darwin', osRelease: '22.6.0' }),
+    {
+      kind: 'wheel-platform-mismatch',
+      packageName: 'torch==2.15.0',
+      currentPlatform: 'macosx_13_0_arm64',
+      requiredPlatform: 'macosx_14_0_arm64',
+    },
+  );
+  assert.deepEqual(
+    runtime.classifySetupFailure(new Error('network timeout'), { platform: 'darwin', osRelease: '23.4.0' }),
+    { kind: 'generic' },
+  );
+});
+
+test('prepareRuntime rejects unsupported macOS < 13 before running uv sync and classifies wheel mismatch', async () => {
+  const f = await fixture();
+  let called = false;
+  await assert.rejects(
+    runtime.prepareRuntime(f.code, f.data, () => {}, async () => { called = true; }, {
+      platform: 'darwin',
+      osRelease: '21.6.0',
+    }),
+    err => err.setupReason === 'unsupported-macos' && err.setupMeta?.currentMacOS === 12 && err.setupMeta?.minMacOS === 13,
+  );
+  assert.equal(called, false, 'must not invoke uv sync on macOS < 13');
+
+  const wheelMsg =
+    "Environment preparation failed (2): error: Distribution `torch==2.15.0 @ registry+https://pypi.org/simple` can't be installed because it doesn't have a source distribution or wheel for the current platform\n" +
+    "hint: You're on macOS (`macosx_13_0_arm64`), but `torch` (v2.15.0) only has wheels for the following platform: `macosx_14_0_arm64`";
+  await assert.rejects(
+    runtime.prepareRuntime(f.code, f.data, () => {}, async () => { throw new Error(wheelMsg); }, {
+      platform: 'darwin',
+      osRelease: '22.6.0',
+      mirrorMode: 'official',
+    }),
+    err => err.setupReason === 'wheel-platform-mismatch' && err.setupMeta?.requiredPlatform === 'macosx_14_0_arm64',
+  );
+});
+
+test('evaluateMemoryStatus and parseDarwinVmStatBytes avoid macOS file-cache false positives', () => {
+  const GiB = 1024 ** 3;
+  // 8 GiB Mac always flags low-total regardless of free memory
+  const m8 = runtime.evaluateMemoryStatus({ totalMemBytes: 8 * GiB, availableMemBytes: 4 * GiB });
+  assert.equal(m8.lowMemory, true);
+  assert.equal(m8.lowMemoryReason, 'low-total');
+
+  // 16 GiB Mac with low available (< 2 GiB) flags low-available
+  const m16Low = runtime.evaluateMemoryStatus({ totalMemBytes: 16 * GiB, availableMemBytes: 1.2 * GiB });
+  assert.equal(m16Low.lowMemory, true);
+  assert.equal(m16Low.lowMemoryReason, 'low-available');
+
+  // 16 GiB Mac with plenty of reclaimable pages stays healthy
+  const m16Ok = runtime.evaluateMemoryStatus({ totalMemBytes: 16 * GiB, availableMemBytes: 6 * GiB });
+  assert.equal(m16Ok.lowMemory, false);
+  assert.equal(m16Ok.lowMemoryReason, null);
+
+  const vmStat = [
+    'Mach Virtual Memory Statistics: (page size of 16384 bytes)',
+    'Pages free:                               10000.',
+    'Pages active:                            200000.',
+    'Pages inactive:                          150000.',
+    'Pages speculative:                        40000.',
+  ].join('\n');
+  assert.equal(runtime.parseDarwinVmStatBytes(vmStat, 16384), (10000 + 150000 + 40000) * 16384);
+});

@@ -1123,6 +1123,31 @@ describe("drummer-shared GridCell & DrumGrid", () => {
     );
     expect((gridFracStave.container.querySelector(".vexflow-stave-playhead") as HTMLElement).style.left).toBe("25%");
 
+    // In natural spacing too, sixteenth cursorStep snaps fractional cursorCell to the integer 16th-note position
+    const naturalExact = render(
+      <VexFlowStave
+        barGrid={grid}
+        drums={["Hi-Hat Closed", "Snare", "Kick"]}
+        cellsPerBar={16}
+        cursorCell={4}
+        cursorStep="sixteenth"
+        spacingMode="natural"
+      />,
+    );
+    const naturalFrac = render(
+      <VexFlowStave
+        barGrid={grid}
+        drums={["Hi-Hat Closed", "Snare", "Kick"]}
+        cellsPerBar={16}
+        cursorCell={4.75}
+        cursorStep="sixteenth"
+        spacingMode="natural"
+      />,
+    );
+    expect((naturalFrac.container.querySelector(".vexflow-stave-playhead") as HTMLElement).style.left).toBe(
+      (naturalExact.container.querySelector(".vexflow-stave-playhead") as HTMLElement).style.left,
+    );
+
     const beatGrid = render(
       <DrumGrid
         barIndex={0}

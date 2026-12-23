@@ -90,6 +90,14 @@ async function launchShell(t, { setupFailure = false, smoke = false, singleInsta
     electron,
     './runtime.cjs': {
       resolveSharedRuntimeRoot: () => root,
+      readSystemMemory: () => ({ totalMemBytes: 16 * 1024 ** 3, availableMemBytes: 6 * 1024 ** 3 }),
+      evaluateMemoryStatus: mem => ({
+        ...mem,
+        totalMemGiB: 16,
+        availableMemGiB: 6,
+        lowMemory: false,
+        lowMemoryReason: null,
+      }),
       async prepareRuntime(_code, _data, progress) {
         prepares += 1;
         if (setupFailure && prepares === 1) throw new Error('network unavailable');
@@ -343,6 +351,38 @@ test('a plain backend crash is not mistaken for an out-of-memory kill', { timeou
   assert.equal(payload.phase, 'stopped');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(shell.spawns.length, 1, 'a normal crash is not retried automatically');
+});
+
+test('system-status-read reports memory status and safeModeRecovered after an OOM relaunch', { timeout: 5000 }, async t => {
+  const shell = await launchShell(t);
+  const initial = await shell.invoke('system-status-read');
+  assert.equal(typeof initial.totalMemBytes, 'number');
+  assert.equal(typeof initial.availableMemBytes, 'number');
+  assert.equal(typeof initial.lowMemory, 'boolean');
+  assert.equal(initial.safeModeRecovered, false);
+
+  const relaunched = once(shell.events, 'ready');
+  shell.backend.emit('exit', 137);
+  await relaunched;
+  const recovered = await shell.invoke('system-status-read');
+  assert.equal(recovered.safeModeRecovered, true);
+});
+
+test('package.json declares macOS 13 minimumSystemVersion and uv.lock has no macOS 14+-only arm64 wheels', async () => {
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(pkg.build.mac.minimumSystemVersion, '13.0');
+  const lock = await readFile(new URL('../backend/uv.lock', import.meta.url), 'utf8');
+  const packages = lock.split(/^\[\[package\]\]\s*$/m).slice(1);
+  const incompatible = [];
+  for (const block of packages) {
+    const name = block.match(/^name = "([^"]+)"/m)?.[1];
+    const ver = block.match(/^version = "([^"]+)"/m)?.[1];
+    const armWheels = [...block.matchAll(/url = "[^"]*macosx_(\d+)_(\d+)_arm64\.whl"/g)].map(m => Number(m[1]));
+    if (armWheels.length > 0 && Math.min(...armWheels) >= 14) {
+      incompatible.push(`${name}==${ver}`);
+    }
+  }
+  assert.deepEqual(incompatible, []);
 });
 
 test('desktop tees backend output to a rolling log and records crashes for export', async t => {

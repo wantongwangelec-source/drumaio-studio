@@ -26,6 +26,8 @@ export interface ImportHubProps {
   embedded?: boolean;
   activeJob?: ImportJobBanner | null;
   importError?: string | null;
+  lowMemoryHint?: string | null;
+  onDismissLowMemoryHint?: () => void;
   onDismissError?: () => void;
   onOpenImportedSong?: (name: string) => void;
   onDismissJob?: () => void;
@@ -57,6 +59,8 @@ export const ImportHub: React.FC<ImportHubProps> = ({
   embedded = false,
   activeJob = null,
   importError = null,
+  lowMemoryHint = null,
+  onDismissLowMemoryHint,
   onDismissError,
   onOpenImportedSong,
   onDismissJob,
@@ -229,6 +233,34 @@ export const ImportHub: React.FC<ImportHubProps> = ({
             </Button>
           </div>
         </div>
+
+        {lowMemoryHint && (activeRoute === "auto" || activeRoute === "adt") && (
+          <div
+            id="importMemoryNotice"
+            className="wb-notices"
+            role="status"
+            aria-live="polite"
+            style={{ margin: "0 0 8px" }}
+          >
+            <div className="wb-notices-head">
+              <div className="wb-notices-summary">
+                <AlertCircle size={14} aria-hidden="true" />
+                <span>{lowMemoryHint}</span>
+              </div>
+              {onDismissLowMemoryHint && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  aria-label={tr(lang, "close")}
+                  title={tr(lang, "close")}
+                  onClick={onDismissLowMemoryHint}
+                >
+                  <X size={12} aria-hidden="true" />
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
 
         {importError && activeJob?.status !== "running" && (
           <div
