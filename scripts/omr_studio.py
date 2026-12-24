@@ -1175,18 +1175,33 @@ def _normalize_score_metadata(subtitle=None, author=None, score_title=None):
 
 
 def _score_metadata(name):
+    raw_subtitle = None
+    raw_author = None
+    raw_title = None
     ann = song_dir(name) / "annotated_grid.json"
     if not ann.exists() and grid_source(name) == "score":
         ann = song_dir(name) / "omr_grid.json"
     if ann.exists():
         try:
             data = json.loads(ann.read_text(encoding="utf-8"))
-            return _normalize_score_metadata(
-                data.get("subtitle"), data.get("author"), data.get("scoreTitle")
-            )
+            raw_subtitle = data.get("subtitle")
+            raw_author = data.get("author")
+            raw_title = data.get("scoreTitle")
         except Exception:
             pass
-    return _normalize_score_metadata()
+    # Fall back to fetched manifest metadata before the user explicitly customizes credits.
+    if not str(raw_author or "").strip() or str(raw_author or "").strip() == "Drumaio" or not str(raw_title or "").strip():
+        manifest_path = song_dir(name) / "omr_manifest.json"
+        if manifest_path.exists():
+            try:
+                m = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if (not str(raw_author or "").strip() or str(raw_author or "").strip() == "Drumaio") and m.get("author"):
+                    raw_author = m.get("author")
+                if not str(raw_title or "").strip() and m.get("scoreTitle"):
+                    raw_title = m.get("scoreTitle")
+            except Exception:
+                pass
+    return _normalize_score_metadata(raw_subtitle, raw_author, raw_title)
 
 
 def _pad_grid_rows(rows):
@@ -1794,13 +1809,16 @@ def _cached_song_summary(name: str, mp4, manifest: dict):
                 review_status = "candidate"
         except (ValueError, OSError):
             pass
+    meta = _score_metadata(name)
+    meta_author = meta.get("author") or ""
     summary = {
         **restore_info(sys.modules[__name__], name),
         "name": name,
         "video": str(mp4.relative_to(ROOT)) if mp4 else None,
         "hasVideo": mp4 is not None,
         "source": grid_source(name) if grid.exists() else None,
-        "scoreTitle": _score_metadata(name).get("scoreTitle") or None,
+        "scoreTitle": meta.get("scoreTitle") or None,
+        "author": meta_author if meta_author and meta_author != "Drumaio" else None,
         "processed": grid.exists(),
         "hasAudio": has_audio(name),
         "hasPdf": source_pdf(name).exists(),
@@ -2269,20 +2287,27 @@ def _unique_song_name(base_name):
 
 @app.post("/api/fetch-url")
 async def fetch_url(req: Request):
-    """Download a Bilibili or YouTube video, one at a time with cool-down."""
+    """Download a video (Bilibili/YouTube) or music-platform song audio, one at a time with cool-down."""
     d = await req.json()
     url = (d.get("url") or "").strip()
     if not url:
-        return JSONResponse({"ok": False, "error": "需要视频链接"}, status_code=400)
+        return JSONResponse({"ok": False, "error": "需要视频或音乐链接"}, status_code=400)
     platform = _video_platform(url)
     if not platform:
         return JSONResponse(
-            {"ok": False, "error": "仅支持 Bilibili 或 YouTube 视频链接"},
+            {
+                "ok": False,
+                "error": "仅支持 Bilibili、YouTube、YouTube Music、网易云音乐、QQ音乐、Apple Music、Spotify、SoundCloud、Bandcamp、酷我音乐链接",
+            },
             status_code=400,
         )
     route = _normalize_route(d.get("route"))
     if route is None:
         return JSONResponse({"ok": False, "error": f"不支持的识谱方式：{d.get('route')}"}, status_code=400)
+    audio_only = _fetch.is_audio_platform(platform)
+    media_type = "audio" if audio_only else "video"
+    # Music-platform song pages carry audio only, so always route them straight to ADT.
+    effective_route = "adt" if audio_only else route
     try:
         step = max(0.5, min(60.0, float(d.get("step", 8.0) or 8.0)))
     except (TypeError, ValueError):
@@ -2291,19 +2316,39 @@ async def fetch_url(req: Request):
     raw_name = (d.get("name") or "").strip()
     keep_raw = d.get("keepRawName") is True
     resolved_title = False
+    resolved_title_text = ""
+    resolved_author = ""
     auto_named = (not raw_name) or (not keep_raw and _fetch.is_raw_video_id(raw_name, url))
     name = None
     if auto_named:
-        title = _fetch.resolve_video_title(url, platform=platform, root=ROOT)
-        clean_title = safe_song_name(title) if title else None
+        title_part, artist_part = "", ""
+        if audio_only:
+            t, a = _fetch.resolve_music_metadata(url, platform=platform, root=ROOT)
+            if t:
+                split_t, split_a = _fetch.split_title_artist(t, platform)
+                title_part = split_t or t
+                artist_part = (a or split_a or "").strip()
+        else:
+            raw_title = _fetch.resolve_video_title(url, platform=platform, root=ROOT)
+            if raw_title:
+                title_part = raw_title
+        clean_title = safe_song_name(title_part) if title_part else None
         if clean_title:
             name = _unique_song_name(clean_title)
             resolved_title = True
+            resolved_title_text = str(title_part).strip()[:120]
+            resolved_author = str(artist_part or "").strip()[:120]
     if not name:
-        fallback_raw = raw_name or _fetch.bilibili_video_id(url) or _fetch.youtube_video_id(url) or ""
+        fallback_raw = (
+            raw_name
+            or _fetch.bilibili_video_id(url)
+            or _fetch.youtube_video_id(url)
+            or _fetch.music_track_id(url, platform)
+            or ""
+        )
         name = safe_song_name(fallback_raw)
     if not name:
-        return JSONResponse({"ok": False, "error": "需要视频链接和文件名"}, status_code=400)
+        return JSONResponse({"ok": False, "error": "需要有效链接和文件名"}, status_code=400)
     if not auto_named and (root_video(name).exists() or song_dir(name).exists()):
         return JSONResponse({"ok": False, "error": f"曲库中已存在「{name}」", "conflict": True}, status_code=409)
     now = time.time()
@@ -2316,9 +2361,24 @@ async def fetch_url(req: Request):
         FETCH_STATE["active"] = True
         FETCH_STATE["name"] = name
     _begin_job(name)
+    if resolved_title_text or resolved_author:
+        meta_updates = {}
+        if resolved_title_text:
+            meta_updates["scoreTitle"] = resolved_title_text
+        if resolved_author:
+            meta_updates["author"] = resolved_author
+        write_manifest(name, **meta_updates)
     set_status(name, "排队中", 1)
-    threading.Thread(target=run_fetch, args=(url, name, platform, route, step), daemon=True).start()
-    return {"ok": True, "name": name, "platform": platform, "route": route, "resolvedTitle": resolved_title}
+    threading.Thread(target=run_fetch, args=(url, name, platform, effective_route, step), daemon=True).start()
+    return {
+        "ok": True,
+        "name": name,
+        "author": resolved_author or None,
+        "platform": platform,
+        "mediaType": media_type,
+        "route": effective_route,
+        "resolvedTitle": resolved_title,
+    }
 
 
 @app.post("/api/cancel-job")

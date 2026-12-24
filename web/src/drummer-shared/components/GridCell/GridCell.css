@@ -86,9 +86,11 @@
   filter: brightness(1.08);
 }
 
-/* Keyboard selection ring (desktop extension) */
-.grid-cell.selected {
-  box-shadow: inset 0 0 0 1.5px var(--color-primary);
+/* Keyboard selection indicator (desktop extension: shown only during keyboard navigation) */
+[data-kb-nav="true"] .grid-cell.selected {
+  border-radius: var(--border-radius-sm);
+  background-color: color-mix(in srgb, var(--color-primary) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-primary) 55%, transparent);
   z-index: 3;
 }
 

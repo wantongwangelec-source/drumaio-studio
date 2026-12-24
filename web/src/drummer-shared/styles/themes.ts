@@ -1,5 +1,5 @@
 /**
- * 11 Themes aligned 1:1 with drummer/shared/themes/themes.ts (default: Light).
+ * 15 Themes (5 light themes including default Light, plus 10 dark themes aligned with mobile).
  */
 export interface Theme {
   name: string;
@@ -392,8 +392,155 @@ export const lightTheme: Theme = {
   },
 };
 
+export const paperTheme: Theme = {
+  name: "Paper",
+  colors: {
+    bgColor: "#F6F1E7",
+    scorePaper: "#FFFDF8",
+    saveGreen: "#2D7A56",
+    cardBg: "#FFFCF5",
+    bgSecondary: "#ECE4D3",
+    text: "#2C241B",
+    textSecondary: "#5A4E3E",
+    textDim: "#726452",
+    textTertiary: "#857662",
+    border: "#D8CCB8",
+    primary: "#B85C28",
+    primaryHover: "#9D4B1D",
+    secondary: "#2D6A4F",
+    active: "#2D6A4F",
+    activeBg: "rgba(45, 106, 79, 0.14)",
+    accentGlow: "rgba(184, 92, 40, 0.24)",
+    danger: "#C93B3B",
+    dangerHover: "#AA2D2D",
+    warning: "#D99B26",
+    warningHover: "#BF861A",
+    glassBg: "rgba(255, 252, 245, 0.78)",
+    glassBgHover: "rgba(255, 252, 245, 0.94)",
+    glassBorder: "#DFD4C2",
+    overlayBg: "rgba(246, 241, 231, 0.92)",
+    gridBorder: "#CFC2AC",
+    gridCellBg: "#EAE1D1",
+    gridCellBgAlt: "#F2ECE0",
+    beatLine: "#9A6B46",
+  },
+};
+
+export const sageTheme: Theme = {
+  name: "Sage",
+  colors: {
+    bgColor: "#F1F6F3",
+    scorePaper: "#FCFFFD",
+    saveGreen: "#2A7D56",
+    cardBg: "#FFFFFF",
+    bgSecondary: "#E0ECE5",
+    text: "#182C26",
+    textSecondary: "#3E5A50",
+    textDim: "#547065",
+    textTertiary: "#678277",
+    border: "#C1D5CB",
+    primary: "#1F7A65",
+    primaryHover: "#176251",
+    secondary: "#3D6E33",
+    active: "#3D6E33",
+    activeBg: "rgba(61, 110, 51, 0.14)",
+    accentGlow: "rgba(31, 122, 101, 0.22)",
+    danger: "#C84245",
+    dangerHover: "#AA3134",
+    warning: "#D4A12A",
+    warningHover: "#BC8C1D",
+    glassBg: "rgba(252, 255, 253, 0.78)",
+    glassBgHover: "rgba(252, 255, 253, 0.94)",
+    glassBorder: "#CFE0D7",
+    overlayBg: "rgba(241, 246, 243, 0.92)",
+    gridBorder: "#B9CEC3",
+    gridCellBg: "#E1ECE6",
+    gridCellBgAlt: "#ECF3EF",
+    beatLine: "#468372",
+  },
+};
+
+export const mistTheme: Theme = {
+  name: "Mist",
+  colors: {
+    bgColor: "#F3F3F8",
+    scorePaper: "#FFFFFF",
+    saveGreen: "#24875D",
+    cardBg: "#FFFFFF",
+    bgSecondary: "#E5E5F1",
+    text: "#222136",
+    textSecondary: "#4B4A66",
+    textDim: "#61607D",
+    textTertiary: "#74738F",
+    border: "#CCCBE0",
+    primary: "#5452C9",
+    primaryHover: "#4341B2",
+    secondary: "#1D7452",
+    active: "#1D7452",
+    activeBg: "rgba(29, 116, 82, 0.14)",
+    accentGlow: "rgba(84, 82, 201, 0.22)",
+    danger: "#D13D52",
+    dangerHover: "#B52E42",
+    warning: "#D9A126",
+    warningHover: "#C28D1B",
+    glassBg: "rgba(255, 255, 255, 0.78)",
+    glassBgHover: "rgba(255, 255, 255, 0.94)",
+    glassBorder: "#D9D8EA",
+    overlayBg: "rgba(243, 243, 248, 0.92)",
+    gridBorder: "#C3C2D8",
+    gridCellBg: "#E5E5F2",
+    gridCellBgAlt: "#EFEFF7",
+    beatLine: "#6663B3",
+  },
+};
+
+export const peachTheme: Theme = {
+  name: "Peach",
+  colors: {
+    bgColor: "#F9F2F0",
+    scorePaper: "#FFFCFB",
+    saveGreen: "#28826E",
+    cardBg: "#FFFFFF",
+    bgSecondary: "#F1E3DE",
+    text: "#332227",
+    textSecondary: "#61464E",
+    textDim: "#785C64",
+    textTertiary: "#8A6F76",
+    border: "#E0C9C4",
+    primary: "#C2455D",
+    primaryHover: "#A8354C",
+    secondary: "#1D7368",
+    active: "#1D7368",
+    activeBg: "rgba(29, 115, 104, 0.14)",
+    accentGlow: "rgba(194, 69, 93, 0.22)",
+    danger: "#C93939",
+    dangerHover: "#AB2B2B",
+    warning: "#D99A2E",
+    warningHover: "#C28620",
+    glassBg: "rgba(255, 252, 251, 0.78)",
+    glassBgHover: "rgba(255, 252, 251, 0.94)",
+    glassBorder: "#EAD8D3",
+    overlayBg: "rgba(249, 242, 240, 0.92)",
+    gridBorder: "#D9C1BC",
+    gridCellBg: "#F0E2DE",
+    gridCellBgAlt: "#F6ECE9",
+    beatLine: "#B26471",
+  },
+};
+
+export const LIGHT_THEME_NAMES = new Set(["Light", "Paper", "Sage", "Mist", "Peach"]);
+
+export function isLightTheme(themeOrName: Theme | string): boolean {
+  const name = typeof themeOrName === "string" ? themeOrName : themeOrName.name;
+  return LIGHT_THEME_NAMES.has(name);
+}
+
 export const themes: Theme[] = [
   lightTheme,
+  paperTheme,
+  sageTheme,
+  mistTheme,
+  peachTheme,
   draculaTheme,
   oneDarkTheme,
   gruvboxDarkTheme,
@@ -414,7 +561,7 @@ export function getThemeByName(name: string | null | undefined): Theme {
 export function applyTheme(theme: Theme): void {
   const root = document.documentElement;
   const c = theme.colors;
-  root.style.colorScheme = theme.name === "Light" ? "light" : "dark";
+  root.style.colorScheme = isLightTheme(theme) ? "light" : "dark";
   root.dataset.theme = theme.name;
   root.style.setProperty("--bg-color", c.bgColor);
   root.style.setProperty("--color-bg", c.bgColor);

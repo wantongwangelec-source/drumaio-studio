@@ -1,17 +1,47 @@
 """Video URL fetchers (Bilibili direct API, SnapAny, yt-dlp) with rate control."""
 import hashlib
 import hmac
+import html as _html
 import inspect
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
 import urllib.request
 from urllib.parse import urlparse
+
+AUDIO_PLATFORMS = frozenset({
+    "youtube_music",
+    "netease",
+    "qqmusic",
+    "apple_music",
+    "spotify",
+    "soundcloud",
+    "bandcamp",
+    "kuwo",
+})
+
+# DRM-protected platforms: never attempt to decrypt or extract streams directly.
+# Resolve public track metadata only and match a public audio source via yt-dlp search.
+DRM_SEARCH_ONLY_PLATFORMS = frozenset({"apple_music", "spotify"})
+
+PLATFORM_LABELS = {
+    "bilibili": "Bilibili",
+    "youtube": "YouTube",
+    "youtube_music": "YouTube Music",
+    "netease": "网易云音乐",
+    "qqmusic": "QQ音乐",
+    "apple_music": "Apple Music",
+    "spotify": "Spotify",
+    "soundcloud": "SoundCloud",
+    "bandcamp": "Bandcamp",
+    "kuwo": "酷我音乐",
+}
 
 BILI_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -38,8 +68,13 @@ def _call_with_optional_studio(fn, *args, studio=None, **kwargs):
     return fn(*args, **kwargs)
 
 
+def is_audio_platform(platform):
+    """Return True for music/audio-only platforms that route directly to ADT."""
+    return str(platform or "").strip().lower() in AUDIO_PLATFORMS
+
+
 def video_platform(url):
-    """Return the supported video platform for a pasted URL or Bilibili BV id."""
+    """Return the supported video or music platform for a pasted URL or Bilibili BV id."""
     value = str(url or "").strip()
     if re.fullmatch(r"BV[0-9A-Za-z]+", value, flags=re.IGNORECASE):
         return "bilibili"
@@ -53,9 +88,237 @@ def video_platform(url):
 
     if is_domain("bilibili.com") or is_domain("b23.tv"):
         return "bilibili"
+    if is_domain("music.youtube.com"):
+        return "youtube_music"
     if is_domain("youtube.com") or is_domain("youtu.be") or is_domain("youtube-nocookie.com"):
         return "youtube"
+    if is_domain("music.163.com") or is_domain("y.music.163.com") or is_domain("163cn.tv"):
+        return "netease"
+    if is_domain("y.qq.com") or is_domain("c6.y.qq.com"):
+        return "qqmusic"
+    if is_domain("music.apple.com"):
+        return "apple_music"
+    if is_domain("open.spotify.com"):
+        return "spotify"
+    if is_domain("soundcloud.com"):
+        return "soundcloud"
+    if is_domain("bandcamp.com"):
+        return "bandcamp"
+    if is_domain("kuwo.cn"):
+        return "kuwo"
     return None
+
+
+def music_track_id(url, platform=None):
+    """Extract a stable track identifier from a supported music platform URL."""
+    value = str(url or "").strip()
+    if not value:
+        return None
+    platform = platform or video_platform(value)
+    if platform == "netease":
+        m = re.search(r"[?&#]id=(\d+)", value) or re.search(r"/song/(\d+)", value)
+        return m.group(1) if m else None
+    if platform == "qqmusic":
+        m = (
+            re.search(r"/songDetail/([0-9A-Za-z]+)", value)
+            or re.search(r"[?&]songmid=([0-9A-Za-z]+)", value)
+            or re.search(r"[?&]songid=(\d+)", value)
+        )
+        return m.group(1) if m else None
+    if platform == "apple_music":
+        m = re.search(r"[?&]i=(\d+)", value) or re.search(r"/song/[^/]+/(\d+)", value) or re.search(r"/(\d+)(?:[?#]|$)", value)
+        return m.group(1) if m else None
+    if platform == "spotify":
+        m = re.search(r"/track/([0-9A-Za-z]+)", value)
+        return m.group(1) if m else None
+    if platform == "youtube_music":
+        return youtube_video_id(value)
+    if platform == "kuwo":
+        m = re.search(r"/play_detail/(\d+)", value)
+        return m.group(1) if m else None
+    return None
+
+
+def _ytdlp_exe():
+    """Prefer standalone yt-dlp on PATH, else invoke backend Python's yt_dlp module."""
+    binary = shutil.which("yt-dlp")
+    return [binary] if binary else [sys.executable, "-m", "yt_dlp"]
+
+
+def _fetch_og_title(url):
+    try:
+        req = urllib.request.Request(
+            str(url).strip(),
+            headers={"User-Agent": BILI_UA, "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"},
+        )
+        raw = urllib.request.urlopen(req, timeout=8).read(262144).decode("utf-8", errors="ignore")
+        m = re.search(r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']', raw, re.I)
+        if not m:
+            m = re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:title["\']', raw, re.I)
+        if not m:
+            m = re.search(r"<title[^>]*>([^<]+)</title>", raw, re.I)
+        if m:
+            return _html.unescape(m.group(1)).strip()
+    except Exception:
+        return None
+    return None
+
+
+def split_title_artist(raw_title, platform=None):
+    """Split 'Song - Artist' style titles into ``(title, artist)`` cleanly."""
+    text = str(raw_title or "").strip()
+    if not text:
+        return "", ""
+    # Strip common platform suffixes
+    text = re.sub(r"\s*[-|·•]\s*(?:网易云音乐|QQ音乐|Apple Music|Spotify|酷我音乐|SoundCloud|Bandcamp|YouTube Music)\s*$", "", text, flags=re.I)
+    text = re.sub(r"\s+on\s+(?:Apple Music|Spotify|SoundCloud)\s*$", "", text, flags=re.I)
+    text = re.sub(r"^‎", "", text).strip()
+    for sep in (" - ", " – ", " — ", " | ", " ｜ "):
+        if sep in text:
+            left, right = text.split(sep, 1)
+            if left.strip() and right.strip():
+                if platform == "netease" and "单曲" in right:
+                    return left.strip(), right.replace("单曲", "").strip()
+                return left.strip(), right.strip()
+    return text, ""
+
+
+_split_title_artist = split_title_artist
+
+
+def resolve_music_metadata(url, platform=None, root=None):
+    """Best-effort public metadata lookup returning ``(title, artist)`` without bypassing DRM."""
+    value = str(url or "").strip()
+    platform = platform or video_platform(value)
+    if not value or not platform:
+        return None, None
+    try:
+        if platform == "spotify":
+            oembed = "https://open.spotify.com/oembed?url=" + urllib.parse.quote(value, safe="")
+            req = urllib.request.Request(oembed, headers={"User-Agent": BILI_UA})
+            data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8"))
+            title = str(data.get("title") or "").strip()
+            author = str(data.get("author_name") or "").strip()
+            if title:
+                # Spotify oEmbed puts track title in `title`; enrich artist from OG description if absent
+                if not author:
+                    og = _fetch_og_title(value)
+                    if og:
+                        _, og_artist = _split_title_artist(og, platform)
+                        if og_artist and og_artist.lower() != "spotify":
+                            author = og_artist
+                return title, author
+        if platform == "apple_music":
+            tid = music_track_id(value, platform)
+            if tid:
+                lookup = f"https://itunes.apple.com/lookup?id={urllib.parse.quote(tid, safe='')}"
+                req = urllib.request.Request(lookup, headers={"User-Agent": BILI_UA})
+                data = json.loads(urllib.request.urlopen(req, timeout=8).read().decode("utf-8"))
+                results = data.get("results") or []
+                if results:
+                    row = results[0]
+                    t = str(row.get("trackName") or row.get("collectionName") or "").strip()
+                    a = str(row.get("artistName") or "").strip()
+                    if t:
+                        return t, a
+        if platform == "youtube_music":
+            yt_title = resolve_video_title(value, platform="youtube", root=root)
+            if yt_title:
+                return _split_title_artist(yt_title, platform)
+        if platform in ("netease", "qqmusic", "soundcloud", "bandcamp", "kuwo"):
+            try:
+                cmd = [*_ytdlp_exe(), "--no-warnings", "--no-playlist", "--skip-download", "--dump-json", value]
+                out = subprocess.check_output(cmd, text=True, timeout=12, stderr=subprocess.DEVNULL).strip().splitlines()
+                if out:
+                    info = json.loads(out[0])
+                    t = str(info.get("track") or info.get("title") or "").strip()
+                    a = str(info.get("artist") or info.get("creator") or info.get("uploader") or "").strip()
+                    if t:
+                        return t, a
+            except Exception:
+                pass
+        og = _fetch_og_title(value)
+        if og:
+            t, a = _split_title_artist(og, platform)
+            if t:
+                return t, a
+    except Exception:
+        return None, None
+    return None, None
+
+
+def ytdlp_audio_command(target, tmpl, cookie=None, platform=None, search=False):
+    """Build a yt-dlp command that downloads best audio and transcodes to MP3."""
+    cmd = [*_ytdlp_exe(), "--no-warnings", "--newline", "--no-playlist"]
+    if not search and platform == "netease":
+        cmd.extend(["--referer", "https://music.163.com/", "--user-agent", BILI_UA])
+    elif not search and platform == "qqmusic":
+        cmd.extend(["--referer", "https://y.qq.com/", "--user-agent", BILI_UA])
+    if cookie:
+        cmd.extend(list(cookie))
+    cmd.extend([
+        "-f", "bestaudio/best",
+        "-x", "--audio-format", "mp3", "--audio-quality", "4",
+        "-o", tmpl,
+        target,
+    ])
+    return cmd
+
+
+def ytdlp_audio_fetch_once(target, name, tmpl, out, cookie, platform, root, set_status, search=False, studio=None):
+    """Run one audio-only yt-dlp invocation and write the resulting MP3 to ``out``."""
+    check_cancel = getattr(studio, "check_job_cancelled", None)
+    cancelled_exc = getattr(studio, "JobCancelled", None)
+    kill_tree = getattr(studio, "_kill_process_tree", None)
+    if check_cancel:
+        check_cancel(name)
+    site = "公开音源" if search else PLATFORM_LABELS.get(platform, str(platform or "audio"))
+    label = f"下载音频中（{site}{' cookies' if cookie else ''}）"
+    set_status(name, f"解析音频…（{site}）", 5)
+    cmd = ytdlp_audio_command(target, tmpl, cookie, platform, search=search)
+    proc = subprocess.Popen(
+        cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="ignore",
+    )
+    unregister = None
+    if studio is not None and hasattr(studio, "_ensure_job_control") and hasattr(studio, "_proc_hooks"):
+        ctrl = studio._ensure_job_control(name)
+        register, unregister = studio._proc_hooks(ctrl)
+        register(proc)
+    try:
+        if check_cancel:
+            check_cancel(name)
+        for line in proc.stdout:
+            if check_cancel:
+                check_cancel(name)
+            m = re.search(r"\[download\]\s+([0-9.]+)%", line)
+            if m:
+                set_status(name, label, min(92, 5 + int(float(m.group(1)) * 0.85)))
+            elif "[ExtractAudio]" in line:
+                set_status(name, "提取 MP3 音频…", 95)
+        proc.wait()
+        if check_cancel:
+            check_cancel(name)
+    except Exception as e:
+        if cancelled_exc and isinstance(e, cancelled_exc):
+            if kill_tree:
+                kill_tree(proc)
+            else:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+            raise
+        raise
+    finally:
+        if unregister:
+            unregister(proc)
+    if not out.exists():
+        stage_dir = out.parent
+        cands = [p for p in stage_dir.glob(name + ".*") if p.suffix.lower() == ".mp3"]
+        if proc.returncode == 0 and cands:
+            os.replace(cands[0], out)
+    return out.exists() and out.stat().st_size > 0
 
 
 def video_height(path):
@@ -279,6 +542,9 @@ def is_raw_video_id(name, url=None):
         yt_id = youtube_video_id(url)
         if yt_id and value == yt_id:
             return True
+        track_id = music_track_id(url)
+        if track_id and value == track_id:
+            return True
     return False
 
 
@@ -296,8 +562,14 @@ def clean_video_title(title):
 
 
 def resolve_video_title(url, platform=None, root=None):
-    """Best-effort lookup of a human-readable video title for Bilibili or YouTube."""
+    """Best-effort lookup of a human-readable title for supported video or music URLs."""
     platform = platform or video_platform(url)
+    if is_audio_platform(platform):
+        title, artist = resolve_music_metadata(url, platform=platform, root=root)
+        if title:
+            combined = f"{title} - {artist}" if artist and artist.lower() not in title.lower() else title
+            return clean_video_title(combined) or None
+        return None
     try:
         if platform == "bilibili":
             vid = bilibili_video_id(url)
@@ -474,8 +746,118 @@ def bilibili_fetch(url, name, out, root, set_status, studio=None):
         return False
 
 
+def run_audio_fetch(url, name, studio, platform, step=8.0):
+    """Fetch audio from a music-platform song page and route directly to ADT.
+
+    DRM platforms (Apple Music / Spotify) never attempt direct stream extraction;
+    they resolve public song metadata and match a public audio source via yt-dlp.
+    Non-DRM platforms try direct yt-dlp extraction first and fall back to public
+    metadata search when a track is VIP/region-gated.
+    """
+    root = studio.ROOT
+    set_status = studio.set_status
+    stage_dir = root / ".cache" / "fetch_tmp"
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    tmpl = str(stage_dir / (name + ".%(ext)s"))
+    staged_out = stage_dir / f"{name}.mp3"
+
+    def clean():
+        for p in stage_dir.glob(name + ".*"):
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+    check_cancel = getattr(studio, "check_job_cancelled", None)
+    cancelled_exc = getattr(studio, "JobCancelled", None)
+    cancelled = False
+    site_label = PLATFORM_LABELS.get(platform, str(platform))
+    try:
+        cookie_name = f"{platform}_cookies.txt"
+        ck = next(
+            (p for p in (root / ".cache" / cookie_name, root / "music" / cookie_name) if p.exists()),
+            None,
+        )
+        ok = False
+        used_public_match = False
+
+        if platform not in DRM_SEARCH_ONLY_PLATFORMS:
+            if check_cancel:
+                check_cancel(name)
+            if ck:
+                clean()
+                ok = _call_with_optional_studio(
+                    ytdlp_audio_fetch_once, url, name, tmpl, staged_out,
+                    ["--cookies", str(ck)], platform, root, set_status, search=False, studio=studio,
+                )
+            if check_cancel:
+                check_cancel(name)
+            if not ok:
+                clean()
+                ok = _call_with_optional_studio(
+                    ytdlp_audio_fetch_once, url, name, tmpl, staged_out,
+                    [], platform, root, set_status, search=False, studio=studio,
+                )
+
+        if not ok:
+            if check_cancel:
+                check_cancel(name)
+            set_status(name, f"正在获取「{site_label}」曲目信息…", 3)
+            title, artist = resolve_music_metadata(url, platform=platform, root=root)
+            query = " ".join(part for part in (title, artist) if part).strip() or name
+            reason = "受版权保护" if platform in DRM_SEARCH_ONLY_PLATFORMS else "直连受限或需 VIP"
+            set_status(name, f"{site_label}{reason}，从公开音源匹配「{query}」…", 4)
+            clean()
+            ok = _call_with_optional_studio(
+                ytdlp_audio_fetch_once, f"ytsearch1:{query} audio", name, tmpl, staged_out,
+                [], platform, root, set_status, search=True, studio=studio,
+            )
+            used_public_match = ok
+
+        if check_cancel:
+            check_cancel(name)
+        if not ok or not staged_out.exists():
+            raise RuntimeError(
+                f"无法从「{site_label}」或公开音源获取音频，请直接上传本地 MP3 或粘贴 YouTube/B站链接"
+            )
+
+        sdir = studio.song_dir(name)
+        sdir.mkdir(parents=True, exist_ok=True)
+        mp3 = studio.audio_mp3(name)
+        shutil.move(str(staged_out), str(mp3))
+        if hasattr(studio, "write_manifest"):
+            studio.write_manifest(
+                name,
+                source="adt",
+                audioFilename=mp3.name,
+                audioPlatform=platform,
+                audioMatchedPublic=used_public_match,
+            )
+        match_note = "（已从公开音源匹配）" if used_public_match else ""
+        set_status(name, f"音频下载完成{match_note}，启动 ADT 扒谱…", 2)
+        threading.Thread(target=studio.run_adt_pipeline, args=(name, mp3), daemon=True).start()
+    except Exception as e:
+        if cancelled_exc and isinstance(e, cancelled_exc):
+            cancelled = True
+            with getattr(studio, "LOCK", threading.Lock()):
+                getattr(studio, "JOBS", {}).pop(name, None)
+            return
+        set_status(name, "下载失败", 100, error=str(e))
+    finally:
+        clean()
+        with FETCH_LOCK:
+            if FETCH_STATE.get("name") in (None, name):
+                FETCH_STATE["active"] = False
+                FETCH_STATE["name"] = None
+                if not cancelled:
+                    FETCH_STATE["last"] = time.time()
+
+
 def run_fetch(url, name, studio, platform=None, route="auto", step=8.0):
-    """Download a supported video, then route it through OMR, ADT, or auto classifier."""
+    """Download a supported video or music-platform audio, then route through OMR/ADT."""
+    platform = platform or video_platform(url)
+    if is_audio_platform(platform):
+        return run_audio_fetch(url, name, studio, platform=platform, step=step)
     root = studio.ROOT
     set_status = studio.set_status
     platform = platform or video_platform(url)

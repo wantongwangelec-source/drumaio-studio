@@ -29,6 +29,7 @@ export interface LibrarySongItem {
   canRestore?: boolean;
   source?: string | null;
   scoreTitle?: string | null;
+  author?: string | null;
   scoreFormat?: string | null;
   reviewStatus?: string | null;
   trimToDrums?: boolean;

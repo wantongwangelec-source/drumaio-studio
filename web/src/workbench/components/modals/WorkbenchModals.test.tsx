@@ -53,16 +53,27 @@ it("offers dynamic score recording alongside PDF printing, shows status in botto
   expect(button("Print / PDF")).toBeVisible();
 });
 
-it("uses the chosen recording stem for live performance playback", async () => {
+it("uses the chosen recording stem for live performance playback and limits options to 3 BGM modes", async () => {
   const score = { ...performanceSong(), hasAudio: true };
-  vi.spyOn(studioApi, "stemStatus").mockResolvedValue({ stems: ["drums"], complete: true });
+  vi.spyOn(studioApi, "stemStatus").mockResolvedValue({ stems: ["drums", "no_drums", "kick", "snare"], complete: true });
   const onPlayback = vi.fn();
   render(<PerformanceModal lang="en" song={score} onClose={vi.fn()} onPlayback={onPlayback} />);
   const selector = screen.getByRole("button", { name: "Original audio" });
   fireEvent.click(selector);
+  expect(await screen.findByRole("option", { name: "No drums (minus)" })).toBeInTheDocument();
+  expect(screen.queryByRole("option", { name: "kick" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("option", { name: "snare" })).not.toBeInTheDocument();
   fireEvent.click(await screen.findByRole("option", { name: "Separated drums" }));
   fireEvent.click(button("Play"));
   expect(onPlayback).toHaveBeenCalledWith("play", 0, 0, "drums");
+
+  // Preview footer exposes independent Count-in and Click (Metronome) toggles beside volume controls.
+  const perfCountIn = document.querySelector("#perfCountInBtn") as HTMLButtonElement;
+  const perfMetro = document.querySelector("#perfMetronomeBtn") as HTMLButtonElement;
+  expect(perfCountIn).toBeTruthy();
+  expect(perfMetro).toBeTruthy();
+  expect(perfCountIn.getAttribute("aria-pressed")).toBe("false");
+  expect(perfMetro.getAttribute("aria-pressed")).toBe("false");
 });
 
 it("uses the legacy score header, cursor and numbering, and follows workbench spacing", () => {
@@ -108,16 +119,18 @@ it("uses the legacy score header, cursor and numbering, and follows workbench sp
   localStorage.clear();
 });
 
-it("caps natural spacing near the regular width without expanding an early short row", () => {
+it("allows freer optical natural spacing between sparse and dense bars without expanding an early short row", () => {
   const song = performanceSong(5);
   song.grid[0][0] = 1;
   for (let i = 16; i < 32; i++) song.grid[0][i] = 1;
   song.systemBreaks = [3];
   const grid = buildScoreSystems(song, false);
   const natural = buildScoreSystems(song, true);
+  // Sparse bar 1 shrinks, dense 16-hit bar 2 expands freely beyond the old 1.22x cap
   expect(natural[0][0].width).toBeLessThan(grid[0][0].width);
-  expect(natural[0][1].width).toBeLessThanOrEqual(grid[0][1].width * 1.22);
-  expect(natural[0].reduce((sum, bar) => sum + bar.width, 0)).toBeCloseTo(grid[0][0].width * 2);
+  expect(natural[0][1].width).toBeGreaterThan(grid[0][1].width * 1.22);
+  // Early short row before a manual break stays well short of full-page width while giving the 16-hit bar real room
+  expect(natural[0].reduce((sum, bar) => sum + bar.width, 0)).toBeLessThan(SCORE_SYSTEM_WIDTH - 60);
 });
 
 it("edits the score header in the dynamic preview and shows the saved metadata in PDF", () => {
@@ -613,7 +626,7 @@ it("exposes per-drum volume & color mix in DrumSoundsPanel, played-note cursor o
     sounds: { Kick: [{ id: "kit:rock", origin: "builtin" }] },
   });
 
-  // 1. DrumSoundsPanel: mute toggle & color swatch selection
+  // 1. DrumSoundsPanel: mute toggle & hover color swatch popover (no "Default" button text, icon-only reset)
   const soundsView = render(
     <DrumSoundsPanel
       lang="en"
@@ -626,9 +639,25 @@ it("exposes per-drum volume & color mix in DrumSoundsPanel, played-note cursor o
   );
   fireEvent.click(screen.getByRole("button", { name: "Kick volume 100%" }));
   expect(onChangeDrumMix).toHaveBeenLastCalledWith({ Kick: { volume: 0, color: -1 } });
-  fireEvent.click(screen.getByRole("button", { name: "Set Kick color" }));
+  const colorBtn = screen.getByRole("button", { name: "Set Kick color" });
+  fireEvent.mouseEnter(colorBtn.closest(".wb-sound-color-wrap")!);
+  expect(screen.getByRole("radiogroup", { name: "Kick preset colors" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Default" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("radio", { name: "Red" }));
   expect(onChangeDrumMix).toHaveBeenLastCalledWith({ Kick: { volume: 100, color: 3 } });
+  soundsView.rerender(
+    <DrumSoundsPanel
+      lang="en"
+      drums={["Kick"]}
+      drumMix={{ Kick: { volume: 100, color: 3 } }}
+      onSelectVariant={vi.fn()}
+      onChangeDrumMix={onChangeDrumMix}
+      onPreviewDrum={vi.fn()}
+    />,
+  );
+  const resetMixBtn = screen.getByRole("button", { name: "Reset Mix & Colors" });
+  expect(resetMixBtn.textContent).toBe("");
+  expect(resetMixBtn.querySelector("svg")).toBeInTheDocument();
   soundsView.unmount();
 
   // 2. SettingsModal: General tab offers "Played notes" cursor step; Updates tab omits long CDN text and GitHub token

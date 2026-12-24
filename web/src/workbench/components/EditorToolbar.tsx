@@ -5,6 +5,7 @@ import {
   CheckCheck,
   ChevronLeft,
   ChevronRight,
+  Drum,
   FileAudio,
   FileText,
   FileUp,
@@ -12,6 +13,7 @@ import {
   Image as ImageIcon,
   Layers,
   Loader2,
+  Metronome,
   Minus,
   Music2,
   Navigation,
@@ -24,7 +26,9 @@ import {
   Save,
   Share2,
   Square,
+  Timer,
   Undo2,
+  Volume2,
   VolumeX,
 } from "lucide-react";
 import type { GrooveFeel } from "../api/client";
@@ -34,6 +38,7 @@ import { tPair, tr, type Lang } from "../i18n";
 import { Button, Separator } from "../ui";
 import { ChannelVolume } from "./ChannelVolume";
 import { BarlineShiftPopover } from "./BarlineShiftPopover";
+import { KitStemMultiSelect } from "./KitStemMultiSelect";
 import { SplitExportButton } from "./SplitExportButton";
 import { WheelSelect } from "./WheelSelect";
 import { MeterPopover, meterLabel } from "./MeterPopover";
@@ -59,10 +64,16 @@ export interface EditorToolbarProps {
   playRate: number;
   drumVol: number;
   bgmVol: number;
+  bgmStem?: "" | "no_drums" | "drums";
   hasNoDrumsStem?: boolean;
   removeDrumsFromBgm?: boolean;
   separatingNoDrums?: boolean;
+  onCycleBgmStem?: () => void;
   onToggleRemoveBgmDrums?: () => void;
+  countInActive?: boolean;
+  metronomeActive?: boolean;
+  onToggleCountIn?: () => void;
+  onToggleMetronome?: () => void;
   canUndo: boolean;
   canRedo: boolean;
   showNotation: boolean;
@@ -97,6 +108,9 @@ export interface EditorToolbarProps {
   onAttachAudio: (file: File) => void;
   onReplaceScore: (file: File) => void;
   onSeparateStems: () => void;
+  availableKitStems?: string[];
+  selectedKitStems?: string[];
+  onSelectedKitStemsChange?: (next: string[]) => void;
   onCycleTuplet?: () => void;
   onCycleDynamics?: () => void;
   /** Export in the given format (the split button's main part uses DMO). */
@@ -125,10 +139,16 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
   playRate,
   drumVol,
   bgmVol,
+  bgmStem,
   hasNoDrumsStem = false,
   removeDrumsFromBgm = false,
   separatingNoDrums = false,
+  onCycleBgmStem,
   onToggleRemoveBgmDrums,
+  countInActive = false,
+  metronomeActive = false,
+  onToggleCountIn,
+  onToggleMetronome,
   canUndo,
   canRedo,
   showNotation,
@@ -161,6 +181,9 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
   onAttachAudio,
   onReplaceScore,
   onSeparateStems,
+  availableKitStems = [],
+  selectedKitStems = [],
+  onSelectedKitStemsChange,
   onExport,
   onBroadcastLan,
   onSave,
@@ -509,44 +532,104 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
 
           <ChannelVolume lang={lang} channel="drum" value={drumVol} onChange={onDrumVolChange} />
           <ChannelVolume lang={lang} channel="bgm" value={bgmVol} onChange={onBgmVolChange} disabled={!hasAudio} />
-          {onToggleRemoveBgmDrums && (
+          {(onCycleBgmStem || onToggleRemoveBgmDrums) && (() => {
+            const effectiveStem: "" | "no_drums" | "drums" =
+              bgmStem !== undefined
+                ? bgmStem
+                : hasNoDrumsStem && removeDrumsFromBgm
+                  ? "no_drums"
+                  : "";
+            const isActive = effectiveStem !== "";
+            const labelText = separatingNoDrums
+              ? tPair(lang, "分离中", "Separating")
+              : effectiveStem === "no_drums"
+                ? tPair(lang, "去鼓轨", "No drums")
+                : effectiveStem === "drums"
+                  ? tPair(lang, "仅鼓轨", "Drums")
+                  : tPair(lang, "原音频", "Original");
+            const tooltip = !hasAudio
+              ? tPair(lang, "请先添加伴奏音频", "Attach backing audio first")
+              : separatingNoDrums
+                ? tPair(lang, "正在分离原曲鼓轨…", "Separating original drums…")
+                : effectiveStem === "no_drums"
+                  ? tPair(lang, "当前：去鼓伴奏（点击切换为仅鼓轨）", "Current: Minus-drums BGM (click for drums only)")
+                  : effectiveStem === "drums"
+                    ? tPair(lang, "当前：仅鼓轨（点击切换回原音频）", "Current: Separated drums only (click for original audio)")
+                    : !hasNoDrumsStem
+                      ? tPair(lang, "当前：原音频（点击分离并循环切换：原音频 → 去鼓轨 → 仅鼓轨）", "Current: Original audio (click to separate & cycle: Original → No drums → Drums)")
+                      : tPair(lang, "当前：原音频（点击切换为去鼓伴奏）", "Current: Original audio (click for minus-drums BGM)");
+            return (
+              <Button
+                id="removeBgmDrumsBtn"
+                size="sm"
+                variant="toggle"
+                data-bgm-stem={effectiveStem}
+                active={isActive}
+                aria-pressed={isActive}
+                disabled={!hasAudio || separatingNoDrums}
+                title={tooltip}
+                onClick={onCycleBgmStem ?? onToggleRemoveBgmDrums}
+              >
+                {separatingNoDrums ? (
+                  <Loader2 size={12} className="wb-spin" aria-hidden="true" />
+                ) : effectiveStem === "no_drums" ? (
+                  <VolumeX size={12} aria-hidden="true" />
+                ) : effectiveStem === "drums" ? (
+                  <Drum size={12} aria-hidden="true" />
+                ) : (
+                  <Volume2 size={12} aria-hidden="true" />
+                )}
+                <span className="wb-btn-label">{labelText}</span>
+              </Button>
+            );
+          })()}
+
+          {onToggleCountIn && (
             <Button
-              id="removeBgmDrumsBtn"
+              id="countInToggleBtn"
               size="sm"
               variant="toggle"
-              active={Boolean(hasNoDrumsStem && removeDrumsFromBgm)}
-              aria-pressed={Boolean(hasNoDrumsStem && removeDrumsFromBgm)}
-              disabled={!hasAudio || separatingNoDrums}
+              active={countInActive}
+              aria-pressed={countInActive}
+              disabled={!hasSong}
               title={
-                !hasAudio
-                  ? tPair(lang, "请先添加伴奏音频", "Attach backing audio first")
-                  : separatingNoDrums
-                    ? tPair(lang, "正在分离原曲鼓轨…", "Separating original drums…")
-                    : !hasNoDrumsStem
-                      ? tPair(lang, "点击从原曲分离鼓轨以切换无鼓伴奏（适用所有扒谱模式）", "Click to separate original drums and enable minus-drums backing (works for all modes)")
-                      : removeDrumsFromBgm
-                        ? tPair(lang, "已剔除原曲鼓轨（播放、预览与导出均使用无鼓伴奏）", "Original drums removed (playback, preview & export use minus-drums BGM)")
-                        : tPair(lang, "点击剔除原曲鼓轨（播放、预览与导出均切换为无鼓伴奏）", "Click to remove original drums from BGM (playback, preview & export)")
+                countInActive
+                  ? tPair(lang, "已开启预备拍（点击关闭）", "Count-in enabled (click to disable)")
+                  : tPair(lang, "开启预备拍（播放前打 1 小节拍点）", "Enable count-in (1 bar before playback)")
               }
-              onClick={onToggleRemoveBgmDrums}
+              aria-label={tPair(lang, "预备拍", "Count-in")}
+              onClick={onToggleCountIn}
             >
-              {separatingNoDrums ? (
-                <Loader2 size={12} className="wb-spin" aria-hidden="true" />
-              ) : (
-                <VolumeX size={12} aria-hidden="true" />
-              )}
-              <span className="wb-btn-label">
-                {separatingNoDrums
-                  ? tPair(lang, "分离中", "Separating")
-                  : tPair(lang, "去鼓轨", "No drums")}
-              </span>
+              <Timer size={12} aria-hidden="true" />
+              <span className="wb-btn-label">{tPair(lang, "预备拍", "Count-in")}</span>
             </Button>
           )}
+          {onToggleMetronome && (
+            <Button
+              id="metronomeToggleBtn"
+              size="sm"
+              variant="toggle"
+              active={metronomeActive}
+              aria-pressed={metronomeActive}
+              disabled={!hasSong}
+              title={
+                metronomeActive
+                  ? tPair(lang, "已开启节拍器 Click（点击关闭）", "Metronome click enabled (click to disable)")
+                  : tPair(lang, "开启节拍器 Click（播放全程打拍点）", "Enable metronome click during playback")
+              }
+              aria-label={tPair(lang, "节拍器", "Click")}
+              onClick={onToggleMetronome}
+            >
+              <Metronome size={12} aria-hidden="true" />
+              <span className="wb-btn-label">{tPair(lang, "节拍器", "Click")}</span>
+            </Button>
+          )}
+        </div>
         </div>
 
         {onToggleFollowPlayback && (
           <>
-            <Separator orientation="vertical" />
+            <Separator orientation="vertical" className="wb-toolbar-follow-sep" />
             <div className="wb-toolbar-follow">
               <Button
                 id="followPlayBtn"
@@ -564,7 +647,6 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
             </div>
           </>
         )}
-        </div>
 
         <div className="wb-transport-capsule" data-toolbar-id="transport">
           <Button
@@ -581,7 +663,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
             {playing ? (
               <Pause size={14} fill="currentColor" aria-hidden="true" />
             ) : (
-              <Play size={14} fill="currentColor" style={{ marginLeft: 1 }} aria-hidden="true" />
+              <Play size={14} fill="currentColor" style={{ transform: "translateX(0.5px)" }} aria-hidden="true" />
             )}
           </Button>
           <Button
@@ -738,6 +820,15 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
               <Layers size={12} aria-hidden="true" />
               <span className="wb-btn-label">{tr(lang, "separateStems")}</span>
             </Button>
+          )}
+          {hasAudio && availableKitStems.length > 0 && onSelectedKitStemsChange && (
+            <KitStemMultiSelect
+              lang={lang}
+              availableStems={availableKitStems}
+              selectedStems={selectedKitStems}
+              disabled={!hasSong}
+              onChange={onSelectedKitStemsChange}
+            />
           )}
         </div>
 

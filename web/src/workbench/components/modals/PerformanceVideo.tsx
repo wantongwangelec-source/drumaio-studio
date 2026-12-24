@@ -11,7 +11,7 @@ import type { PerformanceMix } from "../../audio/performanceMix";
 
 type CaptureState = "idle" | "preparing" | "recording" | "finishing";
 
-export function PerformanceVideo({ lang, song, systems, naturalSpacing, legend, controlsHost, statusHost, exitPreviewRef, position, onStateChange, onBegin, stem, onStemChange, mix, children }: {
+export function PerformanceVideo({ lang, song, systems, naturalSpacing, legend, controlsHost, statusHost, exitPreviewRef, position, onStateChange, onBegin, stem, onStemChange, separatingStem = false, mix, children }: {
   lang: Lang;
   song: SongPayload;
   systems: ScoreMeasure[][];
@@ -23,6 +23,7 @@ export function PerformanceVideo({ lang, song, systems, naturalSpacing, legend, 
   position: ScorePosition;
   stem: string;
   onStemChange: (stem: string) => void;
+  separatingStem?: boolean;
   mix: PerformanceMix;
   onStateChange: (busy: boolean) => void;
   onBegin?: () => void;
@@ -151,19 +152,24 @@ export function PerformanceVideo({ lang, song, systems, naturalSpacing, legend, 
           <span className="wb-field-label">{tPair(lang, "试听／录制音轨", "Preview / recording audio")}</span>
           <WheelSelect
             ariaLabel={tPair(lang, "试听／录制音轨", "Preview / recording audio")}
-            disabled={busy || !song.hasAudio}
-            value={stem}
+            disabled={busy || separatingStem || !song.hasAudio}
+            value={stem === "no_drums" || stem === "drums" ? stem : ""}
             options={[
               { value: "", label: tPair(lang, "原始伴奏", "Original audio") },
-              ...stems.map((name) => ({
-                value: name,
+              {
+                value: "no_drums",
                 label:
-                  name === "no_drums"
+                  stems.includes("no_drums")
                     ? tPair(lang, "无鼓伴奏", "No drums (minus)")
-                    : name === "drums"
-                      ? tPair(lang, "分离鼓轨", "Separated drums")
-                      : name,
-              })),
+                    : tPair(lang, "无鼓伴奏（分离）", "No drums (separate)"),
+              },
+              {
+                value: "drums",
+                label:
+                  stems.includes("drums")
+                    ? tPair(lang, "分离鼓轨", "Separated drums")
+                    : tPair(lang, "分离鼓轨（分离）", "Separated drums (separate)"),
+              },
             ]}
             onChange={onStemChange}
           />

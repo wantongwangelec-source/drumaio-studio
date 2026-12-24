@@ -294,7 +294,6 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
           if ((e.target as HTMLElement).closest("button, input, label, select, [role='menu'], [role='dialog']")) {
             return;
           }
-          onFocusBar?.(barIndex);
           onAuditionBar(barIndex);
         }}
         onContextMenu={
@@ -310,7 +309,6 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
         <div className="wb-bar-title">
           <div className="wb-bar-timing">
             <button type="button" className="wb-bar-num-pill" onClick={() => {
-              onFocusBar?.(barIndex);
               onAuditionBar(barIndex);
             }}>
               {compact ? `#${displayBarNum}` : `${tr(lang, "barPrefix")} #${displayBarNum}`}

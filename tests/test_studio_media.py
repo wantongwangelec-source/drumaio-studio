@@ -1299,3 +1299,91 @@ def test_stem_waveforms_disk_cache_reuses_and_invalidates_on_change(media, monke
     assert r3.status_code == 200
     assert calls == [kick_wav.name]
     assert set(r3.json()["stems"].keys()) == {"drums", "kick"}
+
+
+def test_fetch_url_auto_routes_music_platforms_to_audio_adt(media, monkeypatch):
+    from scripts.studio import fetch as fetch_mod
+
+    with fetch_mod.FETCH_LOCK:
+        fetch_mod.FETCH_STATE["active"] = False
+        fetch_mod.FETCH_STATE["last"] = 0.0
+        fetch_mod.FETCH_STATE["name"] = None
+
+    monkeypatch.setattr(fetch_mod, "resolve_music_metadata", lambda *_a, **_kw: ("晴天", "周杰伦"))
+    launched = []
+    monkeypatch.setattr(studio, "run_fetch", lambda url, name, platform=None, route="auto", step=8.0: launched.append((url, name, platform, route, step)))
+
+    res = media.post(
+        "/api/fetch-url",
+        json={"url": "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC", "name": "", "route": "omr"},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["platform"] == "spotify"
+    assert body["mediaType"] == "audio"
+    assert body["route"] == "adt"
+    assert body["name"] == "晴天"
+    assert body["author"] == "周杰伦"
+    assert body["resolvedTitle"] is True
+    assert studio._score_metadata("晴天")["author"] == "周杰伦"
+    assert studio._score_metadata("晴天")["scoreTitle"] == "晴天"
+
+
+def test_run_audio_fetch_uses_direct_then_public_search_fallback_for_drm_and_gated(tmp_path, monkeypatch):
+    from scripts.studio import fetch as fetch_mod
+    from types import SimpleNamespace
+
+    class FakeStudio:
+        def __init__(self, root):
+            self.ROOT = root
+            self.JOBS = {}
+            self.LOCK = __import__("threading").Lock()
+            self.statuses = []
+            self.adt_calls = []
+
+        def set_status(self, name, stage, pct, error=None):
+            self.statuses.append((name, stage, pct, error))
+            self.JOBS[name] = {"stage": stage, "pct": pct, "error": error}
+
+        def song_dir(self, name):
+            return self.ROOT / "music" / name
+
+        def audio_mp3(self, name):
+            return self.ROOT / "music" / name / f"{name}.audio.mp3"
+
+        def write_manifest(self, name, **kw):
+            p = self.song_dir(name) / "omr_manifest.json"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(__import__("json").dumps(kw), encoding="utf-8")
+
+        def run_adt_pipeline(self, name, mp3_path, trim_to_drums=None):
+            self.adt_calls.append((name, mp3_path))
+
+    # 1) Spotify (DRM) skips direct download and resolves metadata -> public ytsearch1:
+    st1 = FakeStudio(tmp_path / "s1")
+    seen_targets = []
+
+    def fake_audio_once(target, name, tmpl, out, cookie, platform, root, set_status, search=False, studio=None):
+        seen_targets.append((target, search))
+        if search:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(b"MP3-DATA")
+            return True
+        return False
+
+    monkeypatch.setattr(fetch_mod, "resolve_music_metadata", lambda *_a, **_kw: ("Lemon", "Kenshi Yonezu"))
+    monkeypatch.setattr(fetch_mod, "ytdlp_audio_fetch_once", fake_audio_once)
+    fetch_mod.run_audio_fetch("https://open.spotify.com/track/abc123", "Lemon", st1, platform="spotify")
+    assert len(seen_targets) == 1
+    assert seen_targets[0][1] is True and seen_targets[0][0].startswith("ytsearch1:")
+    assert st1.audio_mp3("Lemon").read_bytes() == b"MP3-DATA"
+    assert len(st1.adt_calls) == 1
+
+    # 2) NetEase tries direct download first and falls back to public search if gated
+    st2 = FakeStudio(tmp_path / "s2")
+    seen_targets.clear()
+    fetch_mod.run_audio_fetch("https://music.163.com/#/song?id=186016", "晴天", st2, platform="netease")
+    assert seen_targets[0][1] is False and "music.163.com" in seen_targets[0][0]
+    assert seen_targets[1][1] is True and seen_targets[1][0].startswith("ytsearch1:")
+    assert st2.audio_mp3("晴天").read_bytes() == b"MP3-DATA"
+    assert len(st2.adt_calls) == 1

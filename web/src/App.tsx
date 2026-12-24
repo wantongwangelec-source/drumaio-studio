@@ -65,6 +65,7 @@ import {
 } from "./workbench/api/client";
 import { barCellCounts, playbackPosition, WorkbenchAudioEngine, type PlaybackState, type PracticeOptions } from "./workbench/audio/engine";
 import { backingTimeline } from "./workbench/audio/sourceTimeline";
+import { createStageProgressTracker } from "./workbench/utils/stageProgress";
 import { PracticeModal } from "./workbench/components/modals/PracticeModal";
 import { DraftModal } from "./workbench/components/modals/DraftModal";
 import { BackingOffsetModal } from "./workbench/components/modals/BackingOffsetModal";
@@ -374,6 +375,7 @@ export const App: React.FC = () => {
     }
   });
   const [songs, setSongs] = useState<LibrarySongItem[]>([]);
+  const [libraryLoading, setLibraryLoading] = useState(true);
   const [song, setSong] = useState<SongPayload | null>(null);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -839,6 +841,8 @@ export const App: React.FC = () => {
       return list;
     } catch {
       return [];
+    } finally {
+      setLibraryLoading(false);
     }
   }, []);
 
@@ -1118,15 +1122,30 @@ export const App: React.FC = () => {
   const [dismissedOomNotice, setDismissedOomNotice] = useState(false);
   const [dismissedImportMemoryNotice, setDismissedImportMemoryNotice] = useState(false);
   const [hasNoDrumsStem, setHasNoDrumsStem] = useState(false);
+  const [hasDrumsStem, setHasDrumsStem] = useState(false);
+  const [availableKitStems, setAvailableKitStems] = useState<string[]>([]);
+  const [selectedKitStems, setSelectedKitStems] = useState<string[]>([]);
+  const [bgmStem, setBgmStem] = useState<"" | "no_drums" | "drums">("");
   const [separatingNoDrums, setSeparatingNoDrums] = useState(false);
   const hasNoDrumsStemRef = useRef(false);
+  const hasDrumsStemRef = useRef(false);
+  const selectedKitStemsRef = useRef<string[]>([]);
+  const bgmStemRef = useRef<"" | "no_drums" | "drums">("");
   hasNoDrumsStemRef.current = hasNoDrumsStem;
+  hasDrumsStemRef.current = hasDrumsStem;
+  selectedKitStemsRef.current = selectedKitStems;
+  bgmStemRef.current = bgmStem;
 
   useEffect(() => {
     const name = song?.name;
     const hasAudio = Boolean(song?.hasAudio);
+    setSelectedKitStems([]);
+    selectedKitStemsRef.current = [];
     if (!name || !hasAudio || (song && isTutorialDemoSong(song))) {
       setHasNoDrumsStem(false);
+      setHasDrumsStem(false);
+      setAvailableKitStems([]);
+      setBgmStem("");
       return;
     }
     let cancelled = false;
@@ -1134,11 +1153,22 @@ export const App: React.FC = () => {
       .stemStatus(name)
       .then((res) => {
         if (!cancelled) {
-          setHasNoDrumsStem(Array.isArray(res?.stems) && res.stems.includes("no_drums"));
+          const list = Array.isArray(res?.stems) ? res.stems : [];
+          const hasNo = list.includes("no_drums");
+          const hasDr = list.includes("drums");
+          setHasNoDrumsStem(hasNo);
+          setHasDrumsStem(hasDr);
+          setAvailableKitStems(list.filter((s) => ["kick", "snare", "toms", "hh", "ride", "crash"].includes(s)));
+          setBgmStem(songRef.current?.removeDrumsFromBgm && hasNo ? "no_drums" : "");
         }
       })
       .catch(() => {
-        if (!cancelled) setHasNoDrumsStem(false);
+        if (!cancelled) {
+          setHasNoDrumsStem(false);
+          setHasDrumsStem(false);
+          setAvailableKitStems([]);
+          setBgmStem("");
+        }
       });
     return () => {
       cancelled = true;
@@ -1263,9 +1293,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (submittingImport || !activeImportJob) return;
     if (activeImportJob.status === "running") {
-      setStatusText(
-        `${activeImportJob.name}: ${activeImportJob.stage} (${Math.round(activeImportJob.pct)}%)`,
-      );
+      setStatusText(`${activeImportJob.name}: ${activeImportJob.stage}`);
     } else if (activeImportJob.status === "done") {
       setStatusText(`${activeImportJob.name}: ${tPair(lang, "识别完成", "Ready")}`);
     } else if (activeImportJob.status === "error") {
@@ -1274,7 +1302,6 @@ export const App: React.FC = () => {
   }, [
     activeImportJob?.error,
     activeImportJob?.name,
-    activeImportJob?.pct,
     activeImportJob?.stage,
     activeImportJob?.status,
     lang,
@@ -2203,12 +2230,21 @@ export const App: React.FC = () => {
           : (cursorPosRef.current?.cell ?? selectedCellRef.current?.cell ?? 0);
       if (stem !== undefined) {
         void audioRef.current?.start(cur, startBar, startCell, setPlayback, null, {
-          backingStem: stem, requireBacking: true,
+          ...practice,
+          loopRange: cur.loopRange,
+          backingStem: stem || undefined,
+          requireBacking: Boolean(stem),
         }).catch(reportError);
         return;
       }
-      const activeBackingStem = cur.removeDrumsFromBgm && hasNoDrumsStemRef.current ? "no_drums" : undefined;
-      const settings = { ...practice, loopRange: cur.loopRange, backingStem: activeBackingStem ?? practice.backingStem };
+      const activeBackingStem = bgmStemRef.current || undefined;
+      const activeKitStems = selectedKitStemsRef.current.length ? selectedKitStemsRef.current : undefined;
+      const settings = {
+        ...practice,
+        loopRange: cur.loopRange,
+        backingStem: activeBackingStem ?? practice.backingStem,
+        backingStems: activeKitStems,
+      };
       if (barIndex === undefined && cursorPosRef.current?.cell) settings.countIn = 0;
       const queue = practice.queue?.filter((name) => songsRef.current.some((item) => item.name === name)) ?? [];
       const startNext = async (name: string) => {
@@ -2228,36 +2264,58 @@ export const App: React.FC = () => {
     [followPlayback, loadSongByName, practice, reportError],
   );
 
-  const handleToggleRemoveBgmDrums = useCallback(async () => {
+  const handleSelectBgmStem = useCallback(async (nextStem: "" | "no_drums" | "drums") => {
     const cur = songRef.current;
     if (!cur || !cur.hasAudio) return;
     if (isTutorialDemoSong(cur)) {
       setStatusText(tPair(lang, "示例律动不支持分轨分离", "Tutorial preview does not support stem separation"));
       return;
     }
-    if (hasNoDrumsStemRef.current) {
-      const nextRemove = !cur.removeDrumsFromBgm;
-      mutateSong((p) => ({ ...p, removeDrumsFromBgm: nextRemove }));
-      const wasPlaying = playbackRef.current.playing;
-      const playBar = playbackRef.current.barIndex;
-      const playCell = playbackRef.current.cellIndex;
-      if (wasPlaying) {
+    const applyStem = (resolved: "" | "no_drums" | "drums") => {
+      const nextRemove = resolved === "no_drums";
+      setSelectedKitStems([]);
+      selectedKitStemsRef.current = [];
+      setBgmStem(resolved);
+      bgmStemRef.current = resolved;
+      setStatusText(
+        resolved === "no_drums"
+          ? tPair(lang, "伴奏音轨：去鼓伴奏", "Backing audio: Minus-drums BGM")
+          : resolved === "drums"
+            ? tPair(lang, "伴奏音轨：仅鼓轨", "Backing audio: Separated drums")
+            : tPair(lang, "伴奏音轨：原音频", "Backing audio: Original audio"),
+      );
+      if (Boolean(cur.removeDrumsFromBgm) !== nextRemove) {
+        mutateSong((p) => ({ ...p, removeDrumsFromBgm: nextRemove }));
+      }
+      if (playbackRef.current.playing) {
         const updated = { ...cur, removeDrumsFromBgm: nextRemove };
+        const playBar = playbackRef.current.barIndex;
+        const playCell = playbackRef.current.cellIndex;
+        const auditionBar = playbackRef.current.auditionBar;
         audioRef.current?.stop();
-        const nextStem = nextRemove ? "no_drums" : undefined;
-        void audioRef.current?.start(updated, playBar, playCell, setPlayback, null, {
-          ...practice, loopRange: updated.loopRange, backingStem: nextStem,
+        void audioRef.current?.start(updated, playBar, playCell, setPlayback, auditionBar, {
+          ...practice, loopRange: updated.loopRange, backingStem: resolved || undefined,
         }).catch(reportError);
       }
+    };
+
+    if (nextStem === "") {
+      applyStem("");
+      return;
+    }
+    const readyNow = nextStem === "no_drums" ? hasNoDrumsStemRef.current : hasDrumsStemRef.current;
+    if (readyNow) {
+      applyStem(nextStem);
       return;
     }
     if (separatingNoDrums) return;
     setSeparatingNoDrums(true);
-    setStatusText(tPair(lang, "正在从原曲分离鼓轨以生成无鼓伴奏…", "Separating original drums to create minus-drums BGM…"));
+    setStatusText(tPair(lang, "正在从原曲分离鼓轨与无鼓伴奏…", "Separating drums & minus-drums BGM…"));
     const targetName = cur.name;
     try {
       const res = await studioApi.separateStems(targetName, "no_drums");
       if (!res.cached) {
+        const progress = createStageProgressTracker();
         for (let i = 0; i < 600; i++) {
           await new Promise((r) => window.setTimeout(r, 1000));
           if (songRef.current?.name !== targetName) return;
@@ -2265,17 +2323,28 @@ export const App: React.FC = () => {
           if (!st) continue;
           if (st.error) throw new Error(st.error);
           if (st.pct >= 100 || st.done) break;
-          if (st.stage) setStatusText(`${st.stage} (${Math.round(st.pct || 0)}%)`);
+          if (st.stage) {
+            const shown = Math.round(progress.update(st.stage, st.pct || 0));
+            setStatusText(`${st.stage} (${shown}%)`);
+          }
         }
       }
       if (songRef.current?.name !== targetName) return;
       const statusRes = await studioApi.stemStatus(targetName).catch(() => ({ stems: [] as string[] }));
-      const ready = Array.isArray(statusRes?.stems) && statusRes.stems.includes("no_drums");
-      setHasNoDrumsStem(ready);
-      hasNoDrumsStemRef.current = ready;
-      if (ready) {
-        mutateSong((p) => ({ ...p, removeDrumsFromBgm: true }));
-        setStatusText(tPair(lang, "已生成无鼓伴奏并自动切换", "Minus-drums BGM ready and enabled"));
+      const list = Array.isArray(statusRes?.stems) ? statusRes.stems : [];
+      const hasNo = list.includes("no_drums");
+      const hasDr = list.includes("drums");
+      setHasNoDrumsStem(hasNo);
+      setHasDrumsStem(hasDr);
+      hasNoDrumsStemRef.current = hasNo;
+      hasDrumsStemRef.current = hasDr;
+      if ((nextStem === "no_drums" && hasNo) || (nextStem === "drums" && hasDr)) {
+        applyStem(nextStem);
+        setStatusText(
+          nextStem === "no_drums"
+            ? tPair(lang, "已生成无鼓伴奏并自动切换", "Minus-drums BGM ready and enabled")
+            : tPair(lang, "已分离鼓轨并自动切换", "Separated drums ready and enabled"),
+        );
       }
     } catch (e) {
       reportError(e);
@@ -2283,6 +2352,55 @@ export const App: React.FC = () => {
       setSeparatingNoDrums(false);
     }
   }, [lang, mutateSong, practice, reportError, separatingNoDrums]);
+
+  const handleCycleBgmStem = useCallback(() => {
+    const curStem = bgmStemRef.current;
+    const nextStem: "" | "no_drums" | "drums" =
+      curStem === "" ? "no_drums" : curStem === "no_drums" ? "drums" : "";
+    void handleSelectBgmStem(nextStem);
+  }, [handleSelectBgmStem]);
+
+  const handleSelectedKitStemsChange = useCallback(
+    (next: string[]) => {
+      const cur = songRef.current;
+      setSelectedKitStems(next);
+      selectedKitStemsRef.current = next;
+      if (next.length > 0) {
+        const names: Record<string, string> = {
+          kick: tPair(lang, "底鼓", "Kick"),
+          snare: tPair(lang, "军鼓", "Snare"),
+          toms: tPair(lang, "通鼓", "Toms"),
+          hh: tPair(lang, "踩镲", "Hi-Hat"),
+          ride: tPair(lang, "叮叮镲", "Ride"),
+          crash: tPair(lang, "强音镲", "Crash"),
+        };
+        setStatusText(
+          tPair(
+            lang,
+            `细分分轨试听：${next.map((id) => names[id] ?? id).join("、")}`,
+            `Auditioning stems: ${next.map((id) => names[id] ?? id).join(", ")}`,
+          ),
+        );
+      } else {
+        setStatusText(tPair(lang, "已清空分轨筛选，恢复当前伴奏模式", "Cleared stem filter; restored backing mode"));
+      }
+      if (cur && playbackRef.current.playing) {
+        const playBar = playbackRef.current.barIndex;
+        const playCell = playbackRef.current.cellIndex;
+        const auditionBar = playbackRef.current.auditionBar;
+        audioRef.current?.stop();
+        void audioRef.current
+          ?.start(cur, playBar, playCell, setPlayback, auditionBar, {
+            ...practice,
+            loopRange: cur.loopRange,
+            backingStem: bgmStemRef.current || undefined,
+            backingStems: next.length ? next : undefined,
+          })
+          .catch(reportError);
+      }
+    },
+    [lang, practice, reportError],
+  );
 
   const buildCommandContext = useCallback((): WorkbenchCommandContext => {
     const activeModal =
@@ -2642,7 +2760,10 @@ export const App: React.FC = () => {
       if (playbackRef.current.playing && playbackRef.current.auditionBar === bi) {
         audioRef.current?.stop();
       } else {
-        void audioRef.current?.start(cur, bi, 0, setPlayback, bi);
+        void audioRef.current?.start(cur, bi, 0, setPlayback, bi, {
+          backingStem: bgmStemRef.current || undefined,
+          backingStems: selectedKitStemsRef.current.length ? selectedKitStemsRef.current : undefined,
+        });
       }
     },
     [],
@@ -3249,9 +3370,39 @@ export const App: React.FC = () => {
     };
   });
   useLayoutEffect(() => {
-    const listener = (e: KeyboardEvent) => keyDownHandlerRef.current(e);
+    const kbKeys = new Set([
+      "ArrowLeft",
+      "ArrowRight",
+      "ArrowUp",
+      "ArrowDown",
+      "Tab",
+      "Home",
+      "End",
+      "PageUp",
+      "PageDown",
+    ]);
+    const listener = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inEditable =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      if (!inEditable && kbKeys.has(e.key)) {
+        document.getElementById("drumaio-spa-ready")?.setAttribute("data-kb-nav", "true");
+      }
+      keyDownHandlerRef.current(e);
+    };
+    const clearKbNav = () => {
+      document.getElementById("drumaio-spa-ready")?.removeAttribute("data-kb-nav");
+    };
     window.addEventListener("keydown", listener);
-    return () => window.removeEventListener("keydown", listener);
+    window.addEventListener("pointerdown", clearKbNav, true);
+    return () => {
+      window.removeEventListener("keydown", listener);
+      window.removeEventListener("pointerdown", clearKbNav, true);
+    };
   }, []);
 
   /** Close the open score and return to the home hub. Unsaved edits are written first; if that
@@ -4015,7 +4166,6 @@ export const App: React.FC = () => {
       const clip = copiedBarRef.current;
       const canPaste = Boolean(clip);
       const hasBreak = (cur.systemBreaks || []).includes(bi + 1);
-      setSelectedCell((prev) => ({ bar: bi, drum: prev?.drum ?? 0, cell: prev?.cell ?? 0 }));
       const anchorRect =
         e.type === "click"
           ? (e.currentTarget as HTMLElement).getBoundingClientRect()
@@ -4704,6 +4854,7 @@ export const App: React.FC = () => {
             <LibrarySidebar
               lang={lang}
               songs={songs}
+              loading={libraryLoading}
               currentName={song?.name ?? null}
               width={sidebarWidth}
               step={importStep}
@@ -4783,10 +4934,19 @@ export const App: React.FC = () => {
             playRate={playRate}
             drumVol={drumVol}
             bgmVol={bgmVol}
+            bgmStem={bgmStem}
             hasNoDrumsStem={hasNoDrumsStem}
             removeDrumsFromBgm={Boolean(song?.removeDrumsFromBgm)}
             separatingNoDrums={separatingNoDrums}
-            onToggleRemoveBgmDrums={() => void handleToggleRemoveBgmDrums()}
+            onCycleBgmStem={handleCycleBgmStem}
+            countInActive={Boolean((practice.countIn ?? 0) > 0)}
+            metronomeActive={Boolean(practice.metronome)}
+            onToggleCountIn={() =>
+              setPractice((prev) => ({ ...prev, countIn: (prev.countIn ?? 0) > 0 ? 0 : 1 }))
+            }
+            onToggleMetronome={() =>
+              setPractice((prev) => ({ ...prev, metronome: !prev.metronome }))
+            }
             canUndo={historyRef.current.canUndo}
             canRedo={historyRef.current.canRedo}
             showNotation={showNotation}
@@ -4849,14 +5009,59 @@ export const App: React.FC = () => {
             onReplaceScore={handleReplaceScoreOnCurrentSong}
             onSeparateStems={() => {
               if (!song) return;
+              const targetName = song.name;
               void studioApi
-                .separateStems(song.name)
-                .then(() => {
+                .separateStems(targetName)
+                .then(async (res) => {
+                  const refreshStemFlags = async () => {
+                    const statusRes = await studioApi.stemStatus(targetName).catch(() => ({ stems: [] as string[] }));
+                    const list = Array.isArray(statusRes?.stems) ? statusRes.stems : [];
+                    if (songRef.current?.name === targetName) {
+                      const hasNo = list.includes("no_drums");
+                      const hasDr = list.includes("drums");
+                      setHasNoDrumsStem(hasNo);
+                      setHasDrumsStem(hasDr);
+                      setAvailableKitStems(list.filter((s) => ["kick", "snare", "toms", "hh", "ride", "crash"].includes(s)));
+                      hasNoDrumsStemRef.current = hasNo;
+                      hasDrumsStemRef.current = hasDr;
+                    }
+                    return list;
+                  };
+                  if (res.cached) {
+                    await refreshStemFlags();
+                    setStatusText(
+                      tPair(
+                        lang,
+                        "分轨已就绪（含鼓轨、无鼓伴奏及 6 个鼓件分轨）",
+                        "Stems already separated (drums, minus-drums & 6 kit stems)",
+                      ),
+                    );
+                    return;
+                  }
                   void refreshLibrary();
                   setStatusText(tPair(lang, "已开始分轨分离…", "Stem separation started…"));
+                  const progress = createStageProgressTracker();
+                  for (let i = 0; i < 600; i++) {
+                    await new Promise((r) => window.setTimeout(r, 1000));
+                    if (songRef.current?.name !== targetName) return;
+                    const st = await studioApi.jobStatus(targetName).catch(() => null);
+                    if (!st) continue;
+                    if (st.error) throw new Error(st.error);
+                    if (st.pct >= 100 || st.done) break;
+                    if (st.stage) {
+                      const shown = Math.round(progress.update(st.stage, st.pct || 0));
+                      setStatusText(`${st.stage} (${shown}%)`);
+                    }
+                  }
+                  await refreshStemFlags();
+                  void refreshLibrary();
+                  setStatusText(tPair(lang, "分轨分离完成", "Stem separation complete"));
                 })
                 .catch((e) => reportError(e));
             }}
+            availableKitStems={availableKitStems}
+            selectedKitStems={selectedKitStems}
+            onSelectedKitStemsChange={handleSelectedKitStemsChange}
             onCycleTuplet={handleCycleTuplet}
             onCycleDynamics={handleCycleDynamics}
             onExport={(format, opts) => void handleConvertExport(format, opts)}
@@ -5539,6 +5744,17 @@ export const App: React.FC = () => {
           song={song}
           naturalSpacing={naturalSpacing}
           hasNoDrumsStem={hasNoDrumsStem}
+          bgmStem={bgmStem}
+          separatingStem={separatingNoDrums}
+          onBgmStemChange={(next) => void handleSelectBgmStem(next)}
+          countInActive={Boolean((practice.countIn ?? 0) > 0)}
+          metronomeActive={Boolean(practice.metronome)}
+          onToggleCountIn={() =>
+            setPractice((prev) => ({ ...prev, countIn: (prev.countIn ?? 0) > 0 ? 0 : 1 }))
+          }
+          onToggleMetronome={() =>
+            setPractice((prev) => ({ ...prev, metronome: !prev.metronome }))
+          }
           mix={{ rate: playRate, drumVolume: drumVol, backingVolume: bgmVol, kit: drumKit, variants: drumVariants, drumMix }}
           cursorStep={cursorStep}
           initialBar={playback.playing ? playback.barIndex : (cursorPos?.bar ?? selectedCell?.bar)}
@@ -5894,11 +6110,16 @@ export const App: React.FC = () => {
             className={`wb-hud-dot ${statusError ? "error" : busyCount > 0 || saving ? "busy" : playback.playing ? "live" : ""}`}
             aria-hidden="true"
           />
-          <span className="wb-hud-song">
-            {song
+          {(() => {
+            const hudSongText = song
               ? `${song.name} (${meterLabel(song.meter)} · ${song.bpm} BPM)`
-              : tr(lang, "statusReady")}
-          </span>
+              : tr(lang, "statusReady");
+            return (
+              <span className="wb-hud-song" title={hudSongText}>
+                {hudSongText}
+              </span>
+            );
+          })()}
           {dirty && (
             <span className="wb-hud-dirty" title={tr(lang, "unsaved")}>
               {tr(lang, "unsaved")}
@@ -5968,17 +6189,6 @@ export const App: React.FC = () => {
             {statusError && <AlertTriangle size={11} aria-hidden="true" />}
             {statusText}
           </span>
-          {runningSongJob && (
-            <Button
-              id="statusCancelJobBtn"
-              size="xs"
-              variant="ghost"
-              disabled={cancellingJob}
-              onClick={() => void handleCancelImportJob(runningSongJob.name)}
-            >
-              {cancellingJob ? tPair(lang, "正在取消…", "Cancelling…") : tr(lang, "cancel")}
-            </Button>
-          )}
         </div>
         <div className="wb-statusbar-right">
           <button type="button" className="wb-status-btn" onClick={() => setCommandPaletteOpen(true)}>

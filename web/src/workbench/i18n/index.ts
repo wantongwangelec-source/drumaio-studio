@@ -71,7 +71,7 @@ const MESSAGES = {
   brandSub: { zh: "动态鼓谱 OMR · 音频 ADT · 人工标注", en: "OMR · ADT · Score Workbench" },
   toggleLibrary: { zh: "折叠/展开曲库", en: "Toggle Library" },
   library: { zh: "曲库", en: "Library" },
-  pasteUrl: { zh: "粘贴链接 URL", en: "Paste URL" },
+  pasteUrl: { zh: "粘贴视频或音乐链接 URL", en: "Paste video or music URL" },
   scoreName: { zh: "名称", en: "Name" },
   scoreNameOptional: { zh: "名称（选填）", en: "Name (optional)" },
   fetch: { zh: "下载", en: "Fetch" },

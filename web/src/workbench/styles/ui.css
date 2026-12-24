@@ -22,7 +22,7 @@
   --ui-shadow-popover: 0 10px 30px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
 }
 
-:root[data-theme]:not([data-theme="Light"]) {
+:root[data-theme]:not([data-theme="Light"]):not([data-theme="Paper"]):not([data-theme="Sage"]):not([data-theme="Mist"]):not([data-theme="Peach"]) {
   --warning-text: var(--color-warning);
   --warning-bg: color-mix(in srgb, var(--color-warning) 12%, var(--bg-color));
   --warning-border: color-mix(in srgb, var(--color-warning) 35%, var(--color-border));

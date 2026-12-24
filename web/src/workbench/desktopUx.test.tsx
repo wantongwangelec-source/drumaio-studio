@@ -787,6 +787,7 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     // Filter library by query
     const filterInput = container.querySelector("#libraryFilter") as HTMLInputElement;
     expect(filterInput).toBeInTheDocument();
+    expect(container.querySelector("#librarySort")).toBeInTheDocument();
     fireEvent.change(filterInput, { target: { value: "jazz" } });
     expect(queryByText("DemoBeat")).not.toBeInTheDocument();
     expect(container.querySelectorAll(".wb-song-item")).toHaveLength(1);
@@ -796,6 +797,19 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     expect(clearBtn).toBeInTheDocument();
     fireEvent.click(clearBtn);
     expect(container.querySelectorAll(".wb-song-item")).toHaveLength(2);
+
+    // Sort selector reorders items deterministically
+    const sortSel = container.querySelector("#librarySort") as HTMLSelectElement;
+    fireEvent.change(sortSel, { target: { value: "name-desc" } });
+    expect(Array.from(container.querySelectorAll(".wb-song-name")).map((el) => el.textContent)).toEqual([
+      "JazzWaltz",
+      "DemoBeat",
+    ]);
+    fireEvent.change(sortSel, { target: { value: "name-asc" } });
+    expect(Array.from(container.querySelectorAll(".wb-song-name")).map((el) => el.textContent)).toEqual([
+      "DemoBeat",
+      "JazzWaltz",
+    ]);
   });
 
   it("collapses #notices into statusbar #noticesToggle and expands bar-jump popover on click", async () => {
@@ -927,10 +941,10 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
       fireEvent.click(await findByText("DemoBeat"));
       await waitFor(() => expect(container.querySelectorAll(".wb-bar-card").length).toBe(2));
 
-      // Click bar 2 header focuses bar 2 and toggles bar loop audition
+      // Click bar 2 header toggles bar loop audition WITHOUT auto-selecting cell 0
       const bar2Head = container.querySelector('.wb-bar-card[data-bar="2"] .wb-bar-head')!;
       fireEvent.click(bar2Head);
-      expect(container.querySelector('.wb-bar-card[data-bar="2"]')).toHaveClass("focused");
+      expect(container.querySelector('.wb-bar-card[data-bar="2"] .drum-cell.selected')).toBeNull();
       await waitFor(() => expect(container.querySelector('.wb-bar-card[data-bar="2"]')).toHaveClass("playing"));
 
       // Second click on the same bar header toggles audition off
@@ -1837,13 +1851,13 @@ describe("Home hub, header trimming & export split button", () => {
     const menu = container.querySelector('[role="menu"]') as HTMLElement;
     expect(menu).toBeInTheDocument();
     expect(menu).toHaveAttribute("aria-label", "Export format");
-    const items = [...menu.querySelectorAll('[role="menuitemradio"]')];
+    const items = [...menu.querySelectorAll('[role="menuitem"]')];
     expect(items.map((i) => i.getAttribute("data-format"))).toEqual([
       "dmo", "gp", "gpx", "gp5", "gp4", "gp3", "gtp", "musicxml", "mxl", "mid", "json", "zip",
     ]);
-    // The default format is the checked one until the user picks another.
-    expect(items[0]).toHaveAttribute("aria-checked", "true");
-    expect(items[9]).toHaveAttribute("aria-checked", "false");
+    // Direct-download format actions do not render radio checkmarks.
+    expect(menu.querySelectorAll(".wb-split-btn-check")).toHaveLength(0);
+    expect(items[0]).not.toHaveAttribute("aria-checked");
 
     expect(menu.querySelector("#broadcastLanBtn")).toBeNull();
     const lanItem = container.querySelector("#broadcastLanBtn") as HTMLButtonElement;
@@ -1855,7 +1869,7 @@ describe("Home hub, header trimming & export split button", () => {
     expect(onBroadcastLan).toHaveBeenCalledTimes(1);
 
     fireEvent.click(toggle);
-    const itemsReopened = [...container.querySelectorAll('[role="menu"] [role="menuitemradio"]')];
+    const itemsReopened = [...container.querySelectorAll('[role="menu"] [role="menuitem"]')];
     fireEvent.click(itemsReopened[9]);
     expect(onExport).toHaveBeenLastCalledWith("mid");
   });
@@ -1874,7 +1888,7 @@ describe("Home hub, header trimming & export split button", () => {
     expect(toggle).toHaveAttribute("aria-checked", "false");
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-checked", "true");
-    const zipItem = container.querySelector('[role="menuitemradio"][data-format="zip"]') as HTMLButtonElement;
+    const zipItem = container.querySelector('[role="menuitem"][data-format="zip"]') as HTMLButtonElement;
     fireEvent.click(zipItem);
     expect(onExport).toHaveBeenLastCalledWith("zip", { expandShuffle: true });
   });
@@ -2359,6 +2373,11 @@ describe("Home hub, header trimming & export split button", () => {
     expect(progressEl).toHaveAttribute("data-status", "running");
     expect(progressEl).toHaveTextContent(/Lemon/);
     expect(progressEl).toHaveTextContent(/42%/);
+    // Percentage sits below the progress track inside .wb-import-progress-footer, not beside Cancel
+    const actionsEl = progressEl.querySelector(".wb-import-progress-actions")!;
+    const footerEl = progressEl.querySelector(".wb-import-progress-footer")!;
+    expect(actionsEl.querySelector(".wb-import-progress-pct")).toBeNull();
+    expect(footerEl.querySelector(".wb-import-progress-pct")).toHaveTextContent("42%");
 
     // Other import actions are disabled while an import job is running
     expect(urlInput).toBeDisabled();
@@ -2676,15 +2695,45 @@ describe("Home hub, header trimming & export split button", () => {
     expect(prev?.textContent).toMatch(/BGM/);
     expect(btn.getAttribute("aria-pressed")).toBe("false");
 
-    // Clicking when no_drums isn't cached triggers separation for no_drums (works for all transcription modes).
+    // Clicking when no_drums isn't cached triggers separation for no_drums (producing both no_drums & drums).
     fireEvent.click(btn);
     await waitFor(() => expect(sepCalls).toEqual([{ name: song.name, stem: "no_drums" }]));
     await waitFor(() => expect(btn.getAttribute("aria-pressed")).toBe("true"));
+    expect(btn).toHaveAttribute("data-bgm-stem", "no_drums");
 
-    // Clicking again toggles off immediately without re-separating.
+    // Clicking again cycles to drums-only without re-separating.
     fireEvent.click(btn);
-    await waitFor(() => expect(btn.getAttribute("aria-pressed")).toBe("false"));
+    await waitFor(() => expect(btn).toHaveAttribute("data-bgm-stem", "drums"));
+    expect(btn.getAttribute("aria-pressed")).toBe("true");
+
+    // Clicking a third time cycles back to original audio without re-separating.
+    fireEvent.click(btn);
+    await waitFor(() => expect(btn).toHaveAttribute("data-bgm-stem", ""));
+    expect(btn.getAttribute("aria-pressed")).toBe("false");
     expect(sepCalls).toHaveLength(1);
+
+    // Clicking the bar header / number pill / 3-dot menu must NOT auto-select cell 0.
+    const bar2Card = view.baseElement.querySelector('.wb-bar-card[data-bar="2"]')!;
+    fireEvent.click(bar2Card.querySelector(".wb-bar-num-pill")!);
+    expect(bar2Card.querySelector(".drum-cell.selected")).toBeNull();
+    fireEvent.click(bar2Card.querySelector(".wb-bar-menu-btn")!);
+    expect(bar2Card.querySelector(".drum-cell.selected")).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    // Count-in and Metronome (Click) toggles sit in .wb-toolbar-mix and toggle independently.
+    const countInBtn = view.baseElement.querySelector("#countInToggleBtn") as HTMLButtonElement;
+    const metroBtn = view.baseElement.querySelector("#metronomeToggleBtn") as HTMLButtonElement;
+    expect(countInBtn).toBeTruthy();
+    expect(metroBtn).toBeTruthy();
+    expect(countInBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(metroBtn.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(countInBtn);
+    expect(countInBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(metroBtn.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(countInBtn);
+    fireEvent.click(metroBtn);
+    expect(countInBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(metroBtn.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("orders China first, keeps LibrarySidebar rows constant height, toggles Source/Notation exclusively, and uses Drummer marquee bar", async () => {
@@ -2784,12 +2833,15 @@ describe("Home hub, header trimming & export split button", () => {
     expect(container.querySelector("#selectionReadout")).toBeNull();
     expect(container.querySelector(".wb-action-ribbon")).not.toHaveTextContent(/Tuplet \(T\)|连音 \(T\)|Dynamics \(D\)|渐强弱 \(D\)/);
 
-    // Logical grouping: autoBpm & applyBpmAll have icons, mix cluster sits right-aligned before followPlayBtn + transport
+    // Logical grouping: autoBpm & applyBpmAll have icons, mix cluster sits inside scrollable lead, while followPlayBtn + transport stay pinned outside lead
     const row1 = container.querySelector(".wb-toolbar-transport-row")!;
-    expect(row1.querySelector("#followPlayBtn")).toBeInTheDocument();
+    const lead1 = row1.querySelector(".wb-toolbar-lead")!;
+    const followBtn = row1.querySelector("#followPlayBtn")!;
+    expect(followBtn).toBeInTheDocument();
+    expect(lead1.contains(followBtn)).toBe(false);
     expect(row1.querySelector("#autoBpm svg")).toBeInTheDocument();
     expect(row1.querySelector("#applyBpmAll svg")).toBeInTheDocument();
-    expect(row1.querySelector(".wb-toolbar-mix")).toBeInTheDocument();
+    expect(lead1.querySelector(".wb-toolbar-mix")).toBeInTheDocument();
     expect((row1.lastElementChild as HTMLElement).classList.contains("wb-transport-capsule")).toBe(true);
 
     // Settings modal uses compact width (not .wide) and supports Follow System + 24 Drummer languages

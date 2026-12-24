@@ -110,7 +110,7 @@ export const SplitExportButton: React.FC<SplitExportButtonProps> = ({
           aria-label="Export format"
           onKeyDown={(e) => {
             const items = [
-              ...e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+              ...e.currentTarget.querySelectorAll<HTMLButtonElement>('button[role^="menuitem"]'),
             ];
             const idx = items.indexOf(document.activeElement as HTMLButtonElement);
             let next = idx;
@@ -128,8 +128,7 @@ export const SplitExportButton: React.FC<SplitExportButtonProps> = ({
               key={f.value}
               ref={f.value === defaultFormat ? checkedRef : undefined}
               type="button"
-              role="menuitemradio"
-              aria-checked={f.value === defaultFormat}
+              role="menuitem"
               data-format={f.value}
               className="wb-split-btn-item"
               onClick={() => {
@@ -138,9 +137,6 @@ export const SplitExportButton: React.FC<SplitExportButtonProps> = ({
                 else onExport(f.value);
               }}
             >
-              <span className="wb-split-btn-check" aria-hidden="true">
-                {f.value === defaultFormat ? "✓" : ""}
-              </span>
               {f.label}
             </button>
           ))}

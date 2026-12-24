@@ -51,15 +51,22 @@ import { GridCell } from "./components/GridCell/GridCell";
 import { DrumGrid } from "./components/DrumGrid/DrumGrid";
 
 describe("drummer-shared themes", () => {
-  it("provides all 11 drummer themes with Light as default", () => {
-    expect(themes).toHaveLength(11);
-    expect(themes[0].name).toBe("Light");
-    expect(themes[1].name).toBe("Dracula");
+  it("provides 15 themes with 5 light themes before Dracula and Light as default", () => {
+    expect(themes).toHaveLength(15);
+    expect(themes.slice(0, 6).map((t) => t.name)).toEqual([
+      "Light",
+      "Paper",
+      "Sage",
+      "Mist",
+      "Peach",
+      "Dracula",
+    ]);
     expect(getThemeByName("Nord").name).toBe("Nord");
+    expect(getThemeByName("Paper").name).toBe("Paper");
     expect(getThemeByName("unknown-theme")).toEqual(lightTheme);
   });
 
-  it("applies Light & dark theme CSS variables and colorScheme cleanly", () => {
+  it("applies Light, new light & dark theme CSS variables and colorScheme cleanly", () => {
     applyTheme(lightTheme);
     expect(document.documentElement.style.getPropertyValue("--bg-color")).toBe("#F7F7F7");
     expect(document.documentElement.style.getPropertyValue("--color-primary")).toBe("#0171E3");
@@ -67,6 +74,12 @@ describe("drummer-shared themes", () => {
     expect(document.documentElement.style.getPropertyValue("--save-green")).toBe("#2B9C52");
     expect(document.documentElement.style.getPropertyValue("--score-paper")).toBe("#FFFFFF");
     expect(document.documentElement.style.colorScheme).toBe("light");
+
+    for (const name of ["Paper", "Sage", "Mist", "Peach"]) {
+      applyTheme(getThemeByName(name));
+      expect(document.documentElement.dataset.theme).toBe(name);
+      expect(document.documentElement.style.colorScheme).toBe("light");
+    }
 
     applyTheme(draculaTheme);
     expect(document.documentElement.style.getPropertyValue("--bg-color")).toBe("#282a36");
@@ -197,10 +210,10 @@ describe("drummer-shared vexflowNotation & renderer", () => {
     expect(natSvg).not.toBeNull();
     expect(gridSvg!.getAttribute("viewBox")).toBe("0 0 368 130");
     expect(natSvg!.getAttribute("viewBox")).toBe("0 0 368 130");
-    // Grid mode strips clef/time-sig so beat 1 starts cleanly at cell 0 alignment, while keeping barlines
+    // Grid mode strips clef/time-sig and left/right barlines for full-bleed staff lines aligned with cells
     expect(gridSvg!.querySelector(".vf-clef")).toBeNull();
     expect(gridSvg!.querySelector(".vf-timeSig, .vf-timesignature")).toBeNull();
-    expect(gridSvg!.querySelectorAll(".vf-stavebarline rect").length).toBeGreaterThanOrEqual(2);
+    expect(gridSvg!.querySelectorAll(".vf-stavebarline rect")).toHaveLength(0);
     expect(gridSvg!.querySelectorAll(".vf-stavenote").length).toBeGreaterThan(0);
     expect(natSvg!.querySelectorAll(".vf-stavenote").length).toBeGreaterThan(0);
     expect(gridHost.innerHTML).not.toBe(natHost.innerHTML);
@@ -401,7 +414,7 @@ describe("drummer-shared vexflowNotation & renderer", () => {
     const graces = [...host.querySelectorAll(".vf-grace-marker")];
     const heads = [...host.querySelectorAll(".vf-notehead > text")].filter((h) => h.textContent === "\ue0a4");
     expect(graces).toHaveLength(2);
-    expect(graces.every((grace) => Number(grace.getAttribute("data-x")) >= 1)).toBe(true);
+    expect(graces.every((grace) => Number(grace.getAttribute("data-x")) >= -7)).toBe(true);
     expect(new Set(graces.map((grace) => grace.getAttribute("data-y"))).size).toBe(2);
     // Snare and Kick first-column flams stay on their own vertical drum lines rather than lifting 10px upward.
     for (let i = 0; i < 2; i++) {

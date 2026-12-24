@@ -1,12 +1,27 @@
 import React, { useEffect, useState } from "react";
-import { Check, MoreHorizontal, PanelLeftClose, Search, X } from "lucide-react";
+import { Check, Loader2, MoreHorizontal, PanelLeftClose, Search, X } from "lucide-react";
 import type { LibrarySongItem } from "../api/client";
 import { tPair, tr, type Lang } from "../i18n";
 import { Badge, Button, Input, UiTooltip } from "../ui";
+import { WheelSelect } from "./WheelSelect";
+
+export type LibrarySortMode = "updated-desc" | "name-asc" | "name-desc" | "author-asc";
+
+const LIBRARY_SORT_STORAGE_KEY = "drumaio.librarySort";
+
+function readInitialSort(): LibrarySortMode {
+  if (typeof localStorage === "undefined") return "updated-desc";
+  const saved = localStorage.getItem(LIBRARY_SORT_STORAGE_KEY);
+  if (saved === "updated-desc" || saved === "name-asc" || saved === "name-desc" || saved === "author-asc") {
+    return saved;
+  }
+  return "updated-desc";
+}
 
 export interface LibrarySidebarProps {
   lang: Lang;
   songs: LibrarySongItem[];
+  loading?: boolean;
   currentName: string | null;
   width?: number;
   step?: number;
@@ -25,6 +40,7 @@ export interface LibrarySidebarProps {
 export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function LibrarySidebar({
   lang,
   songs,
+  loading = false,
   currentName,
   width,
   onToggleCollapse,
@@ -35,18 +51,59 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
   onSongContextMenu,
 }) {
   const [filter, setFilter] = useState("");
+  const [sortMode, setSortMode] = useState<LibrarySortMode>(readInitialSort);
   const [renamingOf, setRenamingOf] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
 
+  const changeSort = (next: LibrarySortMode) => {
+    setSortMode(next);
+    try {
+      localStorage.setItem(LIBRARY_SORT_STORAGE_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   const filteredSongs = React.useMemo(() => {
     const q = filter.trim().toLowerCase();
-    if (!q) return songs;
-    return songs.filter(
-      (item) =>
-        item.name.toLowerCase().includes(q) ||
-        (item.source && item.source.toLowerCase().includes(q)),
-    );
-  }, [filter, songs]);
+    const matched = !q
+      ? songs
+      : songs.filter(
+          (item) =>
+            item.name.toLowerCase().includes(q) ||
+            (item.author && item.author.toLowerCase().includes(q)) ||
+            (item.source && item.source.toLowerCase().includes(q)),
+        );
+    const list = [...matched];
+    const cmpName = (a: LibrarySongItem, b: LibrarySongItem) =>
+      a.name.localeCompare(b.name, lang === "zh" ? "zh-Hans-CN" : "en", { numeric: true, sensitivity: "base" });
+    switch (sortMode) {
+      case "name-asc":
+        list.sort(cmpName);
+        break;
+      case "name-desc":
+        list.sort((a, b) => cmpName(b, a));
+        break;
+      case "author-asc":
+        list.sort((a, b) => {
+          const aa = (a.author || "").trim();
+          const ab = (b.author || "").trim();
+          if (aa && !ab) return -1;
+          if (!aa && ab) return 1;
+          if (aa && ab) {
+            const c = aa.localeCompare(ab, lang === "zh" ? "zh-Hans-CN" : "en", { numeric: true, sensitivity: "base" });
+            if (c !== 0) return c;
+          }
+          return cmpName(a, b);
+        });
+        break;
+      case "updated-desc":
+      default:
+        list.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+        break;
+    }
+    return list;
+  }, [filter, lang, songs, sortMode]);
 
   useEffect(() => {
     if (!renameTarget) return;
@@ -121,11 +178,29 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
               </button>
             )}
           </div>
+          <WheelSelect
+            id="librarySort"
+            className="wb-library-sort"
+            wide={false}
+            value={sortMode}
+            ariaLabel={tPair(lang, "曲库排序方式", "Sort library")}
+            options={[
+              { value: "updated-desc", label: tPair(lang, "最近", "Recent") },
+              { value: "name-asc", label: tPair(lang, "名称↑", "Name ↑") },
+              { value: "name-desc", label: tPair(lang, "名称↓", "Name ↓") },
+              { value: "author-asc", label: tPair(lang, "作者", "Author") },
+            ]}
+            onChange={(v) => changeSort(v as LibrarySortMode)}
+          />
         </div>
       )}
 
       <div className="wb-song-list" id="songList">
-        {songs.length === 0 ? (
+        {loading && songs.length === 0 ? (
+          <div className="wb-library-loading" role="status" aria-label={tPair(lang, "正在加载曲库", "Loading library")}>
+            <Loader2 size={20} className="wb-spin" aria-hidden="true" />
+          </div>
+        ) : songs.length === 0 ? (
           <p className="wb-note" style={{ padding: 12 }}>
             {tr(lang, "emptyLibrary")}
           </p>
@@ -215,6 +290,11 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
                     </>
                   )}
                 </div>
+                {!isRenaming && item.author && (
+                  <div className="wb-song-author" title={item.author}>
+                    {item.author}
+                  </div>
+                )}
               </div>
             );
           })

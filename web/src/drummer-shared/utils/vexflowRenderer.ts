@@ -1006,11 +1006,18 @@ export function renderBarNotation(
   const height = opts.height ?? 130;
   const { ctx, svg } = createNotationSurface(container, width, height);
   const spacingMode = opts.spacingMode === "natural" ? "natural" : "grid";
-  const inset = spacingMode === "grid" ? 1 : 8;
+  const isGridMode = spacingMode === "grid";
+  // Full-bleed grid-mode staff lines with no left/right barlines (clipped cleanly by the card edge),
+  // keeping every 16th note and cursor locked vertically to the grid cells below.
+  const gridBleed = isGridMode ? 120 : 0;
+  const inset = isGridMode ? -gridBleed : 8;
   const extraTop = Math.max(0, (height - 130) / 2);
   const stave = new Stave(inset, 10 + extraTop, width - 2 * inset);
-  stave.setBegBarType(Barline.type.SINGLE);
-  stave.setEndBarType(opts.isLastBar ? Barline.type.END : Barline.type.SINGLE);
+  if (svg && isGridMode) {
+    svg.style.overflow = "visible";
+  }
+  stave.setBegBarType(isGridMode ? Barline.type.NONE : Barline.type.SINGLE);
+  stave.setEndBarType(isGridMode ? Barline.type.NONE : (opts.isLastBar ? Barline.type.END : Barline.type.SINGLE));
   if (spacingMode === "natural" && opts.showClef !== false) stave.addClef("percussion");
   if (spacingMode === "natural" && opts.showTimeSignature) {
     stave.addTimeSignature(`${opts.timeSignature?.[0] ?? Math.max(1, Math.round(cpb / 4))}/${opts.timeSignature?.[1] ?? 4}`);
@@ -1018,6 +1025,9 @@ export function renderBarNotation(
   const bounds: VerticalBounds = { top: 0, bottom: height };
   const barNotes: StaveNote[] = [];
   const metrics = drawBarNotation(ctx, svg, stave, barGrid, drums, { ...opts, width, height }, bounds, undefined, barNotes);
+  if (svg && (!opts.inkColor || opts.inkColor === "#1f1e1b")) {
+    styleScoreStave(svg);
+  }
   drawHairpins(svg, stave, metrics, opts.dynamics, opts.inkColor, bounds);
   if (svg) {
     const stickingCols = collectStickingEntries(svg, barNotes, opts.sticking);
@@ -1026,7 +1036,7 @@ export function renderBarNotation(
       drawStickingEntries(svg, stickingCols, rowTopY, opts.inkColor ?? "#1f1e1b", bounds);
     }
   }
-  fitNotationHeight(svg, width, height, bounds);
+  fitNotationHeight(svg, width, height, bounds, spacingMode !== "natural", spacingMode === "natural");
   return metrics;
 }
 
@@ -1036,11 +1046,12 @@ function fitNotationHeight(
   height: number,
   bounds: VerticalBounds,
   lockInlineAspectRatio = true,
+  preserveAspect = false,
 ) {
   if (!svg || (bounds.top === 0 && bounds.bottom === height)) return;
   svg.setAttribute("viewBox", `0 ${bounds.top} ${width} ${bounds.bottom - bounds.top}`);
-  // Keep horizontal note/measure alignment exact while fitting annotations vertically.
-  svg.setAttribute("preserveAspectRatio", "none");
+  // Keep horizontal note/measure alignment exact in grid mode; avoid squashing in natural mode.
+  svg.setAttribute("preserveAspectRatio", preserveAspect ? "xMidYMid meet" : "none");
   if (lockInlineAspectRatio) {
     svg.style.aspectRatio = `${width} / ${height}`;
   }
@@ -1167,11 +1178,10 @@ export function renderScoreSystem(
     const labelY = staffTopY - 7;
     if (multi || (index === 0 && !(options.omitInitialBarNumber && bar.startBar === 0))) {
       const number = addScoreLabel(group, label, labelX, labelY, multi ? "vf-covered-bars-label" : "vf-bar-number");
-      if (multi) {
-        number.setAttribute("fill", "#4f4c45");
-        number.setAttribute("stroke", "#4f4c45");
-        number.setAttribute("stroke-width", "0.14");
-      }
+      number.setAttribute("font-family", 'Academico, Georgia, "Times New Roman", serif');
+      number.setAttribute("font-weight", "400");
+      number.setAttribute("stroke", "none");
+      number.setAttribute("fill", multi ? "#5c5952" : "#4a4842");
     }
     systemUpperTop = Math.min(systemUpperTop, measureUpperVisualTop(group, staffTopY));
     if (bar.bpmChange) {
@@ -1241,10 +1251,10 @@ function drawHairpins(svg: SVGElement | null, stave: Stave, metrics: BarNotation
 }
 
 function styleScoreStave(group: SVGElement) {
-  group.querySelectorAll(".vf-stave").forEach((staff) => staff.setAttribute("stroke", "#aaa"));
+  group.querySelectorAll(".vf-stave").forEach((staff) => staff.setAttribute("stroke", "#4a4842"));
   group.querySelectorAll(".vf-stavebarline rect").forEach((line) => {
     line.setAttribute("stroke", "transparent");
-    line.setAttribute("fill", "#333");
+    line.setAttribute("fill", "#1f1e1b");
   });
 }
 
@@ -1253,13 +1263,11 @@ function addScoreLabel(group: SVGElement, label: string, x: number, y: number, c
   text.setAttribute("class", className);
   text.setAttribute("x", String(x));
   text.setAttribute("y", String(y));
-  text.setAttribute("font-family", 'Arial, Helvetica, "Noto Sans SC", sans-serif');
+  text.setAttribute("font-family", '"Helvetica Neue", Arial, "Noto Sans SC", sans-serif');
   text.setAttribute("font-size", "10.5");
-  text.setAttribute("font-weight", "700");
-  text.setAttribute("fill", "#302f2b");
-  text.setAttribute("stroke", "#302f2b");
-  text.setAttribute("stroke-width", "0.18");
-  text.setAttribute("paint-order", "stroke fill");
+  text.setAttribute("font-weight", "600");
+  text.setAttribute("fill", "#1f1e1b");
+  text.setAttribute("stroke", "none");
   text.textContent = label;
   group.appendChild(text);
   return text;
@@ -1431,59 +1439,54 @@ function drawBarNotation(
       const barUnits32 = cpb * 2;
       const halfUnits32 = barUnits32 / 2;
       const beatUnits32 = Math.max(2, (16 / beatValue) * 2);
+      const emitBeams = (grp: StaveNote[], groups: Fraction[]) => {
+        if (grp.length < 2) return;
+        try {
+          const generated = Beam.generateBeams(grp, {
+            stemDirection: stemDir,
+            flatBeams: false,
+            groups,
+          });
+          generated.forEach((b) => {
+            const beamColor = grp.every((n) => ghostAllByNote.get(n)) ? GHOST_COLOR : inkColor;
+            b.setStyle({ fillStyle: beamColor, strokeStyle: beamColor });
+            beams.push(b);
+          });
+        } catch {
+          // skip degenerate beam
+        }
+      };
       for (const halfIdx of [0, 1] as const) {
         const halfNotes = beamEntries.filter((e) =>
           halfIdx === 0 ? e.item.startUnits32 < halfUnits32 : e.item.startUnits32 >= halfUnits32,
         );
         if (halfNotes.length === 0) continue;
-        const has16th = halfNotes.some(
-          (e) => Number.parseInt(e.tickable.getDuration().replace(/[rd]/g, ""), 10) >= 16,
-        );
-        if (has16th) {
-          const byBeat = new Map<number, StaveNote[]>();
-          for (const e of halfNotes) {
-            const b = Math.floor(e.item.startUnits32 / beatUnits32);
-            const list = byBeat.get(b) || [];
-            list.push(e.tickable);
-            byBeat.set(b, list);
-          }
-          for (const grp of byBeat.values()) {
-            if (grp.length < 2) continue;
-            try {
-              const generated = Beam.generateBeams(grp, {
-                stemDirection: stemDir,
-                flatBeams: true,
-                groups: [new Fraction(1, 4)],
-              });
-              generated.forEach((b) => {
-                const beamColor = grp.every((n) => ghostAllByNote.get(n)) ? GHOST_COLOR : inkColor;
-                b.setStyle({ fillStyle: beamColor, strokeStyle: beamColor });
-                beams.push(b);
-              });
-            } catch {
-              // skip degenerate beam
-            }
-          }
-        } else if (halfNotes.length >= 2) {
-          try {
-            const halfTickables = halfNotes.map((e) => e.tickable);
-            const generated = Beam.generateBeams(
-              halfTickables,
-              {
-                stemDirection: stemDir,
-                flatBeams: true,
-                groups: [new Fraction(1, 2)],
-              },
-            );
-            generated.forEach((b) => {
-              const beamColor = halfTickables.every((n) => ghostAllByNote.get(n)) ? GHOST_COLOR : inkColor;
-              b.setStyle({ fillStyle: beamColor, strokeStyle: beamColor });
-              beams.push(b);
-            });
-          } catch {
-            // skip degenerate beam
+        // Partition per beat: keep pure-8th runs beamed across the half-bar, and only break beats containing 16th/32nd notes.
+        const beatMap = new Map<number, typeof halfNotes>();
+        for (const e of halfNotes) {
+          const b = Math.floor(e.item.startUnits32 / beatUnits32);
+          const list = beatMap.get(b) || [];
+          list.push(e);
+          beatMap.set(b, list);
+        }
+        const sortedBeats = Array.from(beatMap.entries()).sort(([a], [b]) => a - b);
+        let pure8Run: StaveNote[] = [];
+        const flush8Run = () => {
+          if (pure8Run.length >= 2) emitBeams(pure8Run, [new Fraction(1, 2)]);
+          pure8Run = [];
+        };
+        for (const [, grp] of sortedBeats) {
+          const beatHas16th = grp.some(
+            (e) => Number.parseInt(e.tickable.getDuration().replace(/[rd]/g, ""), 10) >= 16,
+          );
+          if (beatHas16th) {
+            flush8Run();
+            emitBeams(grp.map((e) => e.tickable), [new Fraction(1, 4)]);
+          } else {
+            pure8Run.push(...grp.map((e) => e.tickable));
           }
         }
+        flush8Run();
       }
     }
   };
@@ -1588,7 +1591,7 @@ function drawBarNotation(
       if (base >= 8 && beamNotes.length >= 2) {
         const beamColor = beamNotes.every((n) => ghostAllByNote.get(n)) ? GHOST_COLOR : inkColor;
         for (const beam of Beam.generateBeams(beamNotes, {
-          stemDirection: isLower ? Stem.DOWN : Stem.UP, flatBeams: true,
+          stemDirection: isLower ? Stem.DOWN : Stem.UP, flatBeams: false,
           groups: [new Fraction(range.len, 16)],
         })) {
           beam.setStyle({ fillStyle: beamColor, strokeStyle: beamColor });
@@ -1599,38 +1602,22 @@ function drawBarNotation(
   }
 
   const anchorBuckets = new Map<number, number[]>();
-  const opticalPositions = new Map<number, number>();
-  if (system && spacingMode === "natural") {
-    const rods = new Map<number, number>([[0, 0], [cpb, 0]]);
-    for (const target of gridTargets) rods.set(target.onset, Math.max(rods.get(target.onset) ?? 0, target.rod));
-    const beats = [...rods.keys()].sort((a, b) => a - b);
-    const distances = [0];
-    for (let index = 1; index < beats.length; index++) {
-      const previous = beats[index - 1];
-      const gap = Math.max(0.25, (beats[index] - previous) * 2);
-      distances.push(distances[index - 1] + 0.55 + (rods.get(previous) ?? 0) + Math.pow(gap, 0.6));
-    }
-    const total = distances[distances.length - 1];
-    beats.forEach((beat, i) => opticalPositions.set(beat, noteStartX + distances[i] / total * (noteEndX - noteStartX)));
-  }
 
   if (voices.length) {
     const availWidth = Math.max(120, noteEndX - noteStartX);
     const formatter =
       spacingMode === "natural"
-        ? new Formatter({ softmaxFactor: 5, globalSoftmax: true })
+        ? new Formatter({ softmaxFactor: 4, globalSoftmax: true })
         : new Formatter();
     formatter.joinVoices(voices).format(voices, availWidth);
-    if (isGridMode || opticalPositions.size > 0) {
+    if (isGridMode) {
       const span = Math.max(40, noteEndX - noteStartX);
       const cellW = span / cpb;
       // VexFlow standard noteheads are ~10 SVG user units wide; offset by half so centers match grid cells.
       const headOffset = Math.min(5, cellW * 0.35);
       for (const target of gridTargets) {
         let desiredX: number;
-        if (opticalPositions.size) {
-          desiredX = (opticalPositions.get(target.onset) ?? noteStartX) - headOffset;
-        } else if (target.isTuplet) {
+        if (target.isTuplet) {
           desiredX = noteStartX + target.subdivision * cellW - headOffset;
         } else if (target.isRest) {
           desiredX = noteStartX + (target.centerUnits32 / (cpb * 2)) * span - headOffset;
@@ -1714,7 +1701,7 @@ function drawBarNotation(
   replaceRideBellNoteHeads(svgGroup, renderedNotes, inkColor, ghostKeysByNote);
   if (renderedNotesOut) renderedNotesOut.push(...renderedNotes);
 
-  const anchors: BarNotationAnchor[] = opticalPositions.size ? Array.from(opticalPositions, ([cell, x]) => ({ cell, x })) : Array.from(anchorBuckets.entries())
+  const anchors: BarNotationAnchor[] = Array.from(anchorBuckets.entries())
     .map(([cell, xs]) => ({
       cell,
       x: xs.reduce((acc, v) => acc + v, 0) / xs.length,

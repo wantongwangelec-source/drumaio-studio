@@ -55,7 +55,7 @@ export function computeBarOpticalWeight(
     }
   }
 
-  if (eventCount === 0) return 5.5;
+  if (eventCount === 0) return 4.5;
   mark(0, false, false);
   mark(barUnits32, false, false);
 
@@ -65,15 +65,15 @@ export function computeBarOpticalWeight(
     const p0 = points[i];
     const p1 = points[i + 1];
     const du = Math.max(0.25, p1.u32 - p0.u32);
-    const rod = 0.55 + (p0.hasGrace ? 0.35 : 0) + (p0.has32nd ? 0.15 : 0);
-    total += rod + Math.pow(du, 0.6);
+    const rod = 0.65 + (p0.hasGrace ? 0.45 : 0) + (p0.has32nd ? 0.25 : 0);
+    total += rod + Math.pow(du, 0.56);
   }
   return total;
 }
 
 /**
- * Add optical variation around the score's regular bar widths. Limiting the
- * variation as a group preserves the row width, including across short systems.
+ * Allocate bar widths optically within a system so sparse/rest bars stay compact
+ * and dense 16th/32nd/tuplet fills expand generously, preserving the total row width.
  */
 export function computeSystemBarWidths(
   bars: Array<{ grid: CellState[][]; tuplets?: PatternTuplet[]; cellsPerBar?: number; widthUnits?: number }>,
@@ -86,8 +86,29 @@ export function computeSystemBarWidths(
   const weights = bars.map((bar) => computeBarOpticalWeight(bar.grid, drums, bar.tuplets, bar.cellsPerBar ?? cellsPerBar));
   const unitSum = units.reduce((a, b) => a + b, 0);
   const weightSum = weights.reduce((a, b) => a + b, 0);
-  const regular = units.map((unit) => totalWidth * unit / unitSum);
-  const deltas = weights.map((weight, i) => totalWidth * weight / weightSum - regular[i]);
-  const variation = Math.min(0.42, ...deltas.map((delta, i) => 0.22 * regular[i] / Math.abs(delta)));
-  return regular.map((width, i) => width + deltas[i] * variation);
+  const regular = units.map((unit) => (totalWidth * unit) / unitSum);
+  if (weightSum <= 0) return regular;
+
+  // Blend strongly toward true optical engraving weight with wide, safe bounds (0.45x–3.5x),
+  // reserving minimum physical room so rests never spill past barlines.
+  const blended = weights.map((weight, i) => {
+    const raw = (totalWidth * weight) / weightSum;
+    const target = regular[i] + (raw - regular[i]) * 0.92;
+    const floor = Math.min(weight > 4.5 ? 150 : 118, totalWidth / bars.length);
+    return Math.min(regular[i] * 3.5, Math.max(regular[i] * 0.45, floor, target));
+  });
+  const blendedSum = blended.reduce((a, b) => a + b, 0);
+  if (blendedSum <= 0) return regular;
+  // Scale down surplus only from bars above their floor so the row sums to totalWidth exactly.
+  const floors = weights.map((weight) => Math.min(weight > 4.5 ? 150 : 118, totalWidth / bars.length));
+  const floorSum = floors.reduce((a, b) => a + b, 0);
+  if (blendedSum <= totalWidth || floorSum >= totalWidth) {
+    return blended.map((w) => (w * totalWidth) / blendedSum);
+  }
+  const excess = blendedSum - totalWidth;
+  const slack = blended.map((w, i) => Math.max(0, w - floors[i]));
+  const slackSum = slack.reduce((a, b) => a + b, 0);
+  return slackSum > 0
+    ? blended.map((w, i) => w - (excess * slack[i]) / slackSum)
+    : blended.map((w) => (w * totalWidth) / blendedSum);
 }

@@ -36,7 +36,31 @@ def test_fetch_module_exports_platform_and_ytdlp():
 
     assert fetch.video_platform("BV1xx411c7mD") == "bilibili"
     assert fetch.video_platform("https://youtu.be/dQw4w9WgXcQ") == "youtube"
+    assert fetch.video_platform("https://music.youtube.com/watch?v=dQw4w9WgXcQ") == "youtube_music"
+    assert fetch.video_platform("https://music.163.com/#/song?id=186016") == "netease"
+    assert fetch.video_platform("https://y.music.163.com/m/song?id=186016") == "netease"
+    assert fetch.video_platform("https://y.qq.com/n/ryqq/songDetail/001RaE0n4DUXY9") == "qqmusic"
+    assert fetch.video_platform("https://music.apple.com/cn/album/test/123?i=456") == "apple_music"
+    assert fetch.video_platform("https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC") == "spotify"
+    assert fetch.video_platform("https://soundcloud.com/artist/track") == "soundcloud"
+    assert fetch.video_platform("https://artist.bandcamp.com/track/song") == "bandcamp"
+    assert fetch.video_platform("https://www.kuwo.cn/play_detail/123456") == "kuwo"
     assert fetch.video_platform("https://example.com/v") is None
+    assert fetch.is_audio_platform("bilibili") is False
+    assert fetch.is_audio_platform("youtube") is False
+    assert fetch.is_audio_platform("netease") is True
+    assert fetch.is_audio_platform("qqmusic") is True
+    assert fetch.is_audio_platform("apple_music") is True
+    assert fetch.is_audio_platform("spotify") is True
+    assert fetch.music_track_id("https://music.163.com/#/song?id=186016", "netease") == "186016"
+    assert fetch.music_track_id("https://y.qq.com/n/ryqq/songDetail/001RaE0n4DUXY9", "qqmusic") == "001RaE0n4DUXY9"
+    assert fetch.music_track_id("https://music.apple.com/cn/album/test/123?i=456", "apple_music") == "456"
+    assert fetch.music_track_id("https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC", "spotify") == "4uLU6hMCjMI75M1A2tKUQC"
+    assert fetch.is_raw_video_id("3321349505", "https://music.163.com/#/song?id=3321349505") is True
+    assert fetch.is_raw_video_id("4uLU6hMCjMI75M1A2tKUQC", "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC") is True
+    assert fetch.is_raw_video_id("My Custom Title", "https://music.163.com/#/song?id=3321349505") is False
+    audio_cmd = fetch.ytdlp_audio_command("https://music.163.com/song?id=186016", "out.%(ext)s", None, "netease")
+    assert "-x" in audio_cmd and "--audio-format" in audio_cmd and "mp3" in audio_cmd
     cmd = fetch.ytdlp_command("https://youtu.be/abc", "out.%(ext)s", None, "youtube")
     assert "yt-dlp" in cmd
 

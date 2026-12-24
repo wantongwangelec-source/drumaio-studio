@@ -252,7 +252,10 @@ describe("Owned UI Primitives (Shadcn pattern + @base-ui/react)", () => {
 
     // 1. Scrollable / clipped containers reserve breathing room for outer focus/open rings.
     expect(wbCss).toMatch(
-      /@container\s+wb-toolbar\s*\(max-width:\s*1040px\)[\s\S]*?\.wb-toolbar-lead\s*\{[^}]*overflow-x:\s*auto[^}]*padding:\s*4px[^}]*margin:\s*-4px/
+      /\.wb-toolbar-lead\s*\{[^}]*overflow-x:\s*auto[^}]*scrollbar-width:\s*none[^}]*padding:\s*4px[^}]*margin:\s*-4px/
+    );
+    expect(wbCss).toMatch(
+      /@container\s+wb-toolbar\s*\(max-width:\s*1300px\)[\s\S]*?#barlineShiftBtn\s+\.wb-btn-label[\s\S]*?#removeBgmDrumsBtn\s+\.wb-btn-label[\s\S]*?display:\s*none/
     );
     expect(wbCss).toMatch(/\.wb-song-rename-row\s*\{[^}]*overflow:\s*visible;/);
     expect(wbCss).toMatch(/\.wb-song-list\s*\{[^}]*padding:\s*[3-9]\d*px\s+10px\s+12px;/);

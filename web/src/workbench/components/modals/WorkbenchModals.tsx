@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Archive, Cpu, FileText, Mic, Palette, Play, RefreshCw, RotateCcw, Upload, Volume2 } from "lucide-react";
+import { Archive, Cpu, FileText, Mic, Palette, Play, RefreshCw, RotateCcw, Undo2, Upload, Volume2 } from "lucide-react";
 import {
   ALL_DRUMS,
   DRUM_KIT_LABELS,
@@ -8,7 +8,6 @@ import {
   type DrumKitId,
 } from "../../../drummer-shared/types/pattern";
 import {
-  DEFAULT_DRUM_COLOR_INDEX,
   DRUM_COLOR_LABELS,
   DRUM_COLOR_PALETTE,
   DRUM_VOLUME_DEFAULT,
@@ -48,7 +47,7 @@ import {
   type Lang,
   type LanguagePreference,
 } from "../../i18n";
-import { Badge, Button, Input, ModalDialog, Slider, Switch } from "../../ui";
+import { Badge, Button, Input, ModalDialog, Slider, Switch, UiTooltip } from "../../ui";
 import { WheelSelect } from "../WheelSelect";
 import { CliModelPicker } from "../CliModelPicker";
 import { ACCEPTED_MEDIA_AND_SCORE_FILES } from "../ImportHub";
@@ -1365,29 +1364,36 @@ export const DrumSoundsPanel: React.FC<{
             </Button>
           )}
           {hasMixedOverrides && onResetKitVariants && (
-            <Button
-              size="md"
-              variant="ghost"
-              onClick={() => {
-                setLocalSelected({});
-                onResetKitVariants();
-              }}
-            >
-              {tPair(lang, "恢复整套", "Reset to Kit")}
-            </Button>
+            <UiTooltip content={tPair(lang, "恢复整套默认音色", "Reset all drums to kit defaults")}>
+              <Button
+                size="icon"
+                variant="ghost"
+                title={tPair(lang, "恢复整套默认音色", "Reset all drums to kit defaults")}
+                aria-label={tPair(lang, "恢复整套", "Reset to Kit")}
+                onClick={() => {
+                  setLocalSelected({});
+                  onResetKitVariants();
+                }}
+              >
+                <Undo2 size={14} aria-hidden="true" />
+              </Button>
+            </UiTooltip>
           )}
           {hasMixOverrides && onChangeDrumMix && (
-            <Button
-              size="md"
-              variant="ghost"
-              onClick={() => {
-                setColorPickerDrum(null);
-                onChangeDrumMix({});
-              }}
-            >
-              <RotateCcw size={12} aria-hidden="true" />
-              {tPair(lang, "恢复音量与配色", "Reset Mix & Colors")}
-            </Button>
+            <UiTooltip content={tPair(lang, "恢复默认音量与配色", "Reset volume & colors to default")}>
+              <Button
+                size="icon"
+                variant="ghost"
+                title={tPair(lang, "恢复默认音量与配色", "Reset volume & colors to default")}
+                aria-label={tPair(lang, "恢复音量与配色", "Reset Mix & Colors")}
+                onClick={() => {
+                  setColorPickerDrum(null);
+                  onChangeDrumMix({});
+                }}
+              >
+                <RotateCcw size={14} aria-hidden="true" />
+              </Button>
+            </UiTooltip>
           )}
         </div>
       </div>
@@ -1409,29 +1415,73 @@ export const DrumSoundsPanel: React.FC<{
             (list.some((e) => e.id === fallbackKitId) ? fallbackKitId : list[0]?.id ?? "");
           const drumColor = getDrumColor(drumMix, drum);
           const colorIdx = getDrumColorIndex(drumMix, drum);
-          const defaultColorIdx = DEFAULT_DRUM_COLOR_INDEX[drum] ?? 1;
           const volumePct = getDrumVolumePercent(drumMix, drum);
           const colorOpen = colorPickerDrum === drum;
           return (
             <div key={drum} className="wb-sound-item">
               <div className="wb-sound-row">
                 <div className="wb-sound-name" title={drum}>
-                  <button
-                    type="button"
-                    className={`wb-sound-color-btn${colorOpen ? " active" : ""}`}
-                    disabled={!onChangeDrumMix}
-                    aria-label={tPair(lang, `设置 ${drum} 颜色`, `Set ${drum} color`)}
-                    aria-expanded={colorOpen}
-                    title={tPair(lang, "点击更改该鼓件网格配色", "Click to customize drum lane color")}
-                    onClick={() => setColorPickerDrum(colorOpen ? null : drum)}
+                  <div
+                    className={`wb-sound-color-wrap${colorOpen ? " open" : ""}`}
+                    onMouseEnter={() => {
+                      if (onChangeDrumMix) setColorPickerDrum(drum);
+                    }}
+                    onMouseLeave={() => {
+                      setColorPickerDrum((cur) => (cur === drum ? null : cur));
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape" && colorOpen) {
+                        e.stopPropagation();
+                        setColorPickerDrum(null);
+                      }
+                    }}
                   >
-                    <span
-                      className="drum-grid-dot"
-                      style={{ background: drumColor }}
-                      aria-hidden="true"
-                    />
-                  </button>
-                  <span>{drum}</span>
+                    <button
+                      type="button"
+                      className={`wb-sound-color-btn${colorOpen ? " active" : ""}`}
+                      disabled={!onChangeDrumMix}
+                      aria-label={tPair(lang, `设置 ${drum} 颜色`, `Set ${drum} color`)}
+                      aria-expanded={colorOpen}
+                      title={tPair(lang, "悬停或点击更改该鼓件网格配色", "Hover or click to customize drum lane color")}
+                      onClick={() => setColorPickerDrum(colorOpen ? null : drum)}
+                    >
+                      <span
+                        className="drum-grid-dot"
+                        style={{ background: drumColor }}
+                        aria-hidden="true"
+                      />
+                    </button>
+                    {colorOpen && onChangeDrumMix && (
+                      <div className="wb-sound-palette-popover">
+                        <div
+                          className="wb-sound-palette"
+                          role="radiogroup"
+                          aria-label={tPair(lang, `${drum} 预设颜色`, `${drum} preset colors`)}
+                        >
+                          {DRUM_COLOR_PALETTE.map((hex, idx) => {
+                            const label = DRUM_COLOR_LABELS[idx];
+                            const selected = colorIdx === idx;
+                            return (
+                              <button
+                                key={hex}
+                                type="button"
+                                role="radio"
+                                aria-checked={selected}
+                                aria-label={tPair(lang, label.zh, label.en)}
+                                title={tPair(lang, label.zh, label.en)}
+                                className={`wb-sound-swatch${selected ? " selected" : ""}`}
+                                style={{ "--swatch-color": hex } as React.CSSProperties}
+                                onClick={() =>
+                                  onChangeDrumMix(updateDrumMixEntry(drumMix, drum, { color: idx }))
+                                }
+                              />
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  <span className="wb-sound-name-text">{drum}</span>
                 </div>
                 <WheelSelect
                   id={`drumVariant_${drum}`}
@@ -1513,44 +1563,6 @@ export const DrumSoundsPanel: React.FC<{
                   />
                 </label>
               </div>
-              {colorOpen && onChangeDrumMix && (
-                <div
-                  className="wb-sound-palette"
-                  role="radiogroup"
-                  aria-label={tPair(lang, `${drum} 预设颜色`, `${drum} preset colors`)}
-                >
-                  {DRUM_COLOR_PALETTE.map((hex, idx) => {
-                    const label = DRUM_COLOR_LABELS[idx];
-                    const selected = colorIdx === idx;
-                    return (
-                      <button
-                        key={hex}
-                        type="button"
-                        role="radio"
-                        aria-checked={selected}
-                        aria-label={tPair(lang, label.zh, label.en)}
-                        title={tPair(lang, label.zh, label.en)}
-                        className={`wb-sound-swatch${selected ? " selected" : ""}`}
-                        style={{ "--swatch-color": hex } as React.CSSProperties}
-                        onClick={() =>
-                          onChangeDrumMix(updateDrumMixEntry(drumMix, drum, { color: idx }))
-                        }
-                      />
-                    );
-                  })}
-                  {colorIdx !== defaultColorIdx && (
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      onClick={() =>
-                        onChangeDrumMix(updateDrumMixEntry(drumMix, drum, { color: -1 }))
-                      }
-                    >
-                      {tPair(lang, "默认色", "Default")}
-                    </Button>
-                  )}
-                </div>
-              )}
             </div>
           );
         })}
@@ -1925,7 +1937,7 @@ export const SettingsModal: React.FC<{
               <div className="wb-settings-row">
                 <div>
                   <strong>{tPair(lang, "界面语言", "Language")}</strong>
-                  <p className="wb-note">{tPair(lang, "默认跟随系统设置，语言列表与 Drummer 对齐", "Follow system by default; 24 languages matching Drummer")}</p>
+                  <p className="wb-note">{tPair(lang, "默认跟随系统设置，语言列表与手机端对齐", "Follow system by default; 24 languages matching mobile")}</p>
                 </div>
                 <WheelSelect
                   id="desktopLanguage"
@@ -1946,7 +1958,7 @@ export const SettingsModal: React.FC<{
               <div className="wb-settings-row">
                 <div>
                   <strong>{tPair(lang, "外观主题", "Appearance Theme")}</strong>
-                  <p className="wb-note">{tPair(lang, "默认 Light，共 11 套与 Drummer 同源配色", "Default Light, 11 themes matching Drummer")}</p>
+                  <p className="wb-note">{tPair(lang, "默认 Light，共 15 套配色（5 套浅色 / 10 套深色）", "Default Light, 15 themes (5 light / 10 dark)")}</p>
                 </div>
                 <WheelSelect
                   id="desktopTheme"

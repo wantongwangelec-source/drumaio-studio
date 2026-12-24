@@ -502,8 +502,8 @@ export const ONBOARDING_STEPS: OnboardingStepDef[] = [
       },
       {
         text: {
-          zh: "支持 Light / Dracula / Nord / Monokai 等 11 套主题、24 种界面语言，以及每行小节数、游标步进粒度、PDF/视频默认识别方式等全局偏好",
-          en: "Switch across 11 themes and 24 languages, and configure bars per row, cursor step granularity, and default PDF/video transcription modes",
+          zh: "支持 Light / Paper / Sage / Mist / Peach 等 5 套浅色与 10 套深色主题、24 种界面语言，以及每行小节数、游标步进粒度、PDF/视频默认识别方式等全局偏好",
+          en: "Switch across 15 themes (5 light and 10 dark) and 24 languages, and configure bars per row, cursor step granularity, and default PDF/video transcription modes",
         },
       },
       {

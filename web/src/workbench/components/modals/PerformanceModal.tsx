@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, CornerDownLeft, Pause, Play, Printer, Square, Undo2 } from "lucide-react";
+import { ArrowLeft, CornerDownLeft, Metronome, Pause, Play, Printer, Square, Timer, Undo2 } from "lucide-react";
 import type { CursorStepMode } from "../../../drummer-shared/utils/cursor";
 import type { SongPayload } from "../../api/client";
 import { barCellCounts, playbackPosition, type PlaybackState } from "../../audio/engine";
@@ -13,7 +13,7 @@ import { PerformanceVideo } from "./PerformanceVideo";
 import { ChannelVolume } from "../ChannelVolume";
 import { DEFAULT_PERFORMANCE_MIX, type PerformanceMix } from "../../audio/performanceMix";
 
-export function PerformanceModal({ lang, song, naturalSpacing = false, cursorStep = "sixteenth", initialBar = 0, initialCell = 0, hasNoDrumsStem = false, onSystemBreakChange,
+export function PerformanceModal({ lang, song, naturalSpacing = false, cursorStep = "sixteenth", initialBar = 0, initialCell = 0, hasNoDrumsStem = false, bgmStem, separatingStem = false, onBgmStemChange, countInActive = false, metronomeActive = false, onToggleCountIn, onToggleMetronome, onSystemBreakChange,
   playback, readPlaybackTime, onPlayback, onMetadataChange, onDrumVolChange, onBgmVolChange, onClose, mix = DEFAULT_PERFORMANCE_MIX }: {
   lang: Lang;
   song: SongPayload;
@@ -22,6 +22,13 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
   initialBar?: number;
   initialCell?: number;
   hasNoDrumsStem?: boolean;
+  bgmStem?: "" | "no_drums" | "drums";
+  separatingStem?: boolean;
+  onBgmStemChange?: (stem: "" | "no_drums" | "drums") => void;
+  countInActive?: boolean;
+  metronomeActive?: boolean;
+  onToggleCountIn?: () => void;
+  onToggleMetronome?: () => void;
   onSystemBreakChange?: (barIndex: number, enabled: boolean) => void;
   playback?: PlaybackState;
   readPlaybackTime?: () => number | undefined;
@@ -44,7 +51,13 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
   const [showBarBpm, setShowBarBpm] = useState(() => localStorage.getItem("studio.scoreBarBpm") !== "0");
   const [position, setPosition] = useState<ScorePosition>({ bar: Math.min(initialBar, Math.max(0, song.total - 1)), cell: initialCell });
   const [recording, setRecording] = useState(false);
-  const [stem, setStem] = useState(() => (song.removeDrumsFromBgm && hasNoDrumsStem ? "no_drums" : ""));
+  const [localStem, setLocalStem] = useState(() => (song.removeDrumsFromBgm && hasNoDrumsStem ? "no_drums" : ""));
+  const stem = bgmStem !== undefined ? bgmStem : localStem;
+  const setStem = (next: string) => {
+    const normalized: "" | "no_drums" | "drums" = next === "no_drums" || next === "drums" ? next : "";
+    if (onBgmStemChange) onBgmStemChange(normalized);
+    else setLocalStem(normalized);
+  };
   const [localVolumes, setLocalVolumes] = useState<{ drum?: number; bgm?: number }>({});
   const effectiveMix = useMemo<PerformanceMix>(() => ({
     ...mix,
@@ -59,6 +72,18 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
     if (onBgmVolChange) onBgmVolChange(vol);
     else setLocalVolumes((prev) => ({ ...prev, bgm: vol }));
   }, [onBgmVolChange]);
+  const [localCountIn, setLocalCountIn] = useState(false);
+  const [localMetronome, setLocalMetronome] = useState(false);
+  const effectiveCountIn = onToggleCountIn ? countInActive : localCountIn;
+  const effectiveMetronome = onToggleMetronome ? metronomeActive : localMetronome;
+  const handleToggleCountIn = () => {
+    if (onToggleCountIn) onToggleCountIn();
+    else setLocalCountIn((v) => !v);
+  };
+  const handleToggleMetronome = () => {
+    if (onToggleMetronome) onToggleMetronome();
+    else setLocalMetronome((v) => !v);
+  };
   const [recordControls, setRecordControls] = useState<HTMLDivElement | null>(null);
   const [recordStatus, setRecordStatus] = useState<HTMLDivElement | null>(null);
   const exitVideoPreview = useRef<(() => boolean) | null>(null);
@@ -166,7 +191,10 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
           onClick={() => { setAutoLayout(!autoLayout); localStorage.setItem("studio.scoreAutoLayout", autoLayout ? "0" : "1"); }}>
           <span>{tPair(lang, "自动布局", "Auto layout")}</span>
         </Button>
-        <Button size="sm" variant="toggle" active={wideThirtySeconds} aria-pressed={wideThirtySeconds} disabled={recording}
+        <Button size="sm" variant="toggle" active={autoLayout ? true : wideThirtySeconds} aria-pressed={autoLayout ? true : wideThirtySeconds} disabled={recording || autoLayout}
+          title={autoLayout
+            ? tPair(lang, "已由自动布局接管小节宽度", "Managed automatically by Auto layout")
+            : tPair(lang, "为包含 32 分音符的小节加倍宽度", "Double width for bars containing 32nd notes")}
           onClick={() => { setWideThirtySeconds(!wideThirtySeconds); localStorage.setItem("studio.wide32nd", wideThirtySeconds ? "0" : "1"); }}>
           <span>{tPair(lang, "32 分加宽", "Wide 32nd-note bars")}</span>
         </Button>
@@ -230,7 +258,7 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
                 disabled={recording || !song.total} title={playing ? tr(lang, "pause") : tr(lang, "play")}
                 aria-label={playing ? tr(lang, "pause") : tr(lang, "play")}
                 onClick={() => playing ? pause() : onPlayback("play", position.bar, position.cell, stem)}>
-                {playing ? <Pause size={13} fill="currentColor" aria-hidden="true" /> : <Play size={13} fill="currentColor" style={{ marginLeft: 1 }} aria-hidden="true" />}
+                {playing ? <Pause size={13} fill="currentColor" aria-hidden="true" /> : <Play size={13} fill="currentColor" style={{ transform: "translateX(0.5px)" }} aria-hidden="true" />}
               </Button>
               <Button className="wb-transport-stop" disabled={recording || (!playing && position.bar === 0 && position.cell === 0)}
                 title={tr(lang, "stop")} aria-label={tr(lang, "stop")}
@@ -265,6 +293,34 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
           <div className="wb-performance-volumes">
             <ChannelVolume lang={lang} channel="drum" value={effectiveMix.drumVolume} onChange={handleDrumVol} disabled={recording} />
             <ChannelVolume lang={lang} channel="bgm" value={effectiveMix.backingVolume} onChange={handleBgmVol} disabled={recording || !song.hasAudio} />
+            <Button
+              id="perfCountInBtn"
+              size="sm"
+              variant="toggle"
+              active={effectiveCountIn}
+              aria-pressed={effectiveCountIn}
+              disabled={recording || !song.total}
+              title={effectiveCountIn ? tPair(lang, "已开启预备拍（点击关闭）", "Count-in enabled (click to disable)") : tPair(lang, "开启预备拍", "Enable count-in")}
+              aria-label={tPair(lang, "预备拍", "Count-in")}
+              onClick={handleToggleCountIn}
+            >
+              <Timer size={12} aria-hidden="true" />
+              <span>{tPair(lang, "预备", "Count-in")}</span>
+            </Button>
+            <Button
+              id="perfMetronomeBtn"
+              size="sm"
+              variant="toggle"
+              active={effectiveMetronome}
+              aria-pressed={effectiveMetronome}
+              disabled={recording || !song.total}
+              title={effectiveMetronome ? tPair(lang, "已开启节拍器 Click（点击关闭）", "Metronome click enabled (click to disable)") : tPair(lang, "开启节拍器 Click", "Enable metronome click")}
+              aria-label={tPair(lang, "节拍器", "Click")}
+              onClick={handleToggleMetronome}
+            >
+              <Metronome size={12} aria-hidden="true" />
+              <span>{tPair(lang, "节拍器", "Click")}</span>
+            </Button>
           </div>
           <Separator orientation="vertical" />
           <div ref={setRecordControls} className="wb-performance-record-controls" />
@@ -285,9 +341,9 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
     }}>
       {mode === "score" ? <PerformanceVideo lang={lang} song={song} systems={systems} naturalSpacing={autoLayout} legend={legend}
         controlsHost={recordControls} statusHost={recordStatus} exitPreviewRef={exitVideoPreview} position={active} onStateChange={setRecording} onBegin={() => { if (playing) pause(); }}
-        mix={effectiveMix} stem={stem} onStemChange={(next) => {
+        mix={effectiveMix} stem={stem} separatingStem={separatingStem} onStemChange={(next) => {
           setStem(next);
-          if (playing) {
+          if (playing && !onBgmStemChange) {
             const now = readPosition() ?? active;
             onPlayback?.("play", now.bar, Math.floor(now.cell), next);
           }

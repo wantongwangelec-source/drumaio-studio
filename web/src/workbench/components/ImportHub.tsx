@@ -1,8 +1,9 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Link2, Loader2, Radio, Sparkles, Upload, X } from "lucide-react";
 import type { TranscriptionRoute } from "../api/desktopBridge";
 import { tPair, tr, type Lang } from "../i18n";
 import { Button, Input } from "../ui";
+import { computeStageSmoothPct } from "../utils/stageProgress";
 import { WheelSelect } from "./WheelSelect";
 
 export const ACCEPTED_MEDIA_AND_SCORE_FILES =
@@ -102,6 +103,55 @@ export const ImportHub: React.FC<ImportHubProps> = ({
   const aiFileRef = useRef<HTMLInputElement>(null);
 
   const locked = busy || activeJob?.status === "running";
+
+  // Smoothly interpolate progress inside each backend stage so long phases (e.g. Demucs) keep moving.
+  const [smoothPct, setSmoothPct] = useState(0);
+  const smoothJobRef = useRef<string | null>(null);
+  const stageRef = useRef<{ key: string; startAt: number; startPct: number }>({
+    key: "",
+    startAt: 0,
+    startPct: 0,
+  });
+  const realPct = activeJob ? Math.max(0, Math.min(100, activeJob.pct)) : 0;
+  const activeJobName = activeJob?.name ?? null;
+  const activeJobStage = activeJob?.stage ?? "";
+  const activeJobStatus = activeJob?.status ?? null;
+
+  useEffect(() => {
+    if (!activeJobName || activeJobStatus !== "running") {
+      smoothJobRef.current = null;
+      stageRef.current = { key: "", startAt: 0, startPct: 0 };
+      setSmoothPct(activeJobStatus === "done" ? 100 : realPct);
+      return;
+    }
+    const now = Date.now();
+    const key = `${activeJobStage}|${Math.floor(realPct)}`;
+    if (smoothJobRef.current !== activeJobName) {
+      smoothJobRef.current = activeJobName;
+      stageRef.current = { key, startAt: now, startPct: realPct };
+      setSmoothPct(realPct);
+    } else if (stageRef.current.key !== key) {
+      const base = Math.max(realPct, stageRef.current.startPct);
+      setSmoothPct((prev) => {
+        const nextStart = Math.max(prev, base);
+        stageRef.current = { key, startAt: now, startPct: nextStart };
+        return nextStart;
+      });
+    }
+    const timer = window.setInterval(() => {
+      const { startAt, startPct } = stageRef.current;
+      const next = computeStageSmoothPct(startPct, realPct, activeJobStage, Date.now() - startAt);
+      setSmoothPct((prev) => (next > prev ? next : prev));
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [activeJobName, activeJobStage, activeJobStatus, realPct]);
+
+  const shownPct =
+    activeJobStatus === "running"
+      ? Math.max(realPct, Math.min(97, smoothPct))
+      : activeJobStatus === "done"
+        ? 100
+        : realPct;
 
   const handleStartAnalysis = async () => {
     if (locked) return;
@@ -314,23 +364,23 @@ export const ImportHub: React.FC<ImportHubProps> = ({
                 <span className="wb-import-progress-stage">{activeJob.stage}</span>
               </div>
               <div className="wb-import-progress-actions">
-                {activeJob.status === "running" && (
-                  <>
-                    <span className="wb-import-progress-pct">
-                      {Math.max(0, Math.min(100, Math.round(activeJob.pct)))}%
-                    </span>
-                    {onCancelJob && (
-                      <Button
-                        id="importCancelBtn"
-                        size="xs"
-                        variant="ghost"
-                        disabled={cancellingJob}
-                        onClick={() => void onCancelJob(activeJob.name)}
-                      >
-                        {cancellingJob ? tPair(lang, "正在取消…", "Cancelling…") : tr(lang, "cancel")}
-                      </Button>
+                {activeJob.status === "running" && onCancelJob && (
+                  <Button
+                    id="importCancelBtn"
+                    size="xs"
+                    variant="ghost"
+                    disabled={cancellingJob}
+                    aria-label={cancellingJob ? tPair(lang, "正在取消…", "Cancelling…") : tr(lang, "cancel")}
+                    title={cancellingJob ? tPair(lang, "正在取消…", "Cancelling…") : tr(lang, "cancel")}
+                    style={{ padding: 0, width: 20, minWidth: 20, height: 20, minHeight: 20 }}
+                    onClick={() => void onCancelJob(activeJob.name)}
+                  >
+                    {cancellingJob ? (
+                      <Loader2 size={13} className="wb-spin" aria-hidden="true" />
+                    ) : (
+                      <X size={14} aria-hidden="true" />
                     )}
-                  </>
+                  </Button>
                 )}
                 {activeJob.status === "done" && onOpenImportedSong && (
                   <Button
@@ -378,7 +428,7 @@ export const ImportHub: React.FC<ImportHubProps> = ({
                 style={{
                   width: `${
                     activeJob.status === "running"
-                      ? Math.max(4, Math.min(100, Math.round(activeJob.pct)))
+                      ? Math.max(4, Math.min(100, Math.round(shownPct)))
                       : 100
                   }%`,
                 }}
@@ -386,13 +436,18 @@ export const ImportHub: React.FC<ImportHubProps> = ({
             </div>
 
             {activeJob.status === "running" && (
-              <span className="wb-import-progress-hint">
-                {tPair(
-                  lang,
-                  "正在下载或识别中，已暂时锁定其他导入操作以免并发冲突。",
-                  "Import in progress; other import actions are temporarily locked.",
-                )}
-              </span>
+              <div className="wb-import-progress-footer">
+                <span className="wb-import-progress-hint">
+                  {tPair(
+                    lang,
+                    "正在下载或识别中，已暂时锁定其他导入操作以免并发冲突。",
+                    "Import in progress; other import actions are temporarily locked.",
+                  )}
+                </span>
+                <span className="wb-import-progress-pct">
+                  {Math.max(0, Math.min(100, Math.round(shownPct)))}%
+                </span>
+              </div>
             )}
             {activeJob.status === "error" && activeJob.error && (
               <div className="wb-error">{activeJob.error}</div>

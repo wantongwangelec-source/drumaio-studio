@@ -48,6 +48,7 @@ export interface PracticeOptions {
   speedLadder?: { step: number; every: number; target: number };
   onEnd?: () => void;
   backingStem?: string;
+  backingStems?: string[];
   requireBacking?: boolean;
   beforeStart?: () => void;
 }
@@ -114,6 +115,7 @@ export class WorkbenchAudioEngine {
   private bgmBuffer: AudioBuffer | null = null;
   private bgmSongName: string | null = null;
   private bgmStem = "";
+  private stemBufferCache = new Map<string, AudioBuffer>();
   private bgmBlobUrl: string | null = null;
   private bgmMediaEl: HTMLAudioElement | null = null;
   private bgmMediaNode: MediaElementAudioSourceNode | null = null;
@@ -672,6 +674,53 @@ export class WorkbenchAudioEngine {
     }
   }
 
+  private async fetchSingleStemBuffer(ctx: AudioContext, name: string, stem: string): Promise<AudioBuffer | null> {
+    const key = `${name}::${stem}`;
+    const cached = this.stemBufferCache.get(key);
+    if (cached) return cached;
+    try {
+      const res = await fetch(studioApi.stemUrl(name, stem));
+      if (!res.ok) return null;
+      const arr = await res.arrayBuffer();
+      const buf = await ctx.decodeAudioData(arr.slice(0));
+      this.stemBufferCache.set(key, buf);
+      return buf;
+    } catch {
+      return null;
+    }
+  }
+
+  async loadMixedStems(name: string, stems: string[]): Promise<AudioBuffer | null> {
+    const ctx = this.ensureContext();
+    if (!ctx) return null;
+    const normalized = Array.from(new Set(stems.map((s) => s.trim()).filter(Boolean))).sort();
+    if (normalized.length === 0) return this.loadBgm(name, "");
+    if (normalized.length === 1) return this.loadBgm(name, normalized[0]);
+    const key = `mix:${normalized.join("+")}`;
+    if (this.bgmBuffer && this.bgmSongName === name && this.bgmStem === key) return this.bgmBuffer;
+    const buffers = (
+      await Promise.all(normalized.map((st) => this.fetchSingleStemBuffer(ctx, name, st)))
+    ).filter((b): b is AudioBuffer => b !== null);
+    if (buffers.length === 0) return null;
+    const channels = Math.max(...buffers.map((b) => b.numberOfChannels));
+    const length = Math.max(...buffers.map((b) => b.length));
+    const sampleRate = buffers[0].sampleRate;
+    const mixed = ctx.createBuffer(channels, length, sampleRate);
+    for (const buf of buffers) {
+      for (let ch = 0; ch < channels; ch++) {
+        const src = buf.getChannelData(Math.min(ch, buf.numberOfChannels - 1));
+        const dst = mixed.getChannelData(ch);
+        for (let i = 0; i < src.length; i++) dst[i] += src[i];
+      }
+    }
+    this.revokeBgmBlobUrl();
+    this.bgmBlobUrl = null;
+    this.bgmBuffer = mixed;
+    this.bgmSongName = name;
+    this.bgmStem = key;
+    return mixed;
+  }
+
   async loadBgm(name: string, stem = ""): Promise<AudioBuffer | null> {
     const ctx = this.ensureContext();
     if (!ctx) return null;
@@ -842,7 +891,11 @@ export class WorkbenchAudioEngine {
     this.loopRange = auditionBar === null ? loop : undefined;
     const usedTechniques = this.songTechniques(song);
     const [bgmBuf] = await Promise.all([
-      song.hasAudio ? this.loadBgm(song.name, practice.backingStem) : null,
+      song.hasAudio
+        ? (practice.backingStems?.length
+            ? this.loadMixedStems(song.name, practice.backingStems)
+            : this.loadBgm(song.name, practice.backingStem))
+        : null,
       this.preloadSamples(song.drums),
       ...usedTechniques.map(([drum, technique]) => this.loadSample(drum, "normal", technique)),
     ]);
