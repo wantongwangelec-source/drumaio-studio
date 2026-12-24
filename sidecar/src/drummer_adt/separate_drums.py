@@ -334,13 +334,18 @@ def separate_drums(
     model_name: str | None = None,
     device: str | None = None,
     safe: bool = False,
+    no_drums_output_path: str | Path | None = None,
 ) -> Path:
-    """Run Demucs on ``audio_path`` and write only the drum stem to ``output_path``.
+    """Run Demucs on ``audio_path`` and write the drum stem to ``output_path``.
+
+    When ``no_drums_output_path`` is provided, also writes the sum of all
+    non-drum stems (``bass + other + vocals``) atomically in the same pass —
+    zero extra model inference.
 
     ``safe=True`` forces chunked separation regardless of the memory forecast; the shell
     restarts a job this way after the OS killed the backend for running out of memory.
 
-    Returns the absolute path to the written wav file.
+    Returns the absolute path to the written drum stem wav file.
     """
 
     audio_path = Path(audio_path).resolve()
@@ -406,13 +411,29 @@ def separate_drums(
     # complete form — a SIGKILL/OOM mid-encode leaves the .tmp behind, not
     # a truncated drums.wav that the content-addressed cache would happily
     # reuse forever. os.replace is atomic on POSIX and Windows.
-    tmp_path = output_path.with_name(output_path.name + ".tmp")
-    try:
-        sf.write(str(tmp_path), data, sr, format="WAV", subtype="PCM_16")
-        os.replace(tmp_path, output_path)
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
+    def _write_atomic_wav(target: Path, arr) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        out_arr = arr if arr.ndim == 1 else arr.T
+        tmp_path = target.with_name(target.name + ".tmp")
+        try:
+            sf.write(str(tmp_path), out_arr, sr, format="WAV", subtype="PCM_16")
+            os.replace(tmp_path, target)
+        finally:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+
+    _write_atomic_wav(output_path, drums)
+
+    if no_drums_output_path is not None:
+        no_drums_target = Path(no_drums_output_path).resolve()
+        other_indices = [i for i in range(len(model.sources)) if i != drums_idx]
+        if other_indices:
+            no_drums_tensor = sources[other_indices[0]]
+            for idx in other_indices[1:]:
+                no_drums_tensor = no_drums_tensor + sources[idx]
+            no_drums_np = no_drums_tensor.cpu().numpy()
+            _write_atomic_wav(no_drums_target, no_drums_np)
+
     return output_path
 
 

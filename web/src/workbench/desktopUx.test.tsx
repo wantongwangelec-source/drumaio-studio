@@ -2585,6 +2585,108 @@ describe("Home hub, header trimming & export split button", () => {
     window.drumaio = prevBridge;
   });
 
+  it("places a barline shift control right after the offset field and shifts barlines by 1 beat or half a beat", async () => {
+    localStorage.clear();
+    const song = makeSongFixture();
+    song.bpm = 100;
+    song.offsetMs = -1800;
+    song.total = 2;
+    song.grid = song.drums.map(() => Array(32).fill(0) as CellState[]);
+    const snareIdx = song.drums.indexOf("Snare");
+    const kickIdx = song.drums.indexOf("Kick");
+    song.grid[snareIdx][0] = CELL_NORMAL;
+    song.grid[kickIdx][4] = CELL_ACCENT;
+    song.bars = [
+      { bar: 1, imgBar: 0 },
+      { bar: 2, imgBar: 0 },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("/api/videos")) {
+          return new Response(
+            JSON.stringify({ videos: [{ name: song.name, bars: 2, processed: true, hasAudio: true }] }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.startsWith("/api/song")) {
+          return new Response(JSON.stringify(song), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+      }),
+    );
+
+    const view = render(<App />);
+    await waitFor(() => expect(view.baseElement.querySelector("#songList")).toHaveTextContent(song.name));
+    fireEvent.click(view.getByText(song.name));
+    await waitFor(() => expect(view.baseElement.querySelector("#barlineShiftBtn")).toBeTruthy());
+
+    // Confirm DOM placement: immediately after .wb-offset-field inside the same toolbar group.
+    const offsetField = view.baseElement.querySelector(".wb-offset-field") as HTMLElement;
+    const shiftBtn = view.baseElement.querySelector("#barlineShiftBtn") as HTMLButtonElement;
+    expect(offsetField.nextElementSibling?.contains(shiftBtn)).toBe(true);
+
+    // Open popover and shift barlines +1 beat (later) so kick at cell 4 becomes bar 2 beat 1 (cell 16).
+    fireEvent.click(shiftBtn);
+    await waitFor(() => expect(view.baseElement.querySelector("#barlineShiftForwardBeat")).toBeTruthy());
+    fireEvent.click(view.baseElement.querySelector("#barlineShiftLaterBeat")!);
+    // Drum offset display = -stored offsetMs. Content shifted +12 cells * 150ms = +1800ms -> stored 0 -> display 0.
+    await waitFor(() => expect((view.baseElement.querySelector("#offIn") as HTMLInputElement).value).toBe("0"));
+  });
+
+  it("places a minus-drums toggle immediately after BGM volume, supports separating on demand, and toggles removeDrumsFromBgm", async () => {
+    localStorage.clear();
+    const song = makeSongFixture();
+    song.hasAudio = true;
+    song.removeDrumsFromBgm = false;
+    let hasNoDrums = false;
+    const sepCalls: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.startsWith("/api/videos")) {
+          return Response.json({ videos: [{ name: song.name, bars: song.total, processed: true, hasAudio: true }] });
+        }
+        if (url.startsWith("/api/song")) return Response.json(song);
+        if (url.startsWith("/api/stem-status")) {
+          return Response.json({ stems: hasNoDrums ? ["drums", "no_drums"] : ["drums"] });
+        }
+        if (url.startsWith("/api/separate-stems")) {
+          sepCalls.push(JSON.parse(String(init?.body)));
+          hasNoDrums = true;
+          return Response.json({ ok: true, name: song.name, cached: true });
+        }
+        return Response.json({});
+      }),
+    );
+
+    const view = render(<App />);
+    await waitFor(() => expect(view.baseElement.querySelector("#songList")).toHaveTextContent(song.name));
+    fireEvent.click(view.getByText(song.name));
+    await waitFor(() => expect(view.baseElement.querySelector("#removeBgmDrumsBtn")).toBeTruthy());
+
+    const btn = view.baseElement.querySelector("#removeBgmDrumsBtn") as HTMLButtonElement;
+    // Immediately follows the BGM ChannelVolume control inside .wb-toolbar-mix.
+    const prev = btn.previousElementSibling;
+    expect(prev?.textContent).toMatch(/BGM/);
+    expect(btn.getAttribute("aria-pressed")).toBe("false");
+
+    // Clicking when no_drums isn't cached triggers separation for no_drums (works for all transcription modes).
+    fireEvent.click(btn);
+    await waitFor(() => expect(sepCalls).toEqual([{ name: song.name, stem: "no_drums" }]));
+    await waitFor(() => expect(btn.getAttribute("aria-pressed")).toBe("true"));
+
+    // Clicking again toggles off immediately without re-separating.
+    fireEvent.click(btn);
+    await waitFor(() => expect(btn.getAttribute("aria-pressed")).toBe("false"));
+    expect(sepCalls).toHaveLength(1);
+  });
+
   it("orders China first, keeps LibrarySidebar rows constant height, toggles Source/Notation exclusively, and uses Drummer marquee bar", async () => {
     localStorage.clear();
     localStorage.setItem("drumaio.showDrumLabels", "1");

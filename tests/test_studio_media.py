@@ -106,10 +106,12 @@ def test_drum_stem_jobs_separate_once_and_cover_failures_and_cache_reuse(media, 
     demucs = importlib.import_module("drummer_adt.separate_drums")
     jarredou = importlib.import_module("drummer_adt.separate_drum_kit")
 
-    def separate(source, output):
+    def separate(source, output, *, no_drums_output_path=None):
         calls.append("demucs")
         assert source.read_bytes() == b"backing"
         output.write_bytes(b"drums-only")
+        if no_drums_output_path is not None:
+            Path(no_drums_output_path).write_bytes(b"no-drums-only")
 
     def split(source, directory):
         calls.append("jarredou")
@@ -127,8 +129,10 @@ def test_drum_stem_jobs_separate_once_and_cover_failures_and_cache_reuse(media, 
     assert media.post("/api/separate-stems", json={"name": name}).status_code == 409
     studio.set_status(name, "done", 100)
     assert media.post("/api/separate-stems", json={"name": name, "stem": "drums"}).json()["cached"] is False
-    assert media.get("/api/stem-status", params={"name": name}).json()["stems"] == ["drums"]
+    assert set(media.get("/api/stem-status", params={"name": name}).json()["stems"]) == {"drums", "no_drums"}
     assert media.post("/api/separate-stems", json={"name": name, "stem": "drums"}).json()["cached"] is True
+    assert media.post("/api/separate-stems", json={"name": name, "stem": "no_drums"}).json()["cached"] is True
+    assert media.get("/api/stem", params={"name": name, "stem": "no_drums"}).content == b"no-drums-only"
 
     def bad_split(*_):
         raise ValueError("separator failed")
@@ -147,6 +151,47 @@ def test_drum_stem_jobs_separate_once_and_cover_failures_and_cache_reuse(media, 
     assert media.post("/api/separate-stems", json={"name": name}).json()["cached"] is True
     studio._separate_stems_thread(name)
     assert calls == ["demucs", "jarredou"]
+
+
+def test_remove_drums_from_bgm_persists_and_selects_no_drums_audio_on_export(media, monkeypatch):
+    import base64
+    from scripts.document import read_document
+
+    name = "MinusDrumsExport"
+    sdir = studio.song_dir(name)
+    sdir.mkdir(parents=True, exist_ok=True)
+    studio.audio_mp3(name).write_bytes(b"ORIG-MP3")
+    (sdir / "no_drums.wav").write_bytes(b"NODRUMS-WAV")
+    monkeypatch.setattr(studio, "_ensure_no_drums_mp3", lambda _name: sdir / "no_drums.mp3" if ((sdir / "no_drums.mp3").write_bytes(b"NODRUMS-MP3") or True) else None)
+
+    grid = [[0] * 16 for _ in studio.DRUMS]
+    grid[studio.DRUMS.index("Kick")][0] = 1
+    save_res = media.post("/api/save", json={
+        "name": name, "grid": grid, "total": 1, "bpm": 120, "offsetMs": 0, "ts": 4,
+        "removeDrumsFromBgm": True,
+    })
+    assert save_res.status_code == 200
+    song_res = media.get("/api/song", params={"name": name}).json()
+    assert song_res["removeDrumsFromBgm"] is True
+
+    # Default export honors persisted removeDrumsFromBgm=True -> embeds no_drums.mp3
+    out, info = studio.build_zip(name, grid, 1)
+    backup, _ = read_document(out.read_bytes(), True)
+    assert info["bgmSource"] == "no_drums"
+    assert base64.b64decode(backup["bgmFile"]["data"]) == b"NODRUMS-MP3"
+
+    # Explicit override to original -> embeds original audio.mp3
+    out_orig, info_orig = studio.build_zip(name, grid, 1, remove_drums_bgm=False)
+    backup_orig, _ = read_document(out_orig.read_bytes(), True)
+    assert info_orig["bgmSource"] == "original"
+    assert base64.b64decode(backup_orig["bgmFile"]["data"]) == b"ORIG-MP3"
+
+    # Missing no_drums.wav falls back safely to original audio
+    (sdir / "no_drums.wav").unlink()
+    out_fb, info_fb = studio.build_zip(name, grid, 1, remove_drums_bgm=True)
+    backup_fb, _ = read_document(out_fb.read_bytes(), True)
+    assert info_fb["bgmSource"] == "original"
+    assert base64.b64decode(backup_fb["bgmFile"]["data"]) == b"ORIG-MP3"
 
 
 def test_full_score_stitches_nonduplicate_crops_and_reuses_the_render(media, tmp_path, monkeypatch):

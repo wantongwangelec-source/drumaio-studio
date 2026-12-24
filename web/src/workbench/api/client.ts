@@ -134,6 +134,7 @@ export interface SongPayload {
   reviewStatus?: string;
   warnings: string[];
   trimToDrums?: boolean;
+  removeDrumsFromBgm?: boolean;
   scoreTitle: string;
   subtitle: string;
   author: string;
@@ -168,6 +169,7 @@ export interface SongSavePayload {
   systemBreaks: number[];
   loopRange?: LoopRange | null;
   warnings?: string[];
+  removeDrumsFromBgm?: boolean;
 }
 
 export interface LanOffer {
@@ -329,6 +331,7 @@ export function buildSavePayload(song: SongPayload): SongSavePayload {
     ts: song.ts,
     meter: song.meter,
     ...(song.grooveFeel ? { grooveFeel: song.grooveFeel } : {}),
+    ...(song.removeDrumsFromBgm !== undefined ? { removeDrumsFromBgm: Boolean(song.removeDrumsFromBgm) } : {}),
     barBpm: song.barBpm,
     bars: song.bars.map((b) => ({
       imgBar: b.imgBar ?? 0,
@@ -423,6 +426,7 @@ function readSongPayload(raw: Record<string, unknown>, name: string, metaHint?: 
     offsetMs,
     sourceTempo: (raw.sourceTempo as SourceTempo | null) ?? undefined,
     grooveFeel: raw.grooveFeel === "shuffle-8" ? "shuffle-8" : "straight",
+    removeDrumsFromBgm: Boolean(raw.removeDrumsFromBgm),
     barBpm: (raw.barBpm as Record<string, number>) || {},
     bars,
     dynamics: (raw.dynamics as PatternDynamics[]) || [],
@@ -657,13 +661,18 @@ export const studioApi = {
     return res.json().catch(() => ({ stems: [] }));
   },
 
+  async jobStatus(name: string): Promise<VideoJobStatus & { done?: boolean; running?: boolean }> {
+    const res = await fetch(`/api/status?name=${encodeURIComponent(name)}`);
+    return parseJson(res);
+  },
+
   async stemWaveforms(name: string, rate = 200): Promise<StemWaveformsResponse | null> {
     const res = await fetch(`/api/stem-waveforms?name=${encodeURIComponent(name)}&rate=${encodeURIComponent(rate)}`);
     if (!res.ok) return null;
     return res.json().catch(() => null);
   },
 
-  async separateStems(name: string, stem?: "drums"): Promise<{ ok: boolean; cached?: boolean }> {
+  async separateStems(name: string, stem?: "drums" | "no_drums"): Promise<{ ok: boolean; cached?: boolean }> {
     const res = await fetch("/api/separate-stems", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -798,11 +807,12 @@ export const studioApi = {
   async convertDownload(
     name: string,
     format: string,
-    opts?: { expandShuffle?: boolean },
+    opts?: { expandShuffle?: boolean; bgm?: "no_drums" | "original" },
   ): Promise<{ blob: Blob; filename: string }> {
     const expandQuery = opts?.expandShuffle ? "&expandShuffle=1" : "";
+    const bgmQuery = opts?.bgm ? `&bgm=${encodeURIComponent(opts.bgm)}` : "";
     const res = await fetch(
-      `/api/convert?name=${encodeURIComponent(name)}&format=${encodeURIComponent(format)}${expandQuery}`,
+      `/api/convert?name=${encodeURIComponent(name)}&format=${encodeURIComponent(format)}${expandQuery}${bgmQuery}`,
     );
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));

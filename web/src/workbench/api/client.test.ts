@@ -179,11 +179,13 @@ describe("workbench supplementary requests", () => {
     await studioApi.processVideo(piece, 8, "auto");
     await studioApi.processVideo(piece, 4, "adt", false);
     await studioApi.separateStems(piece, "drums");
+    await studioApi.separateStems(piece, "no_drums");
     await studioApi.separateStems(piece);
     expect(fetch.mock.calls.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
       ["/api/process", { name: piece, step: 8 }],
       ["/api/process", { name: piece, step: 4, route: "adt", trimToDrums: false }],
       ["/api/separate-stems", { name: piece, stem: "drums" }],
+      ["/api/separate-stems", { name: piece, stem: "no_drums" }],
       ["/api/separate-stems", { name: piece }],
     ]);
   });

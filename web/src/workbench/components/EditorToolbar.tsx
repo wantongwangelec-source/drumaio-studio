@@ -11,6 +11,7 @@ import {
   Gauge,
   Image as ImageIcon,
   Layers,
+  Loader2,
   Minus,
   Music2,
   Navigation,
@@ -24,6 +25,7 @@ import {
   Share2,
   Square,
   Undo2,
+  VolumeX,
 } from "lucide-react";
 import type { GrooveFeel } from "../api/client";
 import { fromDrumOffsetMs, toDrumOffsetMs } from "../audio/sourceTimeline";
@@ -31,6 +33,7 @@ import type { TimeSignature } from "../../drummer-shared/types/pattern";
 import { tPair, tr, type Lang } from "../i18n";
 import { Button, Separator } from "../ui";
 import { ChannelVolume } from "./ChannelVolume";
+import { BarlineShiftPopover } from "./BarlineShiftPopover";
 import { SplitExportButton } from "./SplitExportButton";
 import { WheelSelect } from "./WheelSelect";
 import { MeterPopover, meterLabel } from "./MeterPopover";
@@ -56,6 +59,10 @@ export interface EditorToolbarProps {
   playRate: number;
   drumVol: number;
   bgmVol: number;
+  hasNoDrumsStem?: boolean;
+  removeDrumsFromBgm?: boolean;
+  separatingNoDrums?: boolean;
+  onToggleRemoveBgmDrums?: () => void;
   canUndo: boolean;
   canRedo: boolean;
   showNotation: boolean;
@@ -68,6 +75,7 @@ export interface EditorToolbarProps {
   onDetectTempo: () => void;
   onOffsetChange: (ms: number) => void;
   onOpenOffset?: () => void;
+  onShiftBarlines?: (barlineDeltaCells: number) => void;
   onGrooveFeelChange?: (feel: GrooveFeel) => void;
   onBarsPerRowChange?: (mode: BarsPerRowMode) => void;
   onTogglePlay: () => void;
@@ -117,6 +125,10 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
   playRate,
   drumVol,
   bgmVol,
+  hasNoDrumsStem = false,
+  removeDrumsFromBgm = false,
+  separatingNoDrums = false,
+  onToggleRemoveBgmDrums,
   canUndo,
   canRedo,
   showNotation,
@@ -128,6 +140,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
   onDetectTempo,
   onOffsetChange,
   onOpenOffset,
+  onShiftBarlines,
   onGrooveFeelChange,
   onBarsPerRowChange,
   onTogglePlay,
@@ -485,8 +498,50 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
             />
           </div>
 
+          {onShiftBarlines && (
+            <BarlineShiftPopover
+              lang={lang}
+              meter={meter}
+              disabled={!hasSong}
+              onShift={onShiftBarlines}
+            />
+          )}
+
           <ChannelVolume lang={lang} channel="drum" value={drumVol} onChange={onDrumVolChange} />
           <ChannelVolume lang={lang} channel="bgm" value={bgmVol} onChange={onBgmVolChange} disabled={!hasAudio} />
+          {onToggleRemoveBgmDrums && (
+            <Button
+              id="removeBgmDrumsBtn"
+              size="sm"
+              variant="toggle"
+              active={Boolean(hasNoDrumsStem && removeDrumsFromBgm)}
+              aria-pressed={Boolean(hasNoDrumsStem && removeDrumsFromBgm)}
+              disabled={!hasAudio || separatingNoDrums}
+              title={
+                !hasAudio
+                  ? tPair(lang, "请先添加伴奏音频", "Attach backing audio first")
+                  : separatingNoDrums
+                    ? tPair(lang, "正在分离原曲鼓轨…", "Separating original drums…")
+                    : !hasNoDrumsStem
+                      ? tPair(lang, "点击从原曲分离鼓轨以切换无鼓伴奏（适用所有扒谱模式）", "Click to separate original drums and enable minus-drums backing (works for all modes)")
+                      : removeDrumsFromBgm
+                        ? tPair(lang, "已剔除原曲鼓轨（播放、预览与导出均使用无鼓伴奏）", "Original drums removed (playback, preview & export use minus-drums BGM)")
+                        : tPair(lang, "点击剔除原曲鼓轨（播放、预览与导出均切换为无鼓伴奏）", "Click to remove original drums from BGM (playback, preview & export)")
+              }
+              onClick={onToggleRemoveBgmDrums}
+            >
+              {separatingNoDrums ? (
+                <Loader2 size={12} className="wb-spin" aria-hidden="true" />
+              ) : (
+                <VolumeX size={12} aria-hidden="true" />
+              )}
+              <span className="wb-btn-label">
+                {separatingNoDrums
+                  ? tPair(lang, "分离中", "Separating")
+                  : tPair(lang, "去鼓轨", "No drums")}
+              </span>
+            </Button>
+          )}
         </div>
 
         {onToggleFollowPlayback && (

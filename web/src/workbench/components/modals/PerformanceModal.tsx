@@ -13,7 +13,7 @@ import { PerformanceVideo } from "./PerformanceVideo";
 import { ChannelVolume } from "../ChannelVolume";
 import { DEFAULT_PERFORMANCE_MIX, type PerformanceMix } from "../../audio/performanceMix";
 
-export function PerformanceModal({ lang, song, naturalSpacing = false, cursorStep = "sixteenth", initialBar = 0, initialCell = 0, onSystemBreakChange,
+export function PerformanceModal({ lang, song, naturalSpacing = false, cursorStep = "sixteenth", initialBar = 0, initialCell = 0, hasNoDrumsStem = false, onSystemBreakChange,
   playback, readPlaybackTime, onPlayback, onMetadataChange, onDrumVolChange, onBgmVolChange, onClose, mix = DEFAULT_PERFORMANCE_MIX }: {
   lang: Lang;
   song: SongPayload;
@@ -21,6 +21,7 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
   cursorStep?: CursorStepMode;
   initialBar?: number;
   initialCell?: number;
+  hasNoDrumsStem?: boolean;
   onSystemBreakChange?: (barIndex: number, enabled: boolean) => void;
   playback?: PlaybackState;
   readPlaybackTime?: () => number | undefined;
@@ -43,7 +44,7 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
   const [showBarBpm, setShowBarBpm] = useState(() => localStorage.getItem("studio.scoreBarBpm") !== "0");
   const [position, setPosition] = useState<ScorePosition>({ bar: Math.min(initialBar, Math.max(0, song.total - 1)), cell: initialCell });
   const [recording, setRecording] = useState(false);
-  const [stem, setStem] = useState("");
+  const [stem, setStem] = useState(() => (song.removeDrumsFromBgm && hasNoDrumsStem ? "no_drums" : ""));
   const [localVolumes, setLocalVolumes] = useState<{ drum?: number; bgm?: number }>({});
   const effectiveMix = useMemo<PerformanceMix>(() => ({
     ...mix,

@@ -114,6 +114,7 @@ import {
 import { meterLabel } from "./workbench/components/MeterPopover";
 import { barSteps, sameMeter } from "./drummer-shared/domain/meter";
 import { reflowSongMeter, setBarMeter } from "./drummer-shared/domain/meterReflow";
+import { shiftSongBarlines } from "./workbench/editor/barlineShift";
 import { themes } from "./drummer-shared/styles/themes";
 import { TopBar } from "./workbench/components/TopBar";
 import { ImportHub, type ImportJobBanner } from "./workbench/components/ImportHub";
@@ -1116,6 +1117,33 @@ export const App: React.FC = () => {
   const [dismissedMemoryNotice, setDismissedMemoryNotice] = useState(false);
   const [dismissedOomNotice, setDismissedOomNotice] = useState(false);
   const [dismissedImportMemoryNotice, setDismissedImportMemoryNotice] = useState(false);
+  const [hasNoDrumsStem, setHasNoDrumsStem] = useState(false);
+  const [separatingNoDrums, setSeparatingNoDrums] = useState(false);
+  const hasNoDrumsStemRef = useRef(false);
+  hasNoDrumsStemRef.current = hasNoDrumsStem;
+
+  useEffect(() => {
+    const name = song?.name;
+    const hasAudio = Boolean(song?.hasAudio);
+    if (!name || !hasAudio || (song && isTutorialDemoSong(song))) {
+      setHasNoDrumsStem(false);
+      return;
+    }
+    let cancelled = false;
+    void studioApi
+      .stemStatus(name)
+      .then((res) => {
+        if (!cancelled) {
+          setHasNoDrumsStem(Array.isArray(res?.stems) && res.stems.includes("no_drums"));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setHasNoDrumsStem(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [song?.name, song?.hasAudio]);
 
   useEffect(() => {
     const bridge = getDesktopBridge();
@@ -2179,7 +2207,8 @@ export const App: React.FC = () => {
         }).catch(reportError);
         return;
       }
-      const settings = { ...practice, loopRange: cur.loopRange };
+      const activeBackingStem = cur.removeDrumsFromBgm && hasNoDrumsStemRef.current ? "no_drums" : undefined;
+      const settings = { ...practice, loopRange: cur.loopRange, backingStem: activeBackingStem ?? practice.backingStem };
       if (barIndex === undefined && cursorPosRef.current?.cell) settings.countIn = 0;
       const queue = practice.queue?.filter((name) => songsRef.current.some((item) => item.name === name)) ?? [];
       const startNext = async (name: string) => {
@@ -2198,6 +2227,62 @@ export const App: React.FC = () => {
     },
     [followPlayback, loadSongByName, practice, reportError],
   );
+
+  const handleToggleRemoveBgmDrums = useCallback(async () => {
+    const cur = songRef.current;
+    if (!cur || !cur.hasAudio) return;
+    if (isTutorialDemoSong(cur)) {
+      setStatusText(tPair(lang, "示例律动不支持分轨分离", "Tutorial preview does not support stem separation"));
+      return;
+    }
+    if (hasNoDrumsStemRef.current) {
+      const nextRemove = !cur.removeDrumsFromBgm;
+      mutateSong((p) => ({ ...p, removeDrumsFromBgm: nextRemove }));
+      const wasPlaying = playbackRef.current.playing;
+      const playBar = playbackRef.current.barIndex;
+      const playCell = playbackRef.current.cellIndex;
+      if (wasPlaying) {
+        const updated = { ...cur, removeDrumsFromBgm: nextRemove };
+        audioRef.current?.stop();
+        const nextStem = nextRemove ? "no_drums" : undefined;
+        void audioRef.current?.start(updated, playBar, playCell, setPlayback, null, {
+          ...practice, loopRange: updated.loopRange, backingStem: nextStem,
+        }).catch(reportError);
+      }
+      return;
+    }
+    if (separatingNoDrums) return;
+    setSeparatingNoDrums(true);
+    setStatusText(tPair(lang, "正在从原曲分离鼓轨以生成无鼓伴奏…", "Separating original drums to create minus-drums BGM…"));
+    const targetName = cur.name;
+    try {
+      const res = await studioApi.separateStems(targetName, "no_drums");
+      if (!res.cached) {
+        for (let i = 0; i < 600; i++) {
+          await new Promise((r) => window.setTimeout(r, 1000));
+          if (songRef.current?.name !== targetName) return;
+          const st = await studioApi.jobStatus(targetName).catch(() => null);
+          if (!st) continue;
+          if (st.error) throw new Error(st.error);
+          if (st.pct >= 100 || st.done) break;
+          if (st.stage) setStatusText(`${st.stage} (${Math.round(st.pct || 0)}%)`);
+        }
+      }
+      if (songRef.current?.name !== targetName) return;
+      const statusRes = await studioApi.stemStatus(targetName).catch(() => ({ stems: [] as string[] }));
+      const ready = Array.isArray(statusRes?.stems) && statusRes.stems.includes("no_drums");
+      setHasNoDrumsStem(ready);
+      hasNoDrumsStemRef.current = ready;
+      if (ready) {
+        mutateSong((p) => ({ ...p, removeDrumsFromBgm: true }));
+        setStatusText(tPair(lang, "已生成无鼓伴奏并自动切换", "Minus-drums BGM ready and enabled"));
+      }
+    } catch (e) {
+      reportError(e);
+    } finally {
+      setSeparatingNoDrums(false);
+    }
+  }, [lang, mutateSong, practice, reportError, separatingNoDrums]);
 
   const buildCommandContext = useCallback((): WorkbenchCommandContext => {
     const activeModal =
@@ -3225,7 +3310,9 @@ export const App: React.FC = () => {
       if (!saved) return;
       setBusyCount((c) => c + 1);
       try {
-        const { blob, filename } = await studioApi.convertDownload(cur.name, format, opts);
+        const bgm: "no_drums" | "original" =
+          cur.removeDrumsFromBgm && hasNoDrumsStemRef.current ? "no_drums" : "original";
+        const { blob, filename } = await studioApi.convertDownload(cur.name, format, { ...opts, bgm });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
@@ -4696,6 +4783,10 @@ export const App: React.FC = () => {
             playRate={playRate}
             drumVol={drumVol}
             bgmVol={bgmVol}
+            hasNoDrumsStem={hasNoDrumsStem}
+            removeDrumsFromBgm={Boolean(song?.removeDrumsFromBgm)}
+            separatingNoDrums={separatingNoDrums}
+            onToggleRemoveBgmDrums={() => void handleToggleRemoveBgmDrums()}
             canUndo={historyRef.current.canUndo}
             canRedo={historyRef.current.canRedo}
             showNotation={showNotation}
@@ -4723,6 +4814,9 @@ export const App: React.FC = () => {
             }}
             onOffsetChange={(offsetMs) => mutateSong((p) => ({ ...p, offsetMs }))}
             onOpenOffset={() => setModal("offset")}
+            onShiftBarlines={(barlineDeltaCells) =>
+              mutateSong((p) => shiftSongBarlines(p, barlineDeltaCells), true)
+            }
             onGrooveFeelChange={(grooveFeel: GrooveFeel) => mutateSong((p) => ({ ...p, grooveFeel }))}
             onTogglePlay={() => controlPlayback(playback.playing ? "pause" : "play")}
             onStop={() => controlPlayback("stop")}
@@ -5444,6 +5538,7 @@ export const App: React.FC = () => {
           lang={lang}
           song={song}
           naturalSpacing={naturalSpacing}
+          hasNoDrumsStem={hasNoDrumsStem}
           mix={{ rate: playRate, drumVolume: drumVol, backingVolume: bgmVol, kit: drumKit, variants: drumVariants, drumMix }}
           cursorStep={cursorStep}
           initialBar={playback.playing ? playback.barIndex : (cursorPos?.bar ?? selectedCell?.bar)}

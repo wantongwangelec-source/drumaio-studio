@@ -34,10 +34,12 @@ def rhythm(tmp_path, monkeypatch):
     notes = [(2, 35), (2.5, 38), (3, 35), (3.5, 38), (4, 35), (4.5, 38)]
     calls = []
 
-    def separate(src, dst):
+    def separate(src, dst, *, no_drums_output_path=None):
         calls.append("separate")
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dst)
+        if no_drums_output_path is not None:
+            shutil.copyfile(src, no_drums_output_path)
 
     def track(src, dst):
         assert src.name == "drums.wav"
@@ -149,7 +151,11 @@ def test_safe_mode_env_makes_the_pipeline_separate_in_memory_bounded_chunks(rhyt
     monkeypatch.setenv("DRUMAIO_ADT_SAFE", "1")
     pipeline.run_pipeline(audio, tmp_path / "b.json", workdir=tmp_path / "cache", transcriber="adtof")
     monkeypatch.delenv("DRUMAIO_ADT_SAFE", raising=False)
-    assert seen == [{}, {"safe": True}]
+    expected_no_drums = tmp_path / "cache" / "stems" / "exercise" / "no_drums.wav"
+    assert seen == [
+        {"no_drums_output_path": expected_no_drums},
+        {"safe": True, "no_drums_output_path": expected_no_drums},
+    ]
 
 
 def test_pipeline_rejects_an_unknown_transcriber(rhythm, tmp_path):
@@ -218,3 +224,171 @@ def test_tom_bleed_correction_uses_acoustic_support_and_disables_position_priors
     assert pipeline._suppress_tom_bleed(dense, high, snare, low, dense_min_cells=4)["tom_floor_moved"] == 5
     assert pipeline._suppress_tom_bleed(other_meter, high, snare, low, dense_min_cells=4,
                                        cells_per_bar=12)["tom_floor_moved"] == 0
+
+
+def test_maybe_fix_bar_phase_corrects_quarter_bar_backbeat_flip_and_keeps_pickups():
+    # Mirror "也许不应该": 120 BPM (bar=2.0s, beat=0.5s), Snare on beats 1 & 3,
+    # Kick on beat 2 & 4-and, Crash on beat 2, pickup snare at start (2.0s).
+    bar_dur = 2.0
+    first = 2.0
+    downbeats = [2.0 + i * bar_dur for i in range(12)]
+    kicks = [first + i * bar_dur + 0.5 for i in range(12)] + [first + i * bar_dur + 1.75 for i in range(12)]
+    snares = [first + i * bar_dur + 0.0 for i in range(12)] + [first + i * bar_dur + 1.0 for i in range(12)]
+    crashes = [first + i * bar_dur + 0.5 for i in (0, 4, 8)]
+    toms = [first + 3 * bar_dur + 0.375]
+
+    new_first, new_downs, shift_beats = pipeline._maybe_fix_bar_phase(
+        kicks, snares, first, downbeats, bar_dur,
+        numerator=4, crash_onsets=crashes, tom_onsets=toms,
+    )
+    assert shift_beats == 1
+    # Because there is a pickup snare at 2.0s (< 2.5s) and first >= bar_dur,
+    # one full bar is prepended so the pickup is preserved at bar 1 beat 4 (0.5s -> 2.5s).
+    assert new_first == pytest.approx(0.5)
+    assert new_downs[0] == pytest.approx(0.5)
+    assert new_downs[1] == pytest.approx(2.5)
+
+    # Without pickup hits inside [first, first+0.5), shift cleanly forward to beat 2 (2.5s).
+    no_pickup_snares = [t for t in snares if t >= first + 0.5]
+    new_first2, new_downs2, shift_beats2 = pipeline._maybe_fix_bar_phase(
+        kicks, no_pickup_snares, first, downbeats, bar_dur,
+        numerator=4, crash_onsets=crashes, tom_onsets=toms,
+    )
+    assert shift_beats2 == 1
+    assert new_first2 == pytest.approx(2.5)
+    assert new_downs2[0] == pytest.approx(2.5)
+
+
+def test_maybe_fix_bar_phase_picks_beat_4_when_crash_and_kick_sit_on_beat_4():
+    bar_dur = 2.0
+    first = 0.0
+    downbeats = [i * bar_dur for i in range(10)]
+    kicks = [i * bar_dur + 1.5 for i in range(10)]
+    snares = [i * bar_dur + 0.0 for i in range(10)] + [i * bar_dur + 1.0 for i in range(10)]
+    crashes = [i * bar_dur + 1.5 for i in (0, 4, 8)]
+
+    new_first, _, shift_beats = pipeline._maybe_fix_bar_phase(
+        kicks, snares, first, downbeats, bar_dur,
+        numerator=4, crash_onsets=crashes,
+    )
+    assert shift_beats == 3
+    assert new_first == pytest.approx(1.5)
+
+
+def test_maybe_fix_bar_phase_keeps_aligned_4_4_and_preserves_half_bar_fix():
+    bar_dur = 2.0
+    first = 1.0
+    downbeats = [first + i * bar_dur for i in range(10)]
+    aligned_kicks = [first + i * bar_dur + 0.0 for i in range(10)] + [first + i * bar_dur + 1.0 for i in range(10)]
+    aligned_snares = [first + i * bar_dur + 0.5 for i in range(10)] + [first + i * bar_dur + 1.5 for i in range(10)]
+    new_first, new_downs, shift_beats = pipeline._maybe_fix_bar_phase(
+        aligned_kicks, aligned_snares, first, downbeats, bar_dur, numerator=4,
+    )
+    assert shift_beats == 0
+    assert new_first == pytest.approx(first)
+    assert new_downs == downbeats
+
+    half_kicks = [first + i * bar_dur + 1.0 for i in range(10)]
+    half_snares = [first + i * bar_dur + 0.0 for i in range(10)]
+    hf_first, _, hf_shift = pipeline._maybe_fix_bar_phase(
+        half_kicks, half_snares, first, downbeats, bar_dur, numerator=4,
+    )
+    assert hf_shift == 2
+    assert hf_first == pytest.approx(first + 1.0)
+    # Backward-compatible wrapper still returns bool.
+    _, _, fixed = pipeline._maybe_fix_half_bar_phase(
+        half_kicks, half_snares, first, downbeats, bar_dur, numerator=4,
+    )
+    assert fixed is True
+
+
+def test_prune_short_crash_bleed_drops_dry_snare_and_kick_leaks_but_keeps_real_crashes(tmp_path):
+    from sidecar.src.drummer_adt.drum_mapping import drummer_index
+
+    sr = 44100
+    duration = 6.0
+    rng = np.random.default_rng(42)
+    t_axis = np.arange(int(sr * duration), dtype=np.float32) / sr
+    y = np.zeros_like(t_axis)
+
+    def add_burst(start_sec: float, decay_sec: float, amp: float, *, band_noise: bool = True, low_hz: float = 0.0):
+        idx = t_axis >= start_sec
+        dt = t_axis[idx] - start_sec
+        env = np.exp(-dt / decay_sec).astype(np.float32)
+        if band_noise:
+            # High-frequency cymbal/snare-wire hiss centered above 6 kHz
+            noise = rng.standard_normal(dt.shape).astype(np.float32)
+            # Modulate by 9 kHz carrier to ensure clean energy inside 6–14 kHz band
+            y[idx] += amp * env * noise * np.cos(2 * np.pi * 9000.0 * dt).astype(np.float32)
+        if low_hz > 0:
+            y[idx] += amp * env * np.sin(2 * np.pi * low_hz * dt).astype(np.float32)
+
+    # cell 4 (0.5s): dry snare leak (fast 25ms HF decay -> drops >90% by 120ms)
+    add_burst(0.5, 0.025, 0.8, band_noise=True, low_hz=180.0)
+    # cell 12 (1.5s): pure kick leak (tiny fast HF click + heavy low thump)
+    add_burst(1.5, 0.02, 0.15, band_noise=True, low_hz=60.0)
+    add_burst(1.5, 0.08, 0.9, band_noise=False, low_hz=60.0)
+    # cell 20 (2.5s): another dry snare with a brief pop at +140ms, dead by +250/+400ms
+    add_burst(2.5, 0.025, 0.8, band_noise=True, low_hz=180.0)
+    add_burst(2.64, 0.02, 0.45, band_noise=True)
+    # cell 28 (3.5s): real sustained crash (0.9s HF tail!)
+    add_burst(3.5, 0.9, 0.4, band_noise=True, low_hz=60.0)
+    # cell 45 (5.625s): near end of file (< 520ms remaining) -> protected!
+    add_burst(5.625, 0.02, 0.8, band_noise=True, low_hz=180.0)
+
+    wav = tmp_path / "drums.wav"
+    soundfile.write(wav, y, sr)
+
+    grid = _correction_grid(
+        Snare={4, 20, 45},
+        Kick={12, 28},
+        **{"Crash 2": {4, 12, 20, 28, 45}},
+    )
+    # Extend rows to 48 cells (6s at 0.125s/cell)
+    for r in range(len(grid)):
+        grid[r].extend([0] * (48 - len(grid[r])))
+    grid[drummer_index("Snare")][45] = 1
+    grid[drummer_index("Crash 2")][45] = 1
+    cell_times = [i * 0.125 for i in range(48)]
+
+    diag = pipeline._prune_short_crash_bleed(grid, wav, cell_times)
+    assert diag["short_crashes_dropped"] == 3
+    remaining = np.flatnonzero(grid[drummer_index("Crash 2")]).tolist()
+    assert remaining == [28, 45]
+
+
+def test_prune_short_crash_bleed_uses_crash_stem_energy_without_ratio_explosion(tmp_path):
+    from sidecar.src.drummer_adt.drum_mapping import drummer_index
+
+    sr = 44100
+    duration = 4.0
+    rng = np.random.default_rng(7)
+    t_axis = np.arange(int(sr * duration), dtype=np.float32) / sr
+    # drums.wav is non-silent but has ambiguous tails; crash.wav has huge separation.
+    drums = np.zeros_like(t_axis)
+    crash = np.zeros_like(t_axis)
+
+    def add_noise(buf, start, dur, amp):
+        idx = (t_axis >= start) & (t_axis < start + dur)
+        dt = t_axis[idx] - start
+        buf[idx] += amp * rng.standard_normal(dt.shape).astype(np.float32) * np.cos(2 * np.pi * 9000.0 * dt).astype(np.float32)
+
+    # cell 4 (0.5s): tiny crash.wav bleed whose ratio r1 explodes (0.01 -> 0.05)
+    add_noise(drums, 0.5, 0.6, 0.4)
+    add_noise(crash, 0.5, 0.08, 0.01)
+    add_noise(crash, 0.6, 0.25, 0.03)
+    # cell 16 (2.0s): real loud crash in crash.wav
+    add_noise(drums, 2.0, 0.6, 0.5)
+    add_noise(crash, 2.0, 0.6, 0.6)
+
+    drums_wav = tmp_path / "drums.wav"
+    crash_wav = tmp_path / "crash.wav"
+    soundfile.write(drums_wav, drums, sr)
+    soundfile.write(crash_wav, crash, sr)
+
+    grid = _correction_grid(Kick={4, 16}, **{"Crash 2": {4, 16}})
+    cell_times = [i * 0.125 for i in range(32)]
+    diag = pipeline._prune_short_crash_bleed(grid, drums_wav, cell_times, crash_stem_path=crash_wav)
+    assert diag["short_crashes_dropped"] == 1
+    assert diag["crash_stem_bleed_dropped"] == 1
+    assert np.flatnonzero(grid[drummer_index("Crash 2")]).tolist() == [16]

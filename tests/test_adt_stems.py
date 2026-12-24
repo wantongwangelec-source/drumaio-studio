@@ -159,13 +159,20 @@ def test_demucs_falls_back_to_cpu_and_publishes_only_the_completed_drum_stem(mon
     monkeypatch.setitem(sys.modules, "demucs.apply", SimpleNamespace(apply_model=apply_model))
     monkeypatch.delenv("DRUMMER_DEMUCS_MODEL", raising=False)
     path = tmp_path / "stems" / "drums.wav"
-    assert separate_drums.separate_drums(tmp_path / "input.wav", path, device="cuda") == path
+    no_drums_path = tmp_path / "stems" / "no_drums.wav"
+    assert separate_drums.separate_drums(
+        tmp_path / "input.wav", path, device="cuda", no_drums_output_path=no_drums_path
+    ) == path
     assert requested == ["htdemucs_ft"]
     assert devices == [("cuda", 1), ("cpu", 0)]
     decoded, rate = soundfile.read(path)
-    assert rate == 8000
+    no_drums_decoded, nd_rate = soundfile.read(no_drums_path)
+    assert rate == nd_rate == 8000
     np.testing.assert_allclose(decoded, wav.T, atol=1e-4)
+    # Non-drum stem (bass) in mock is zeros -> reconstructed back to ref.mean() (~0.0)
+    assert no_drums_decoded.shape == decoded.shape
     assert not path.with_name("drums.wav.tmp").exists()
+    assert not no_drums_path.with_name("no_drums.wav.tmp").exists()
 
 
 def test_memory_forecast_triggers_chunking_only_when_the_peak_would_not_fit(_reset_forecast):

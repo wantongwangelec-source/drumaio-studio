@@ -117,6 +117,119 @@ def _separate_drum_kit_cached(
     return stem_paths
 
 
+def _maybe_fix_bar_phase(
+    kick_onsets: list[float],
+    snare_onsets: list[float],
+    first_downbeat_sec: float,
+    downbeats: list[float],
+    bar_dur_sec: float,
+    *,
+    numerator: int = 4,
+    crash_onsets: list[float] | None = None,
+    tom_onsets: list[float] | None = None,
+) -> tuple[float, list[float], int]:
+    """Fix half-bar (+2 beats) or quarter-bar (+1/+3 beats) downbeat phase inversions in 4/4.
+
+    Uses composition-aware drum roles:
+      - Half-bar (+2 beats): half-time lock with Snare on beat 1 and Kick on beat 3.
+      - Quarter-bar (+1/+3 beats): backbeat flip with Snare on beats 1 & 3 and Kick on
+        beats 2 & 4. Between +1 and +3, beat 1 is selected by Kick + Crash weight
+        minus Snare and Tom fill presence.
+
+    When shifting forward would orphan real pickup hits in ``[first_downbeat_sec,
+    shifted_downbeat)`` and there is room for a preceding bar, one pickup bar is
+    prepended so no intro/anacrusis note is dropped.
+
+    Returns ``(new_first_downbeat_sec, new_downbeats, shift_beats)`` where
+    ``shift_beats`` is in ``{0, 1, 2, 3}``.
+    """
+    if numerator != 4 or bar_dur_sec <= 0 or not kick_onsets or not snare_onsets:
+        return first_downbeat_sec, list(downbeats), 0
+
+    tol = 0.03
+    beat_tol = tol * bar_dur_sec
+    min_t = first_downbeat_sec - beat_tol
+
+    def _beat_counts(onsets: list[float] | None) -> list[int]:
+        counts = [0, 0, 0, 0]
+        if not onsets:
+            return counts
+        for t in onsets:
+            if t < min_t:
+                continue
+            pos = ((t - first_downbeat_sec) / bar_dur_sec + tol) % 1.0
+            counts[min(3, int(pos * 4))] += 1
+        return counts
+
+    kick_b = _beat_counts(kick_onsets)
+    snare_b = _beat_counts(snare_onsets)
+    crash_b = _beat_counts(crash_onsets)
+    tom_b = _beat_counts(tom_onsets)
+
+    total_kick = sum(kick_b)
+    total_snare = sum(snare_b)
+    if total_kick < 8 or total_snare < 8:
+        return first_downbeat_sec, list(downbeats), 0
+
+    shift_beats = 0
+
+    # 1) Existing half-time inversion check (+2 beats / +0.5 bar):
+    # Snare dominates the first half (beats 1–2) while Kick dominates the second half (beats 3–4).
+    kick_h1, kick_h2 = kick_b[0] + kick_b[1], kick_b[2] + kick_b[3]
+    snare_h1, snare_h2 = snare_b[0] + snare_b[1], snare_b[2] + snare_b[3]
+    if (
+        snare_h1 >= max(4, int(1.5 * kick_h1))
+        and (snare_h1 - kick_h1) >= 4
+        and kick_h2 >= max(4, int(1.5 * snare_h2))
+        and (kick_h2 - snare_h2) >= 4
+        and (kick_b[2] + snare_b[0]) >= max(8, int(1.5 * (kick_b[0] + snare_b[2])))
+    ):
+        shift_beats = 2
+    else:
+        # 2) Quarter-bar backbeat inversion check (+1 or +3 beats):
+        # Snare dominates beats 1 & 3 while Kick dominates beats 2 & 4.
+        kick_odd, kick_even = kick_b[0] + kick_b[2], kick_b[1] + kick_b[3]
+        snare_odd, snare_even = snare_b[0] + snare_b[2], snare_b[1] + snare_b[3]
+        if (
+            snare_odd >= max(4, int(1.5 * kick_odd))
+            and (snare_odd - kick_odd) >= 4
+            and kick_even >= max(4, int(1.5 * snare_even))
+            and (kick_even - snare_even) >= 4
+            and (kick_even + snare_odd) >= max(8, int(1.5 * (kick_odd + snare_even)))
+        ):
+            def _downbeat_score(k: int) -> float:
+                return 2.0 * kick_b[k] + 1.5 * crash_b[k] - 1.0 * snare_b[k] - 0.5 * tom_b[k]
+
+            shift_beats = 1 if _downbeat_score(1) >= _downbeat_score(3) else 3
+
+    if shift_beats == 0:
+        return first_downbeat_sec, list(downbeats), 0
+
+    shift = (shift_beats / 4.0) * bar_dur_sec
+    new_first = first_downbeat_sec + shift
+    new_downbeats = [d + shift for d in downbeats]
+
+    # Preserve intro/anacrusis hits between the old and shifted downbeat for
+    # quarter-bar corrections by prepending one bar when a full bar fits.
+    # Half-bar (+2 beat) corrections keep their historical forward shift.
+    if shift_beats in (1, 3):
+        all_intro = list(kick_onsets) + list(snare_onsets)
+        if crash_onsets:
+            all_intro.extend(crash_onsets)
+        if tom_onsets:
+            all_intro.extend(tom_onsets)
+        has_pickup = any(
+            first_downbeat_sec - beat_tol <= t < new_first - beat_tol
+            for t in all_intro
+        )
+        if has_pickup and (new_first - bar_dur_sec) >= -0.05:
+            prepended = max(0.0, new_first - bar_dur_sec)
+            new_first = prepended
+            new_downbeats = [prepended, *new_downbeats]
+
+    return new_first, new_downbeats, shift_beats
+
+
 def _maybe_fix_half_bar_phase(
     kick_onsets: list[float],
     snare_onsets: list[float],
@@ -126,54 +239,16 @@ def _maybe_fix_half_bar_phase(
     *,
     numerator: int = 4,
 ) -> tuple[float, list[float], bool]:
-    """Shift half-bar phase (+0.5 bar) when 4/4 half-time locks with Snare on beat 1 and Kick on beat 3."""
-    if numerator != 4 or bar_dur_sec <= 0 or not kick_onsets or not snare_onsets:
-        return first_downbeat_sec, list(downbeats), False
-
-    tol = 0.03
-    kick_h1 = kick_h2 = 0
-    snare_h1 = snare_h2 = 0
-    kick_b1 = kick_b3 = 0
-    snare_b1 = snare_b3 = 0
-    min_t = first_downbeat_sec - tol * bar_dur_sec
-
-    for t in kick_onsets:
-        if t < min_t:
-            continue
-        pos = ((t - first_downbeat_sec) / bar_dur_sec + tol) % 1.0
-        if pos < 0.5:
-            kick_h1 += 1
-            if pos < 0.25:
-                kick_b1 += 1
-        else:
-            kick_h2 += 1
-            if pos < 0.75:
-                kick_b3 += 1
-
-    for t in snare_onsets:
-        if t < min_t:
-            continue
-        pos = ((t - first_downbeat_sec) / bar_dur_sec + tol) % 1.0
-        if pos < 0.5:
-            snare_h1 += 1
-            if pos < 0.25:
-                snare_b1 += 1
-        else:
-            snare_h2 += 1
-            if pos < 0.75:
-                snare_b3 += 1
-
-    if (kick_h1 + kick_h2) < 8 or (snare_h1 + snare_h2) < 8:
-        return first_downbeat_sec, list(downbeats), False
-    if snare_h1 < max(4, int(1.5 * kick_h1)) or (snare_h1 - kick_h1) < 4:
-        return first_downbeat_sec, list(downbeats), False
-    if kick_h2 < max(4, int(1.5 * snare_h2)) or (kick_h2 - snare_h2) < 4:
-        return first_downbeat_sec, list(downbeats), False
-    if (kick_b3 + snare_b1) < max(8, int(1.5 * (kick_b1 + snare_b3))):
-        return first_downbeat_sec, list(downbeats), False
-
-    shift = 0.5 * bar_dur_sec
-    return first_downbeat_sec + shift, [d + shift for d in downbeats], True
+    """Backward-compatible wrapper around ``_maybe_fix_bar_phase``."""
+    new_first, new_downbeats, shift_beats = _maybe_fix_bar_phase(
+        kick_onsets,
+        snare_onsets,
+        first_downbeat_sec,
+        downbeats,
+        bar_dur_sec,
+        numerator=numerator,
+    )
+    return new_first, new_downbeats, shift_beats != 0
 
 
 def _apply_physical_cleanup(grid: list[list[int]]) -> dict[str, int]:
@@ -245,6 +320,137 @@ def _apply_physical_cleanup(grid: list[list[int]]) -> dict[str, int]:
     return {
         "hat_conflicts_resolved": hat_fixed,
         "isolated_crashes_dropped": crash_dropped,
+    }
+
+
+def _prune_short_crash_bleed(
+    grid: list[list[int]],
+    audio_path: str | Path,
+    cell_times_sec: list[float],
+    *,
+    crash_stem_path: str | Path | None = None,
+) -> dict[str, int]:
+    """Drop physically implausible Crash 1/2 detections that lack cymbal sustain.
+
+    Always runs the decay-ratio check on the full ``drums.wav`` (never on the
+    isolated ``crash.wav``, where near-zero residue makes ``d1/atk`` ratios
+    explode). When an isolated ``crash.wav`` stem is also supplied, applies a
+    conservative relative-energy floor against the song's strongest crash
+    sustain (``< 15%`` sustain and ``< 25%`` attack).
+
+      * Dry snare transient on ``drums.wav``: energy collapses sharply after the
+        attack (``+100..200ms < 15%`` and ``+380..520ms < 15%``, or a brief
+        mid-spike with ``+220..340ms < 25%`` and ``+380..520ms < 10%``).
+      * Pure kick click on ``drums.wav``: no snare active and HF decays below
+        ``45%`` of attack across all three sustain windows.
+
+    Near-EOF hits (< 520 ms remaining), silent buffers, and sample rates below
+    16 kHz are left untouched.
+    """
+    from .drum_mapping import drummer_index
+
+    if not grid or not grid[0] or not cell_times_sec:
+        return {"short_crashes_dropped": 0, "crash_stem_bleed_dropped": 0}
+
+    crash_idxs = [drummer_index("Crash 1"), drummer_index("Crash 2")]
+    kick_idx = drummer_index("Kick")
+    snare_idx = drummer_index("Snare")
+
+    targets = [
+        (ci, i)
+        for ci in crash_idxs
+        for i, v in enumerate(grid[ci])
+        if v and i < len(cell_times_sec)
+    ]
+    if not targets:
+        return {"short_crashes_dropped": 0, "crash_stem_bleed_dropped": 0}
+
+    import numpy as np
+    import soundfile as sf
+
+    def _load_mono(path: str | Path):
+        data, sample_rate = sf.read(str(path), dtype="float32", always_2d=False)
+        if getattr(data, "ndim", 1) > 1:
+            data = np.mean(data, axis=1)
+        return data, sample_rate
+
+    def _band_rms(y, sr: int, t0: float, t1: float) -> float:
+        fmin = 6000.0
+        fmax = min(14000.0, float(sr) * 0.45)
+        if fmax <= fmin + 500.0:
+            return 0.0
+        i0 = max(0, int(t0 * sr))
+        i1 = min(len(y), int(t1 * sr))
+        seg = y[i0:i1]
+        if len(seg) < 64:
+            return 0.0
+        spectrum = np.abs(np.fft.rfft(seg * np.hanning(len(seg))))
+        freqs = np.fft.rfftfreq(len(seg), 1.0 / sr)
+        mask = (freqs >= fmin) & (freqs <= fmax)
+        return float(np.sqrt(np.mean(spectrum[mask] ** 2))) if np.any(mask) else 0.0
+
+    dropped = 0
+    stem_dropped = 0
+
+    try:
+        y, sr = _load_mono(audio_path)
+    except Exception:  # noqa: BLE001
+        y, sr = None, 0
+
+    if y is not None and sr >= 16000 and len(y) > 0:
+        duration = len(y) / float(sr)
+        for ci, i in targets:
+            t = float(cell_times_sec[i])
+            if t + 0.52 > duration:
+                continue
+            atk = _band_rms(y, sr, t - 0.01, t + 0.08)
+            if atk <= 1e-6:
+                continue
+            d1 = _band_rms(y, sr, t + 0.10, t + 0.20)
+            d2 = _band_rms(y, sr, t + 0.22, t + 0.34)
+            d3 = _band_rms(y, sr, t + 0.38, t + 0.52)
+            r1, r2, r3 = d1 / atk, d2 / atk, d3 / atk
+
+            has_snare = i < len(grid[snare_idx]) and bool(grid[snare_idx][i])
+            has_kick = i < len(grid[kick_idx]) and bool(grid[kick_idx][i])
+
+            snare_bleed = has_snare and ((r1 < 0.15 and r3 < 0.15) or (r2 < 0.25 and r3 < 0.10))
+            kick_bleed = has_kick and not has_snare and (r1 < 0.45 and r2 < 0.45 and r3 < 0.45)
+
+            if snare_bleed or kick_bleed:
+                grid[ci][i] = 0
+                dropped += 1
+
+    # Optional isolated crash-stem absolute-energy gate (safe against residue ratio blow-up).
+    if crash_stem_path is not None:
+        remaining = [(ci, i) for ci, i in targets if grid[ci][i]]
+        if remaining:
+            try:
+                cy, csr = _load_mono(crash_stem_path)
+            except Exception:  # noqa: BLE001
+                cy, csr = None, 0
+            if cy is not None and csr >= 16000 and len(cy) > 0:
+                cdur = len(cy) / float(csr)
+                measured: list[tuple[int, int, float, float]] = []
+                for ci, i in remaining:
+                    t = float(cell_times_sec[i])
+                    if t + 0.34 > cdur:
+                        continue
+                    atk = _band_rms(cy, csr, t - 0.01, t + 0.08)
+                    d1 = _band_rms(cy, csr, t + 0.10, t + 0.20)
+                    d2 = _band_rms(cy, csr, t + 0.22, t + 0.34)
+                    measured.append((ci, i, atk, max(d1, d2)))
+                peak_sustain = max((s for _, _, _, s in measured), default=0.0)
+                if peak_sustain >= 0.20:
+                    for ci, i, atk, sustain in measured:
+                        if sustain < 0.15 * peak_sustain and atk < 0.25 * peak_sustain:
+                            grid[ci][i] = 0
+                            dropped += 1
+                            stem_dropped += 1
+
+    return {
+        "short_crashes_dropped": dropped,
+        "crash_stem_bleed_dropped": stem_dropped,
     }
 
 
@@ -1420,6 +1626,7 @@ def run_pipeline(
 
     stems_dir = outputs / "stems" / song
     drums_wav = stems_dir / "drums.wav"
+    no_drums_wav = stems_dir / "no_drums.wav"
     beats_json = outputs / "beats" / f"{song}.json"
     drum_kit_dir = outputs / "stems" / song / "drum_kit"
     (outputs / "midi").mkdir(parents=True, exist_ok=True)
@@ -1428,7 +1635,7 @@ def run_pipeline(
     timings: dict[str, float] = {}
     routing: dict | None = None
 
-    # 1) Drum source separation
+    # 1) Drum source separation (saves both drums.wav and no_drums.wav in one pass)
     t0 = time.time()
     _emit("separating", 0.0)
     if skip_separation and drums_wav.exists():
@@ -1438,9 +1645,9 @@ def run_pipeline(
         if os.environ.get("DRUMAIO_ADT_SAFE") == "1":
             # Restarted by the shell after an out-of-memory kill: bound the peak to one chunk.
             print("  memory-safe mode requested by the shell")
-            separate_drums(audio_path, drums_wav, safe=True)
+            separate_drums(audio_path, drums_wav, safe=True, no_drums_output_path=no_drums_wav)
         else:
-            separate_drums(audio_path, drums_wav)
+            separate_drums(audio_path, drums_wav, no_drums_output_path=no_drums_wav)
     _emit("separating", 1.0)
     timings["separate"] = round(time.time() - t0, 2)
 
@@ -1665,18 +1872,27 @@ def run_pipeline(
     snare_all_onsets = sorted(
         n.start for inst in pm.instruments for n in inst.notes if int(n.pitch) in (38, 40)
     )
-    first_downbeat_sec, downbeats_for_grid, half_bar_phase_fixed = _maybe_fix_half_bar_phase(
+    crash_all_onsets = sorted(
+        n.start for inst in pm.instruments for n in inst.notes if int(n.pitch) in (49, 52, 55, 57)
+    )
+    tom_all_onsets = sorted(
+        n.start for inst in pm.instruments for n in inst.notes if int(n.pitch) in (41, 43, 45, 47, 48, 50)
+    )
+    first_downbeat_sec, downbeats_for_grid, bar_phase_shift_beats = _maybe_fix_bar_phase(
         kick_all_onsets,
         snare_all_onsets,
         first_downbeat_sec,
         stable,
         bar_dur_sec,
         numerator=numerator,
+        crash_onsets=crash_all_onsets,
+        tom_onsets=tom_all_onsets,
     )
-    if half_bar_phase_fixed:
+    half_bar_phase_fixed = bar_phase_shift_beats != 0
+    if bar_phase_shift_beats:
         print(
-            f"[3/3] phase-fix: detected inverted half-time phase; "
-            f"shifted first_downbeat -> {first_downbeat_sec:.3f}s (+{0.5 * bar_dur_sec:.3f}s)"
+            f"[3/3] phase-fix: detected inverted 4/4 phase (+{bar_phase_shift_beats} beat); "
+            f"first_downbeat -> {first_downbeat_sec:.3f}s"
         )
 
     # Bar count = active drum span / bar duration, rounded up so the final
@@ -1739,6 +1955,28 @@ def run_pipeline(
         f"[3/3] physical cleanup: {physical_diag['hat_conflicts_resolved']} hat "
         f"conflicts, {physical_diag['isolated_crashes_dropped']} isolated crashes dropped"
     )
+
+    # Acoustic crash-sustain cleanup: always evaluate decay ratios on drums.wav
+    # (never on crash.wav where near-zero residue blows up ratios), and also
+    # apply a conservative crash-stem energy floor when Jarredou stems exist.
+    _crash_stem_path = None
+    if drum_kit_dir.exists():
+        _crash_candidates = list(drum_kit_dir.glob("*(crash)*.wav"))
+        if _crash_candidates:
+            _crash_stem_path = _crash_candidates[0]
+    _crash_cell_times = build_cell_times(
+        bpm=bpm, bars=bars, first_downbeat_sec=first_downbeat_sec,
+        time_signature_numerator=numerator, downbeats_sec=forward_downbeats,
+    )
+    _crash_sustain_diag = _prune_short_crash_bleed(
+        grid, drums_wav, _crash_cell_times, crash_stem_path=_crash_stem_path,
+    )
+    physical_diag.update(_crash_sustain_diag)
+    if _crash_sustain_diag["short_crashes_dropped"]:
+        print(
+            f"[3/3] crash sustain cleanup: {_crash_sustain_diag['short_crashes_dropped']} "
+            f"short transient crash false-positives dropped"
+        )
 
     # Tier-1 acoustic-confidence onset recheck (kick/snare): recover missed
     # onsets the first pass quantized/thresholded away, drop weak false ones,
@@ -1867,6 +2105,7 @@ def run_pipeline(
         "timings_sec": timings,
         "first_downbeat_sec": first_downbeat_sec,
         "half_bar_phase_fixed": half_bar_phase_fixed,
+        "bar_phase_shift_beats": bar_phase_shift_beats,
         "trim_to_drums": trim_to_drums,
         "transcriber_used": transcriber,
         "routing": routing,

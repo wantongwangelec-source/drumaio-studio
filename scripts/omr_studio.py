@@ -1477,7 +1477,7 @@ def detect_beats(name):
     return payload
 
 
-def build_zip(name, grid, total, bpm_override=None, offset_override=None, bar_bpm=None, out_path=None):
+def build_zip(name, grid, total, bpm_override=None, offset_override=None, bar_bpm=None, out_path=None, remove_drums_bgm=None):
     """Build an importable drummer .zip: pattern.json (corrected grid, CellState
     0-14 preserved, plus barTuplets/dynamics overlays) + embedded audio. bpm /
     playback offset come from the manual override if given, else the ADT beat
@@ -1599,14 +1599,23 @@ def build_zip(name, grid, total, bpm_override=None, offset_override=None, bar_bp
     if source_tempo is not None:
         backup["sourceTempo"] = source_tempo
     mp3 = audio_mp3(name)
-    if mp3.exists():
-        raw = mp3.read_bytes()
-        backup["bgmFile"] = {"id": f"bgm-{name}", "name": f"{name}.mp3", "size": len(raw),
+    use_no_drums = bool(remove_drums_bgm) if remove_drums_bgm is not None else bool(stored.get("removeDrumsFromBgm") if stored else False)
+    bgm_source = "original"
+    embed_audio = mp3
+    if use_no_drums and _no_drums_wav_path(name) is not None:
+        encoded = _ensure_no_drums_mp3(name)
+        if encoded is not None and encoded.exists():
+            embed_audio = encoded
+            bgm_source = "no_drums"
+    if embed_audio.exists():
+        raw = embed_audio.read_bytes()
+        bgm_name = f"{name}.no-drums.mp3" if bgm_source == "no_drums" else f"{name}.mp3"
+        backup["bgmFile"] = {"id": f"bgm-{name}", "name": bgm_name, "size": len(raw),
                              "type": "audio/mpeg", "data": base64.b64encode(raw).decode(),
                              "byteLength": len(raw)}
         # playback applies -offsetMs, so a +first_downbeat needs a negative offset
         backup["bgmConfig"] = {"fileId": f"bgm-{name}", "offsetMs": -fdb_ms, "volumePct": 50,
-                               "meta": {"name": f"{name}.mp3", "size": len(raw), "type": "audio/mpeg"}}
+                               "meta": {"name": bgm_name, "size": len(raw), "type": "audio/mpeg"}}
     from document import write_document
     original = song_dir(name) / "document_source.json"
     if original.exists():
@@ -1624,6 +1633,7 @@ def build_zip(name, grid, total, bpm_override=None, offset_override=None, bar_bp
     write_document(out, backup, metadata)
     return out, {"bpm": bpm, "ts": num, "offsetMs": -fdb_ms,
                  "overrides": len(overrides), "source": beats.get("source"),
+                 "bgmSource": bgm_source,
                  "kb": out.stat().st_size // 1024}
 
 
@@ -2682,6 +2692,7 @@ def song(name: str):
             "systemBreaks": _system_breaks(name),
             "loopRange": stored.get("loopRange") if stored else None,
             "sourceTempo": source_tempo,
+            "removeDrumsFromBgm": bool(stored.get("removeDrumsFromBgm", False)) if stored else False,
             **score_meta}
 
 
@@ -2895,6 +2906,50 @@ def _drums_wav_path(name):
     return None
 
 
+def _no_drums_wav_path(name):
+    """Return music/<name>/no_drums.wav, or fall back to cached ADT no_drums.wav."""
+    primary = song_dir(name) / "no_drums.wav"
+    if primary.exists():
+        return primary
+    for sdir in _adt_stem_dirs(name):
+        cand = sdir / "no_drums.wav"
+        if cand.exists():
+            return cand
+    return None
+
+
+def _ensure_no_drums_mp3(name):
+    """Return a cached MP3 encode of no_drums.wav for compact DMO export, or None."""
+    wav = _no_drums_wav_path(name)
+    if wav is None or not wav.exists():
+        return None
+    out = song_dir(name) / "no_drums.mp3"
+    try:
+        if out.exists() and out.stat().st_mtime >= wav.stat().st_mtime and out.stat().st_size > 128:
+            return out
+    except OSError:
+        pass
+    import imageio_ffmpeg
+    ffmpeg = shutil.which("ffmpeg") or imageio_ffmpeg.get_ffmpeg_exe()
+    tmp = out.with_name(out.name + ".tmp")
+    try:
+        proc = subprocess.run(
+            [ffmpeg, "-v", "error", "-y", "-i", str(wav), "-vn",
+             "-acodec", "libmp3lame", "-q:a", "4", str(tmp)],
+            capture_output=True,
+            timeout=120,
+        )
+        if proc.returncode == 0 and tmp.exists() and tmp.stat().st_size > 128:
+            os.replace(tmp, out)
+            return out
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+    return None
+
+
 def stem_wav(name, label):
     """Resolve the Jarredou output wav for one stem label. The audio-separator
     package names files '<input-stem>_(<label>)_MDX23C-DrumSep-aufr33-jarredou.wav';
@@ -2934,7 +2989,7 @@ def _compute_peak_envelope(wav_path: Path, bins_per_sec: int):
     return (peaks * 255.0).round().astype(np.uint8).tobytes(), duration
 
 
-def _separate_stems_thread(name, drums_only=False, ctrl=None):
+def _separate_stems_thread(name, drums_only=False, ctrl=None, demucs_only=False):
     """Background: Demucs drum separation -> Jarredou 6-stem split. Reports
     progress via set_status so pollJob can show it. Output wavs land in
     music/<name>/drum_kit/ (per the feature spec — stems live beside the song).
@@ -2958,15 +3013,17 @@ def _separate_stems_thread(name, drums_only=False, ctrl=None):
         sdir = song_dir(name)
         sdir.mkdir(parents=True, exist_ok=True)
         drums_wav = sdir / "drums.wav"
-        if not drums_wav.exists():
+        no_drums_wav = sdir / "no_drums.wav"
+        need_demucs = not drums_wav.exists() or (demucs_only and not no_drums_wav.exists())
+        if need_demucs:
             src = audio_mp3(name)
             if not src.exists():
                 set_status(name, "失败：缺少音频", 0, error="no audio")
                 return
-            separate_drums(src, drums_wav)
+            separate_drums(src, drums_wav, no_drums_output_path=no_drums_wav)
 
         check_job_cancelled(name, active)
-        if drums_only:
+        if drums_only or demucs_only:
             try:
                 _load_or_compute_stem_waveforms(name, 200)
             except Exception:
@@ -3005,15 +3062,16 @@ def _separate_stems_thread(name, drums_only=False, ctrl=None):
 
 @app.get("/api/stem-status")
 def stem_status(name: str):
-    """Which stem wavs are already cached for this song. 'drums' is the full
-    Demucs-separated drum mix (music/<name>/drums.wav), offered alongside the
-    six Jarredou kit stems."""
+    """Which stem wavs are already cached for this song. 'drums' and 'no_drums'
+    are produced by Demucs in a single pass alongside the six Jarredou kit stems."""
     name = valid_name(name)
     if not name:
         return JSONResponse({"err": "bad name"}, status_code=400)
     have = [l for l in STEM_LABELS if stem_wav(name, l)]
     if _drums_wav_path(name) is not None:
         have.append("drums")
+    if _no_drums_wav_path(name) is not None:
+        have.append("no_drums")
     return {"name": name, "stems": have,
             "complete": len([l for l in have if l in STEM_LABELS]) == len(STEM_LABELS)}
 
@@ -3116,12 +3174,15 @@ def stem_waveforms(name: str, rate: int = 200):
 
 @app.post("/api/separate-stems")
 async def separate_stems(req: Request):
-    """Trigger (idempotent) drum-stem separation. Returns immediately; the
-    frontend polls /api/status for progress. {"stem": "drums"} runs only the
-    Demucs pass (full drum track), skipping the Jarredou kit split."""
+    """Trigger (idempotent) stem separation. Returns immediately; the frontend
+    polls /api/status for progress. {"stem": "drums"} or {"stem": "no_drums"}
+    runs only the Demucs pass (producing both drums.wav and no_drums.wav),
+    skipping the slower Jarredou 6-stem drum-kit split."""
     d = await req.json()
     name = valid_name(Path(str(d.get("name") or "")).stem)
-    drums_only = str(d.get("stem") or "") == "drums"
+    req_stem = str(d.get("stem") or "").strip().lower()
+    drums_only = req_stem == "drums"
+    no_drums_only = req_stem == "no_drums"
     if not name:
         return JSONResponse({"ok": False, "error": "名称不合法"}, status_code=400)
     if not audio_mp3(name).exists() and not root_video(name).exists():
@@ -3134,24 +3195,29 @@ async def separate_stems(req: Request):
     if drums_only:
         if _drums_wav_path(name) is not None:
             return {"ok": True, "name": name, "cached": True}
+    elif no_drums_only:
+        if _no_drums_wav_path(name) is not None:
+            return {"ok": True, "name": name, "cached": True}
     elif all(stem_wav(name, l) for l in STEM_LABELS):
         return {"ok": True, "name": name, "cached": True}
     ctrl = _begin_job(name)
     set_status(name, "排队中（分轨分离）", 1)
-    threading.Thread(target=_separate_stems_thread, args=(name, drums_only, ctrl),
+    threading.Thread(target=_separate_stems_thread, args=(name, drums_only, ctrl, no_drums_only),
                      daemon=True).start()
     return {"ok": True, "name": name, "cached": False}
 
 
 @app.get("/api/stem")
 def stem(name: str, stem: str):
-    """Stream one isolated drum-stem wav."""
+    """Stream one isolated stem wav (drums, no_drums, or one of the 6 kit stems)."""
     name = valid_name(name)
     stem = (stem or "").strip().lower()
-    if not name or (stem != "drums" and stem not in STEM_LABELS):
+    if not name or (stem not in ("drums", "no_drums") and stem not in STEM_LABELS):
         return JSONResponse({"err": "bad request"}, status_code=400)
     if stem == "drums":
         wav = _drums_wav_path(name)
+    elif stem == "no_drums":
+        wav = _no_drums_wav_path(name)
     else:
         wav = stem_wav(name, stem)
     if wav and wav.exists():
@@ -3292,7 +3358,7 @@ _UNSET_SOURCE_TEMPO = object()
 def _write_annotated(name, grid, total, bpm=None, offsetMs=None, ts=None, barBpm=None,
                      bars=None, dynamics=None, subtitle=None, author=None,
                      score_title=None, system_breaks=None, groove_feel=None, meter=None, loop_range=None,
-                     source_tempo=_UNSET_SOURCE_TEMPO, warnings=None):
+                     source_tempo=_UNSET_SOURCE_TEMPO, warnings=None, remove_drums_from_bgm=None):
     from scripts.studio.meter import bar_widths, checked_meter, grid_stride
     # The meter decides the grid stride: `ts` alone still means an x/4 meter, so older clients
     # keep working, while `meter` carries the note value (6/8 stays 6/8).
@@ -3429,6 +3495,12 @@ def _write_annotated(name, grid, total, bpm=None, offsetMs=None, ts=None, barBpm
         payload["loopRange"] = loop
     if warnings is not None:
         payload["warnings"] = [str(w) for w in warnings]
+    if remove_drums_from_bgm is not None:
+        payload["removeDrumsFromBgm"] = bool(remove_drums_from_bgm)
+    else:
+        prev_doc = _stored_doc(name)
+        if prev_doc and prev_doc.get("removeDrumsFromBgm"):
+            payload["removeDrumsFromBgm"] = True
     payload["grooveFeel"] = _normalize_groove_feel(groove_feel) if groove_feel is not None else _groove_feel(name)
     payload.update(_normalize_score_metadata(subtitle, author, score_title))
     from scripts.omr_studio_import import atomic_write, encoded
@@ -3450,7 +3522,8 @@ async def save(req: Request):
                                score_title=d.get("scoreTitle"), system_breaks=d.get("systemBreaks"),
                                groove_feel=d.get("grooveFeel"), meter=d.get("meter"), loop_range=d.get("loopRange"),
                                source_tempo=d.get("sourceTempo", _UNSET_SOURCE_TEMPO),
-                               warnings=d.get("warnings"))
+                               warnings=d.get("warnings"),
+                               remove_drums_from_bgm=d.get("removeDrumsFromBgm"))
     except ValueError as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
     write_manifest(name, annotatedGrid=str(ann.relative_to(ROOT)), reviewStatus="in_review")
@@ -3471,10 +3544,12 @@ async def export(req: Request):
                                score_title=d.get("scoreTitle"), system_breaks=d.get("systemBreaks"),
                                groove_feel=d.get("grooveFeel"), meter=d.get("meter"), loop_range=d.get("loopRange"),
                                source_tempo=d.get("sourceTempo", _UNSET_SOURCE_TEMPO),
-                               warnings=d.get("warnings"))
+                               warnings=d.get("warnings"),
+                               remove_drums_from_bgm=d.get("removeDrumsFromBgm"))
         out, info = build_zip(name, grid, total,
                               bpm_override=d.get("bpm"), offset_override=d.get("offsetMs"),
-                              bar_bpm=d.get("barBpm"))
+                              bar_bpm=d.get("barBpm"),
+                              remove_drums_bgm=d.get("removeDrumsFromBgm"))
     except ValueError as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
     except Exception as e:

@@ -157,7 +157,12 @@ export function PerformanceVideo({ lang, song, systems, naturalSpacing, legend, 
               { value: "", label: tPair(lang, "原始伴奏", "Original audio") },
               ...stems.map((name) => ({
                 value: name,
-                label: name === "drums" ? tPair(lang, "分离鼓轨", "Separated drums") : name,
+                label:
+                  name === "no_drums"
+                    ? tPair(lang, "无鼓伴奏", "No drums (minus)")
+                    : name === "drums"
+                      ? tPair(lang, "分离鼓轨", "Separated drums")
+                      : name,
               })),
             ]}
             onChange={onStemChange}

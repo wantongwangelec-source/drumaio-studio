@@ -268,7 +268,7 @@ def refuse_lossy(data, song_dir, format):
         raise ValueError('Shuffle feel requires DMO or MIDI; refusing a lossy conversion / Shuffle 律动请使用 DMO 无损保存或导出 MIDI')
 
 
-def export_score(studio, name, format, *, expand_shuffle=False):
+def export_score(studio, name, format, *, expand_shuffle=False, remove_drums_bgm=None):
     if format not in FORMATS:
         raise ValueError('Unsupported output format')
     data, bpm, ts, cpb = load_score(studio.song_dir(name))
@@ -283,7 +283,8 @@ def export_score(studio, name, format, *, expand_shuffle=False):
             with tempfile.TemporaryDirectory(prefix='score-compat-') as td:
                 tmp_dmo = Path(td) / (name + '.dmo')
                 studio.build_zip(name, orig_grid, data['total'],
-                                 bpm_override=bpm, bar_bpm=data.get('barBpm'), out_path=tmp_dmo)
+                                 bpm_override=bpm, bar_bpm=data.get('barBpm'), out_path=tmp_dmo,
+                                 remove_drums_bgm=remove_drums_bgm)
                 backup, metadata = read_document(tmp_dmo.read_bytes(), True)
             backup = expand_shuffle_backup(backup)
             if isinstance(metadata, dict) and isinstance(metadata.get('score'), dict):
@@ -303,11 +304,12 @@ def export_score(studio, name, format, *, expand_shuffle=False):
             atomic_write(path, payload); return path
     else:
         if format == 'dmo':
-            return studio.build_zip(name, data['grid'], data['total'], bpm_override=bpm, bar_bpm=data.get('barBpm'))[0]
+            return studio.build_zip(name, data['grid'], data['total'], bpm_override=bpm, bar_bpm=data.get('barBpm'),
+                                    remove_drums_bgm=remove_drums_bgm)[0]
         path = studio.song_dir(name) / (name + '.' + format)
         if format in {'zip', 'json'}:
             from document import read_document
-            backup, _ = read_document(export_score(studio, name, 'dmo').read_bytes(), True)
+            backup, _ = read_document(export_score(studio, name, 'dmo', remove_drums_bgm=remove_drums_bgm).read_bytes(), True)
             payload = json.dumps(backup, ensure_ascii=False).encode()
             if format == 'zip':
                 out = io.BytesIO()
