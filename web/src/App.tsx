@@ -3031,9 +3031,9 @@ export const App: React.FC = () => {
   const handleClearRenameTarget = useCallback(() => setRenameTarget(null), []);
   const handleSelectSongFromSidebar = useCallback((n: string) => void loadSongByName(n), [loadSongByName]);
   const handleRenameSongFromSidebar = useCallback(
-    async (oldName: string, newName: string) => {
+    async (oldName: string, newName: string, author?: string) => {
       try {
-        const res = await studioApi.renameSong(oldName, newName);
+        const res = await studioApi.renameSong(oldName, newName, author);
         await refreshLibrary();
         if (songRef.current?.name === oldName) {
           await loadSongByName(res.new || newName, true);

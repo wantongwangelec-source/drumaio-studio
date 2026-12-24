@@ -374,8 +374,8 @@ export const ONBOARDING_STEPS: OnboardingStepDef[] = [
       en: "7. Dynamic Score, 1080p Video Recording & A4 PDF Print",
     },
     summary: {
-      zh: "进入全屏「演奏 / 打印」视图，既能整页跟谱演奏与导出纸质 PDF，也能一键录制高清动态鼓谱演示视频。",
-      en: "Open full-screen Score / Print view for continuous live playback, 1920×1080 dynamic score video capture, and crisp A4 PDF sheets.",
+      zh: "进入全屏「演奏」视图，既能整页跟谱演奏与导出纸质 PDF，也能一键录制高清动态鼓谱演示视频。",
+      en: "Open full-screen Perform view for continuous live playback, 1920×1080 dynamic score video capture, and crisp A4 PDF sheets.",
     },
     highlights: [
       {
@@ -399,8 +399,8 @@ export const ONBOARDING_STEPS: OnboardingStepDef[] = [
       },
     ],
     tryHint: {
-      zh: "点击高亮的「演奏/打印」按钮即可预览整页动态鼓谱、录制入口与 A4 分页效果！（正式曲目添加伴奏后即可解锁「开始录制」）",
-      en: "Click the highlighted Score / Print button to preview the full dynamic score, video recorder bar, and A4 pagination!",
+      zh: "点击高亮的「演奏」按钮即可预览整页动态鼓谱、录制入口与 A4 分页效果！（正式曲目添加伴奏后即可解锁「开始录制」）",
+      en: "Click the highlighted Perform button to preview the full dynamic score, video recorder bar, and A4 pagination!",
     },
   },
   {

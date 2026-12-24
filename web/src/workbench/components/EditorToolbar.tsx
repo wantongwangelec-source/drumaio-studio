@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   AlignHorizontalSpaceAround,
   AudioLines,
@@ -15,12 +15,12 @@ import {
   Loader2,
   Metronome,
   Minus,
+  MonitorPlay,
   Music2,
   Navigation,
   Pause,
   Play,
   Plus,
-  Printer,
   Redo2,
   Repeat2,
   Save,
@@ -272,9 +272,39 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
     return () => input.removeEventListener("wheel", onWheel);
   }, [bpm, hasSong, onBpmChange, onPlayRateChange, playRate, rateActive]);
 
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const row1Ref = useRef<HTMLDivElement>(null);
+  const row2Ref = useRef<HTMLDivElement>(null);
+
+  // Dynamically measure each toolbar row and pick the minimum collapse level that fits the active language.
+  useLayoutEffect(() => {
+    const measure = () => {
+      const r1 = row1Ref.current;
+      if (r1) {
+        for (let level = 0; level <= 4; level++) {
+          r1.dataset.collapse = String(level);
+          if (r1.scrollWidth <= r1.clientWidth + 1) break;
+        }
+      }
+      const r2 = row2Ref.current;
+      if (r2) {
+        for (let level = 0; level <= 2; level++) {
+          r2.dataset.collapse = String(level);
+          if (r2.scrollWidth <= r2.clientWidth + 1) break;
+        }
+      }
+    };
+    measure();
+    const el = toolbarRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [lang, hasSong, hasAudio, availableKitStems.length, selectedKitStems.length, canUndo, canRedo, bgmStem]);
+
   return (
-    <div className="wb-editor-toolbar">
-      <div className="wb-toolbar-row wb-toolbar-transport-row">
+    <div ref={toolbarRef} className="wb-editor-toolbar">
+      <div ref={row1Ref} className="wb-toolbar-row wb-toolbar-transport-row" data-collapse="0">
         {/* Leading controls may wrap; the transport capsule stays pinned to this row's trailing edge. */}
         <div className="wb-toolbar-lead">
         <div className="wb-toolbar-group wb-toolbar-cluster">
@@ -679,7 +709,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
         </div>
       </div>
 
-      <div className="wb-toolbar-row wb-action-ribbon">
+      <div ref={row2Ref} className="wb-toolbar-row wb-action-ribbon" data-collapse="0">
         <div className="wb-segmented-bar">
           <Button
             id="barNotationBtn"
@@ -749,10 +779,14 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
             variant="ghost"
             size="sm"
             disabled={!hasSong}
-            title={tr(lang, "performancePrint")}
+            title={tPair(
+              lang,
+              "演奏 / 动态鼓谱 / 录视频 / 打印 PDF",
+              "Perform / Dynamic score / Record video / Print PDF",
+            )}
             onClick={onOpenPerformance}
           >
-            <Printer size={12} aria-hidden="true" />
+            <MonitorPlay size={12} aria-hidden="true" />
             <span className="wb-btn-label">{tr(lang, "performancePrint")}</span>
           </Button>
           {onOpenPractice && <Button id="practiceBtn" size="sm" variant="toggle" disabled={!hasSong}

@@ -3665,9 +3665,42 @@ async def rename_song(req: Request):
     d = await req.json()
     old = _resolve_song_name(d.get("old"))
     new = valid_name(str(d.get("new") or ""))
+    has_author = "author" in d
+    new_author = str(d.get("author") or "").strip()[:120] if has_author else ""
     if not old or not new:
         return JSONResponse({"ok": False, "error": "名称不合法"}, status_code=400)
+
+    def _apply_author_metadata(target_name):
+        if not has_author:
+            return
+        import json as _json
+        sdir = song_dir(target_name)
+        mpath = sdir / "omr_manifest.json"
+        if mpath.exists():
+            try:
+                mdata = _json.loads(mpath.read_text(encoding="utf-8"))
+                if new_author:
+                    mdata["author"] = new_author
+                else:
+                    mdata.pop("author", None)
+                mdata["updatedAt"] = int(time.time() * 1000)
+                mpath.write_text(_json.dumps(mdata, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:  # noqa: BLE001
+                pass
+        for fname in ("annotated_grid.json", "omr_grid.json"):
+            fpath = sdir / fname
+            if fpath.exists():
+                try:
+                    adata = _json.loads(fpath.read_text(encoding="utf-8"))
+                    adata["author"] = new_author or "Drumaio"
+                    fpath.write_text(_json.dumps(adata, ensure_ascii=False, indent=2), encoding="utf-8")
+                except Exception:  # noqa: BLE001
+                    pass
+
     if old == new:
+        if has_author:
+            _apply_author_metadata(old)
+            return {"ok": True, "new": new, "author": new_author or None}
         return {"ok": True, "new": new}
     with LOCK:
         if JOBS.get(old, {}).get("pct", 100) < 100:
@@ -3747,8 +3780,12 @@ async def rename_song(req: Request):
                         encoding="utf-8")
             except Exception:  # noqa: BLE001
                 pass
+        _apply_author_metadata(new)
         _drop_job(old)
-    return {"ok": not errors, "new": new, "moved": moved, "errors": errors}
+    out = {"ok": not errors, "new": new, "moved": moved, "errors": errors}
+    if has_author:
+        out["author"] = new_author or None
+    return out
 
 
 @app.post("/api/delete-annotated")

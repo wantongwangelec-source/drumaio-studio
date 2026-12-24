@@ -37,14 +37,18 @@ export function PerformanceScoreHeader({ song, legend, lang, onMetadataChange }:
     if (legendHost.current) renderScoreLegend(legendHost.current, legend, SCORE_LEGEND_WIDTH, SCORE_LEGEND_HEIGHT);
   }, [legend]);
   const title = song.scoreTitle || song.name;
-  const author = song.author || "Drumaio";
+  const hasCustomAuthor = Boolean(song.author && song.author.trim() && song.author.trim() !== "Drumaio");
+  const authorInSubtitle = !song.subtitle && hasCustomAuthor;
+  const subtitleText = authorInSubtitle ? song.author : song.subtitle;
+  const subtitleField: ScoreMetadataField = authorInSubtitle ? "author" : "subtitle";
+  const rightCornerAuthor = authorInSubtitle ? "Drumaio" : (song.author || "Drumaio");
   return <header className="wb-score-header">
     <h1>{onMetadataChange
       ? <ScoreMetadataInput name={tPair(lang, "谱面标题", "Score title")} field="scoreTitle" value={title} onChange={onMetadataChange} />
       : title}</h1>
     <p className="wb-score-subtitle">{onMetadataChange
-      ? <ScoreMetadataInput name={tPair(lang, "副标题", "Subtitle")} field="subtitle" value={song.subtitle} onChange={onMetadataChange} />
-      : song.subtitle}</p>
+      ? <ScoreMetadataInput name={authorInSubtitle ? tPair(lang, "作者", "Author") : tPair(lang, "副标题", "Subtitle")} field={subtitleField} value={subtitleText} onChange={onMetadataChange} />
+      : subtitleText}</p>
     <div className="wb-score-meta">
       <span className="wb-score-tempo">
         <span>♩</span> = {song.bpm}
@@ -57,8 +61,8 @@ export function PerformanceScoreHeader({ song, legend, lang, onMetadataChange }:
         </div>
       </div>}
       <span className="wb-score-author">{onMetadataChange
-        ? <ScoreMetadataInput name={tPair(lang, "作者", "Author")} field="author" value={author} onChange={onMetadataChange} />
-        : author}</span>
+        ? <ScoreMetadataInput name={tPair(lang, "署名", "Credit")} field="author" value={rightCornerAuthor} onChange={onMetadataChange} />
+        : rightCornerAuthor}</span>
     </div>
   </header>;
 }

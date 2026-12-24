@@ -159,8 +159,12 @@ export async function recordScoreVideo(options: {
         painter.font = `${SCORE_WIDTH * 0.041}px ${SERIF}`;
         painter.fillText(song.scoreTitle || song.name, WIDTH / 2, SCORE_WIDTH * 0.105 - camera, SCORE_WIDTH);
         painter.fillStyle = "#6e6b62";
-        painter.font = `${SCORE_WIDTH * 0.015}px system-ui, sans-serif`;
-        if (song.subtitle) painter.fillText(song.subtitle, WIDTH / 2, SCORE_WIDTH * 0.145 - camera, SCORE_WIDTH);
+        painter.font = `400 ${SCORE_WIDTH * 0.015}px ${SERIF}`;
+        const hasCustomAuthor = Boolean(song.author && song.author.trim() && song.author.trim() !== "Drumaio");
+        const authorInSubtitle = !song.subtitle && hasCustomAuthor;
+        const subtitleText = authorInSubtitle ? song.author : song.subtitle;
+        const rightCornerAuthor = authorInSubtitle ? "Drumaio" : (song.author || "Drumaio");
+        if (subtitleText) painter.fillText(subtitleText, WIDTH / 2, SCORE_WIDTH * 0.145 - camera, SCORE_WIDTH);
         if (legendImage) {
           const legendX = (WIDTH - legendWidth) / 2;
           painter.drawImage(legendImage, legendX, metaBaseline - legendHeight - legendLabelSize - 6 - camera, legendWidth, legendHeight);
@@ -179,7 +183,8 @@ export async function recordScoreVideo(options: {
         painter.font = `600 ${metaSize}px ${SERIF}`;
         painter.fillText(`= ${song.bpm}`, LEFT + clefWidth + metaSize * 0.18, metaBaseline - camera);
         painter.textAlign = "right";
-        painter.fillText(song.author || "Drumaio", WIDTH - LEFT, metaBaseline - camera, (SCORE_WIDTH - legendWidth) / 2);
+        painter.fillStyle = "#6e6b62";
+        painter.fillText(rightCornerAuthor, WIDTH - LEFT, metaBaseline - camera, (SCORE_WIDTH - legendWidth) / 2);
       }
       const first = Math.max(0, Math.floor((camera - rowTop) / ROW_HEIGHT));
       for (let ri = first; ri < systems.length; ri++) {

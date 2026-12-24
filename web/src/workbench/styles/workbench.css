@@ -606,8 +606,9 @@ button.wb-brand-title:hover:not(:disabled) {
 }
 
 .wb-song-item {
-  min-height: 46px;
-  padding: 6px 10px;
+  height: 58px;
+  min-height: 58px;
+  padding: 7px 10px;
   border-radius: 8px;
   background: transparent;
   border: 1px solid transparent;
@@ -616,7 +617,7 @@ button.wb-brand-title:hover:not(:disabled) {
   flex-direction: column;
   justify-content: center;
   align-items: stretch;
-  gap: 2px;
+  gap: 4px;
   box-sizing: border-box;
   flex-shrink: 0;
   min-width: 0;
@@ -625,13 +626,47 @@ button.wb-brand-title:hover:not(:disabled) {
 }
 
 .wb-song-author {
+  height: 18px;
+  min-height: 18px;
   font-size: 11px;
   color: var(--color-text-dim);
-  line-height: 1.35;
+  line-height: 18px;
   padding-right: 22px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.wb-song-rename-author-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 18px;
+  min-height: 18px;
+  min-width: 0;
+}
+
+.wb-song-rename-author-input {
+  box-sizing: border-box;
+  flex: 1 1 0%;
+  min-width: 0;
+  width: 0;
+  height: 18px;
+  min-height: 18px;
+  margin-left: -4px;
+  padding: 0 3px;
+  border-radius: 4px;
+  border: 1px solid var(--ui-border-subtle);
+  background: var(--ui-surface-elevated);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--color-text-dim);
+  box-shadow: none;
+}
+
+.wb-song-rename-author-input:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--color-primary) 65%, transparent);
 }
 
 .wb-song-item:hover {
@@ -680,8 +715,8 @@ button.wb-brand-title:hover:not(:disabled) {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  height: 24px;
-  min-height: 24px;
+  height: 22px;
+  min-height: 22px;
   min-width: 0;
 }
 
@@ -692,7 +727,7 @@ button.wb-brand-title:hover:not(:disabled) {
   flex: 1 1 0%;
   min-width: 0;
   width: 100%;
-  height: 24px;
+  height: 22px;
   overflow: visible;
 }
 
@@ -701,18 +736,29 @@ button.wb-brand-title:hover:not(:disabled) {
   flex: 1 1 0%;
   min-width: 0;
   width: 0;
-  height: 24px;
-  min-height: 24px;
-  padding: 0 6px;
-  font-size: 12px;
-  line-height: 22px;
+  height: 22px;
+  min-height: 22px;
+  margin-left: -4px;
+  padding: 0 3px;
+  border-radius: 4px;
+  border: 1px solid var(--ui-border-strong, var(--color-border));
+  background: var(--ui-surface-elevated);
+  font-weight: 600;
+  font-size: 12.5px;
+  line-height: 20px;
+  box-shadow: none;
+}
+
+.wb-song-rename-input:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--color-primary) 70%, transparent);
 }
 
 .wb-song-rename-btn {
-  width: 22px;
-  min-width: 22px;
-  height: 22px;
-  min-height: 22px;
+  width: 20px;
+  min-width: 20px;
+  height: 20px;
+  min-height: 20px;
   padding: 0;
   flex-shrink: 0;
 }
@@ -841,8 +887,8 @@ button.wb-brand-title:hover:not(:disabled) {
 .wb-action-ribbon {
   background: var(--ui-surface-muted);
   border-top: 1px solid var(--ui-border-subtle);
-  padding: 5px 14px;
-  gap: 4px;
+  padding: 5px 10px;
+  gap: 3px;
   flex-wrap: nowrap;
 }
 
@@ -893,47 +939,60 @@ button.wb-brand-title:hover:not(:disabled) {
   flex-shrink: 0;
 }
 
-@container wb-toolbar (max-width: 1620px) {
-  .wb-toolbar-lead #autoBpm .wb-btn-label,
-  .wb-toolbar-lead #applyBpmAll .wb-btn-label,
-  .wb-toolbar-follow .wb-btn-label {
-    display: none;
-  }
+/* Dynamic overflow-driven collapse levels measured by EditorToolbar ResizeObserver */
+.wb-toolbar-transport-row[data-collapse="1"] .wb-toolbar-lead #autoBpm .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="1"] .wb-toolbar-lead #applyBpmAll .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="1"] .wb-toolbar-follow .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="2"] .wb-toolbar-lead #autoBpm .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="2"] .wb-toolbar-lead #applyBpmAll .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="2"] .wb-toolbar-follow .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="3"] .wb-toolbar-lead #autoBpm .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="3"] .wb-toolbar-lead #applyBpmAll .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="3"] .wb-toolbar-follow .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="4"] .wb-toolbar-lead #autoBpm .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="4"] .wb-toolbar-lead #applyBpmAll .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="4"] .wb-toolbar-follow .wb-btn-label {
+  display: none;
 }
 
-@container wb-toolbar (max-width: 1300px) {
-  .wb-toolbar-lead #barlineShiftBtn .wb-btn-label,
-  .wb-toolbar-lead #removeBgmDrumsBtn .wb-btn-label,
-  .wb-toolbar-lead #countInToggleBtn .wb-btn-label,
-  .wb-toolbar-lead #metronomeToggleBtn .wb-btn-label {
-    display: none;
-  }
+.wb-toolbar-transport-row[data-collapse="2"] .wb-toolbar-lead #barlineShiftBtn .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="2"] .wb-toolbar-lead #removeBgmDrumsBtn .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="2"] .wb-toolbar-lead #countInToggleBtn .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="2"] .wb-toolbar-lead #metronomeToggleBtn .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="3"] .wb-toolbar-lead #barlineShiftBtn .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="3"] .wb-toolbar-lead #removeBgmDrumsBtn .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="3"] .wb-toolbar-lead #countInToggleBtn .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="3"] .wb-toolbar-lead #metronomeToggleBtn .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="4"] .wb-toolbar-lead #barlineShiftBtn .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="4"] .wb-toolbar-lead #removeBgmDrumsBtn .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="4"] .wb-toolbar-lead #countInToggleBtn .wb-btn-label,
+.wb-toolbar-transport-row[data-collapse="4"] .wb-toolbar-lead #metronomeToggleBtn .wb-btn-label {
+  display: none;
 }
 
-@container wb-toolbar (max-width: 1240px) {
-  .wb-action-ribbon #undoEdit .wb-btn-label,
-  .wb-action-ribbon #redoEdit .wb-btn-label {
-    display: none;
-  }
+.wb-toolbar-transport-row[data-collapse="3"] .wb-toolbar-lead .wb-vol-pct,
+.wb-toolbar-transport-row[data-collapse="4"] .wb-toolbar-lead .wb-vol-pct {
+  display: none;
 }
 
-@container wb-toolbar (max-width: 1200px) {
-  .wb-toolbar-lead .wb-vol-pct {
-    display: none;
-  }
+.wb-toolbar-transport-row[data-collapse="4"] .wb-toolbar-lead .wb-field-label {
+  display: none;
 }
 
-@container wb-toolbar (max-width: 1120px) {
-  .wb-action-ribbon .wb-btn-label {
-    display: none;
-  }
-  .wb-action-ribbon .ui-btn-sm,
-  .wb-action-ribbon .ui-btn-toggle {
-    padding: 0 7px;
-  }
-  .wb-toolbar-lead .wb-field-label {
-    display: none;
-  }
+.wb-action-ribbon[data-collapse="1"] #undoEdit .wb-btn-label,
+.wb-action-ribbon[data-collapse="1"] #redoEdit .wb-btn-label,
+.wb-action-ribbon[data-collapse="2"] #undoEdit .wb-btn-label,
+.wb-action-ribbon[data-collapse="2"] #redoEdit .wb-btn-label {
+  display: none;
+}
+
+.wb-action-ribbon[data-collapse="2"] .wb-btn-label {
+  display: none;
+}
+
+.wb-action-ribbon[data-collapse="2"] .ui-btn-sm,
+.wb-action-ribbon[data-collapse="2"] .ui-btn-toggle {
+  padding: 0 7px;
 }
 
 @container wb-toolbar (max-width: 1040px) {
@@ -2393,7 +2452,7 @@ button.wb-brand-title:hover:not(:disabled) {
   min-height: 1.35em;
   margin: 10px 0 0;
   color: #6e6b62;
-  font: 17px/1.35 system-ui, sans-serif;
+  font: 400 17px/1.35 Georgia, "Times New Roman", "Noto Serif SC", serif;
 }
 
 .wb-score-metadata-input {
@@ -2485,6 +2544,7 @@ button.wb-brand-title:hover:not(:disabled) {
 .wb-score-author {
   grid-column: 3;
   text-align: right;
+  color: #6e6b62;
   overflow-wrap: anywhere;
 }
 
@@ -4458,8 +4518,9 @@ button.wb-brand-title:hover:not(:disabled) {
 
 /* Unified Settings Modal & Curated Drum Kit Panel */
 .ui-dialog-popup.wb-settings-modal {
-  width: min(680px, 92vw);
-  height: min(640px, 84vh);
+  width: min(760px, 94vw);
+  height: min(760px, 90vh);
+  max-height: 90vh;
 }
 
 .ui-dialog-popup.wb-settings-modal .ui-dialog-body {
@@ -4481,8 +4542,9 @@ button.wb-brand-title:hover:not(:disabled) {
   display: flex;
   flex-direction: row;
   align-items: center;
+  justify-content: flex-start;
   gap: 4px;
-  padding: 8px 16px;
+  padding: 8px 20px;
   background: var(--ui-surface-muted);
   border-bottom: 1px solid var(--ui-border-subtle);
   overflow-x: auto;
@@ -4491,12 +4553,14 @@ button.wb-brand-title:hover:not(:disabled) {
 
 .wb-settings-nav .ui-btn {
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
+  flex: 0 0 auto;
   width: auto;
-  height: 32px;
-  min-height: 32px;
-  padding: 0 12px;
-  flex-shrink: 0;
+  min-width: 0;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 9px;
+  font-size: 12.5px;
   white-space: nowrap;
 }
 

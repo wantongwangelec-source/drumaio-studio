@@ -615,11 +615,17 @@ export const studioApi = {
     return parseJson(res);
   },
 
-  async renameSong(oldName: string, newName: string): Promise<{ ok: boolean; new: string }> {
+  async renameSong(
+    oldName: string,
+    newName: string,
+    author?: string,
+  ): Promise<{ ok: boolean; new: string; author?: string | null }> {
+    const payload: Record<string, string> = { old: oldName, new: newName };
+    if (author !== undefined) payload.author = author;
     const res = await fetch("/api/rename", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ old: oldName, new: newName }),
+      body: JSON.stringify(payload),
     });
     return parseJson(res);
   },

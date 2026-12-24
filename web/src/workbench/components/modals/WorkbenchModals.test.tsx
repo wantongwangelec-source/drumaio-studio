@@ -8,7 +8,7 @@ import * as performanceRecording from "../../audio/performanceRecording";
 import { CELL_GHOST_SECOND_32 } from "../../../drummer-shared/types/pattern";
 import type { UpdateState } from "../../api/desktopBridge";
 import { AIImportModal, AISettingsModal, DrumSoundsPanel, FullScoreModal, PerformanceModal, ScoreInfoModal, SettingsModal, UpdateModal } from "./WorkbenchModals";
-import { PerformanceScoreSystem } from "./PerformanceScore";
+import { PerformanceScoreHeader, PerformanceScoreSystem } from "./PerformanceScore";
 import { PracticeModal } from "./PracticeModal";
 import { BackingOffsetModal } from "./BackingOffsetModal";
 import type { SongPayload } from "../../api/client";
@@ -107,16 +107,23 @@ it("uses the legacy score header, cursor and numbering, and follows workbench sp
   const marker = document.querySelector(".wb-print-system .vf-open-hihat-marker");
   expect(Number(marker?.getAttribute("cy"))).toBeGreaterThan(3);
   fireEvent.click(button("Drum legend"));
-  expect(screen.getByText("底鼓")).toBeVisible();
-  fireEvent.click(button("EN"));
+  // Drum legend follows the configured app language (lang="en") with no separate ZH/EN toggle.
+  expect(screen.queryByRole("button", { name: "中文" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "EN" })).not.toBeInTheDocument();
   expect(screen.getByText("Kick")).toBeVisible();
   expect(document.querySelector(".wb-score-legend .vf-open-hihat-marker")).toBeInTheDocument();
   fireEvent.click(button("PDF pages"));
   expect(screen.getByText("Kick")).toBeVisible();
   expect(document.querySelector(".wb-print-page")).toBeInTheDocument();
   expect(document.querySelector(".wb-performance-cursor")).not.toBeInTheDocument();
-  expect(localStorage.getItem("studio.scoreLegendLang")).toBe("en");
   localStorage.clear();
+});
+
+it("places a custom author in the subtitle slot and keeps Drumaio as the default right-corner credit", () => {
+  const song = { ...performanceSong(4), subtitle: "", author: "ONE OK ROCK" };
+  render(<PerformanceScoreHeader song={song} legend={[]} lang="en" />);
+  expect(screen.getByText("ONE OK ROCK")).toHaveClass("wb-score-subtitle");
+  expect(screen.getByText("Drumaio")).toHaveClass("wb-score-author");
 });
 
 it("allows freer optical natural spacing between sparse and dense bars without expanding an early short row", () => {

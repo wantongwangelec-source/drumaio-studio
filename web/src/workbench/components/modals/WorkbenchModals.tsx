@@ -1894,8 +1894,8 @@ export const SettingsModal: React.FC<{
   const navItems: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
     { id: "general", label: tPair(lang, "常规与外观", "General"), icon: <Palette size={14} aria-hidden="true" /> },
     { id: "sounds", label: tPair(lang, "鼓件音色", "Drum Kits"), icon: <Volume2 size={14} aria-hidden="true" /> },
-    { id: "ai", label: tPair(lang, "AI 设置", "AI Settings"), icon: <Cpu size={14} aria-hidden="true" /> },
-    { id: "backup", label: tPair(lang, "曲库备份", "Library Backup"), icon: <Archive size={14} aria-hidden="true" /> },
+    { id: "ai", label: tPair(lang, "AI 设置", "AI"), icon: <Cpu size={14} aria-hidden="true" /> },
+    { id: "backup", label: tPair(lang, "曲库备份", "Backup"), icon: <Archive size={14} aria-hidden="true" /> },
     { id: "updates", label: tPair(lang, "软件更新", "Updates"), icon: <RefreshCw size={14} aria-hidden="true" /> },
     { id: "diagnostics", label: tPair(lang, "诊断与日志", "Diagnostics"), icon: <FileText size={14} aria-hidden="true" /> },
   ];

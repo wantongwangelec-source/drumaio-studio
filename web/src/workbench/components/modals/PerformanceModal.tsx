@@ -41,7 +41,6 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
 }) {
   const [mode, setMode] = useState<"score" | "pdf">("score");
   const [legendOn, setLegendOn] = useState(() => localStorage.getItem("studio.scoreLegend") === "1");
-  const [legendLang, setLegendLang] = useState<Lang>(() => localStorage.getItem("studio.scoreLegendLang") === "en" ? "en" : "zh");
   const [orientation, setOrientation] = useState<PrintOrientation>(() => localStorage.getItem("studio.pdfOrientation") === "portrait" ? "portrait" : "landscape");
   const [autoLayout, setAutoLayout] = useState<boolean>(() => {
     const saved = localStorage.getItem("studio.scoreAutoLayout");
@@ -94,7 +93,7 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
     [song, autoLayout, wideThirtySeconds, showBarBpm],
   );
   const pages = useMemo(() => paginateScore(systems, orientation), [systems, orientation]);
-  const legend = useMemo(() => legendOn ? scoreLegendEntries(song, legendLang) : [], [song, legendOn, legendLang]);
+  const legend = useMemo(() => legendOn ? scoreLegendEntries(song, lang) : [], [song, legendOn, lang]);
   const cells = useMemo(() => barCellCounts(song), [song]);
   const starts = useMemo(() => computeBarStarts(song.total, song.bpm, song.barBpm, song.ts, cells), [song, cells]);
   const playing = Boolean(playback?.playing);
@@ -216,17 +215,11 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
       </div>
       <Separator orientation="vertical" />
 
-      <div className="wb-toolbar-group wb-performance-legend-group" role="group" aria-label={tPair(lang, "鼓件符号说明", "Legend language and visibility")}>
+      <div className="wb-toolbar-group wb-performance-legend-group" role="group" aria-label={tPair(lang, "鼓件符号说明", "Drum legend")}>
         <Button size="sm" variant="toggle" active={legendOn} aria-pressed={legendOn} disabled={recording}
           onClick={() => { setLegendOn(!legendOn); localStorage.setItem("studio.scoreLegend", legendOn ? "0" : "1"); }}>
           <span>{tPair(lang, "符号说明", "Drum legend")}</span>
         </Button>
-        <div className="wb-segmented-bar">
-          <Button size="sm" variant="toggle" active={legendLang === "zh"} aria-pressed={legendLang === "zh"} disabled={recording}
-            onClick={() => { setLegendLang("zh"); localStorage.setItem("studio.scoreLegendLang", "zh"); }}>中文</Button>
-          <Button size="sm" variant="toggle" active={legendLang === "en"} aria-pressed={legendLang === "en"} disabled={recording}
-            onClick={() => { setLegendLang("en"); localStorage.setItem("studio.scoreLegendLang", "en"); }}>EN</Button>
-        </div>
       </div>
 
       {onSystemBreakChange && song.total > 0 && <>

@@ -2850,7 +2850,7 @@ describe("Home hub, header trimming & export split button", () => {
     expect(settingsPopup).toBeInTheDocument();
     expect(settingsPopup).not.toHaveClass("wide");
     expect(settingsPopup).toHaveClass("wb-settings-modal");
-    expect(cssRule(".ui-dialog-popup.wb-settings-modal")).toMatch(/height:\s*min\(640px,\s*84vh\)/);
+    expect(cssRule(".ui-dialog-popup.wb-settings-modal")).toMatch(/height:\s*min\(760px,\s*90vh\)/);
     expect(cssRule(".ui-dialog-popup.wb-settings-modal .ui-dialog-body")).toMatch(/overflow:\s*hidden/);
     expect(cssRule(".ui-dialog-popup.wb-settings-modal .ui-dialog-body")).toMatch(/min-height:\s*0/);
     expect(cssRule(".wb-settings-layout")).toMatch(/flex-direction:\s*column/);

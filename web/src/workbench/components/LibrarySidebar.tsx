@@ -29,7 +29,7 @@ export interface LibrarySidebarProps {
   onToggleCollapse: () => void;
   onSelectSong: (name: string) => void;
   onProcessSong?: (name: string, step: number, route: "auto" | "omr" | "adt") => Promise<void>;
-  onRenameSong: (oldName: string, newName: string) => Promise<void>;
+  onRenameSong: (oldName: string, newName: string, author?: string) => Promise<void>;
   onDeleteSong?: (name: string) => Promise<void>;
   onRestoreOriginal?: (name: string) => Promise<void>;
   renameTarget?: string | null;
@@ -54,6 +54,7 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
   const [sortMode, setSortMode] = useState<LibrarySortMode>(readInitialSort);
   const [renamingOf, setRenamingOf] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const [renameAuthorDraft, setRenameAuthorDraft] = useState("");
 
   const changeSort = (next: LibrarySortMode) => {
     setSortMode(next);
@@ -107,16 +108,20 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
 
   useEffect(() => {
     if (!renameTarget) return;
+    const found = songs.find((s) => s.name === renameTarget);
     setRenamingOf(renameTarget);
     setRenameDraft(renameTarget);
+    setRenameAuthorDraft(found?.author || "");
     onRenameHandled?.();
-  }, [onRenameHandled, renameTarget]);
+  }, [onRenameHandled, renameTarget, songs]);
 
-  const commitRename = async (oldName: string) => {
-    const next = renameDraft.trim();
+  const commitRename = async (item: LibrarySongItem) => {
+    const nextName = renameDraft.trim() || item.name;
+    const nextAuthor = renameAuthorDraft.trim();
+    const prevAuthor = (item.author || "").trim();
     setRenamingOf(null);
-    if (!next || next === oldName) return;
-    await onRenameSong(oldName, next);
+    if (nextName === item.name && nextAuthor === prevAuthor) return;
+    await onRenameSong(item.name, nextName, nextAuthor);
   };
 
   return (
@@ -240,10 +245,11 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
                         type="text"
                         uiSize="sm"
                         autoFocus
+                        aria-label={tPair(lang, "歌曲名称", "Song title")}
                         value={renameDraft}
                         onChange={(e) => setRenameDraft(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === "Enter") void commitRename(item.name);
+                          if (e.key === "Enter") void commitRename(item);
                           if (e.key === "Escape") setRenamingOf(null);
                         }}
                       />
@@ -252,7 +258,7 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
                         variant="primary"
                         className="wb-song-rename-btn"
                         aria-label={tPair(lang, "确认重命名", "Confirm rename")}
-                        onClick={() => void commitRename(item.name)}
+                        onClick={() => void commitRename(item)}
                       >
                         <Check size={12} aria-hidden="true" />
                       </Button>
@@ -290,9 +296,28 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
                     </>
                   )}
                 </div>
-                {!isRenaming && item.author && (
-                  <div className="wb-song-author" title={item.author}>
-                    {item.author}
+                {isRenaming ? (
+                  <div
+                    className="wb-song-rename-author-row"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <Input
+                      className="wb-song-rename-author-input"
+                      type="text"
+                      uiSize="sm"
+                      aria-label={tPair(lang, "作者", "Author")}
+                      placeholder={tPair(lang, "作者（可选）", "Author (optional)")}
+                      value={renameAuthorDraft}
+                      onChange={(e) => setRenameAuthorDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void commitRename(item);
+                        if (e.key === "Escape") setRenamingOf(null);
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <div className="wb-song-author" title={item.author || undefined}>
+                    {item.author || ""}
                   </div>
                 )}
               </div>

@@ -1387,3 +1387,36 @@ def test_run_audio_fetch_uses_direct_then_public_search_fallback_for_drm_and_gat
     assert seen_targets[1][1] is True and seen_targets[1][0].startswith("ytsearch1:")
     assert st2.audio_mp3("晴天").read_bytes() == b"MP3-DATA"
     assert len(st2.adt_calls) == 1
+
+
+def test_rename_song_updates_author_with_or_without_name_change(media):
+    name = "AuthorEditSong"
+    folder = studio.song_dir(name)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "annotated_grid.json").write_text(
+        json.dumps({"scoreTitle": name, "author": "Drumaio", "grid": [], "total": 1}),
+        encoding="utf-8",
+    )
+    (folder / "omr_manifest.json").write_text(
+        json.dumps({"scoreTitle": name, "author": "OldArtist"}),
+        encoding="utf-8",
+    )
+
+    # 1) Author-only update when old == new
+    r1 = media.post("/api/rename", json={"old": name, "new": name, "author": "NewArtist"})
+    assert r1.status_code == 200
+    assert r1.json()["ok"] is True
+    assert r1.json()["author"] == "NewArtist"
+    assert json.loads((folder / "annotated_grid.json").read_text(encoding="utf-8"))["author"] == "NewArtist"
+    assert json.loads((folder / "omr_manifest.json").read_text(encoding="utf-8"))["author"] == "NewArtist"
+
+    # 2) Rename both name and author together
+    new_name = "AuthorRenamedSong"
+    r2 = media.post("/api/rename", json={"old": name, "new": new_name, "author": "FinalArtist"})
+    assert r2.status_code == 200
+    assert r2.json()["ok"] is True
+    assert r2.json()["new"] == new_name
+    assert r2.json()["author"] == "FinalArtist"
+    new_folder = studio.song_dir(new_name)
+    assert json.loads((new_folder / "annotated_grid.json").read_text(encoding="utf-8"))["author"] == "FinalArtist"
+    assert json.loads((new_folder / "omr_manifest.json").read_text(encoding="utf-8"))["author"] == "FinalArtist"
