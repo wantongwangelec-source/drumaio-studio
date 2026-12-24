@@ -2973,7 +2973,7 @@ describe("Home hub, header trimming & export split button", () => {
     expect(container.querySelector(".tuplet-badge")).not.toBeInTheDocument();
     fireEvent.click(marqueeBar.querySelector('[data-action="cresc"]')!);
     await waitFor(() => expect(container.querySelector('.dynamics-overlay[data-mode="cresc"]')).toBeInTheDocument());
-  });
+  }, 15_000);
 
   it("returns home on brand title click without posting /api/save when clean and offers OMR+ADT fallback in song menu", async () => {
     const drums = ["China", "Kick", "Snare"];

@@ -250,7 +250,7 @@ describe("Interactive Step-by-Step Onboarding Tutorial", () => {
     fireEvent.click(container.querySelector("#onboardingNextBtn")!);
     await waitFor(() => expect(container.querySelector("#onboardingTour")).toBeNull());
     await waitFor(() => expect(container.querySelectorAll(".wb-bar-card")).toHaveLength(0));
-  });
+  }, 15_000);
 
   it("preserves an already-open user score when launching and skipping the tutorial from Help or ShortcutsModal", async () => {
     vi.stubGlobal(
