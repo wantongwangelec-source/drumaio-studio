@@ -274,16 +274,22 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
 
   const toolbarRef = useRef<HTMLDivElement>(null);
   const row1Ref = useRef<HTMLDivElement>(null);
+  const row1LeadRef = useRef<HTMLDivElement>(null);
   const row2Ref = useRef<HTMLDivElement>(null);
 
   // Dynamically measure each toolbar row and pick the minimum collapse level that fits the active language.
+  // Row 1 must also check .wb-toolbar-lead directly because its overflow-x: auto absorbs horizontal overflow
+  // inside the flex item so row1.scrollWidth never exceeds row1.clientWidth.
   useLayoutEffect(() => {
     const measure = () => {
       const r1 = row1Ref.current;
+      const lead1 = row1LeadRef.current;
       if (r1) {
         for (let level = 0; level <= 4; level++) {
           r1.dataset.collapse = String(level);
-          if (r1.scrollWidth <= r1.clientWidth + 1) break;
+          const rowFits = r1.scrollWidth <= r1.clientWidth + 1;
+          const leadFits = !lead1 || lead1.scrollWidth <= lead1.clientWidth + 1;
+          if (rowFits && leadFits) break;
         }
       }
       const r2 = row2Ref.current;
@@ -300,13 +306,13 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [lang, hasSong, hasAudio, availableKitStems.length, selectedKitStems.length, canUndo, canRedo, bgmStem]);
+  }, [lang, hasSong, hasAudio, grooveFeel, availableKitStems.length, selectedKitStems.length, canUndo, canRedo, bgmStem, separatingNoDrums]);
 
   return (
     <div ref={toolbarRef} className="wb-editor-toolbar">
       <div ref={row1Ref} className="wb-toolbar-row wb-toolbar-transport-row" data-collapse="0">
         {/* Leading controls may wrap; the transport capsule stays pinned to this row's trailing edge. */}
-        <div className="wb-toolbar-lead">
+        <div ref={row1LeadRef} className="wb-toolbar-lead">
         <div className="wb-toolbar-group wb-toolbar-cluster">
           <MeterPopover
             lang={lang}

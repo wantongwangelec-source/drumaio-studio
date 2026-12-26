@@ -1242,6 +1242,35 @@ describe("Narrow-viewport chrome alignment with Drummer header & transport", () 
     expect(children[children.length - 1]).toHaveAttribute("data-toolbar-id", "transport");
   });
 
+  it("collapses row 1 labels when .wb-toolbar-lead overflows even though the outer row does not", () => {
+    const { container, rerenderToolbar } = renderToolbar({ lang: "zh" });
+    const row1 = container.querySelector(".wb-toolbar-transport-row") as HTMLElement;
+    const lead1 = row1.querySelector(".wb-toolbar-lead") as HTMLElement;
+
+    // Outer row never reports overflow because .wb-toolbar-lead has overflow-x: auto; flex: 1 1 0; min-width: 0.
+    Object.defineProperty(row1, "clientWidth", { configurable: true, get: () => 1000 });
+    Object.defineProperty(row1, "scrollWidth", { configurable: true, get: () => 1000 });
+
+    let currentLang = "en";
+    const leadWidthsByCollapse: Record<string, Record<string, number>> = {
+      zh: { "0": 880, "1": 800, "2": 700, "3": 660, "4": 620 },
+      en: { "0": 1150, "1": 980, "2": 860, "3": 800, "4": 740 },
+    };
+    Object.defineProperty(lead1, "clientWidth", { configurable: true, get: () => 900 });
+    Object.defineProperty(lead1, "scrollWidth", {
+      configurable: true,
+      get: () => leadWidthsByCollapse[currentLang][row1.dataset.collapse ?? "0"] ?? 900,
+    });
+
+    currentLang = "en";
+    rerenderToolbar({ lang: "en" });
+    expect(row1.dataset.collapse).toBe("2");
+
+    currentLang = "zh";
+    rerenderToolbar({ lang: "zh" });
+    expect(row1.dataset.collapse).toBe("0");
+  });
+
   it("cycles both volume readouts through Drummer presets and omits the redundant Shuffle badge", () => {
     const onDrumVolChange = vi.fn();
     const onBgmVolChange = vi.fn();
