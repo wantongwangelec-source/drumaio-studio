@@ -657,7 +657,7 @@ def _editor_bar_bpm(pattern):
     out = {}
     for key, value in (pattern.get("barBpmOverrides") or {}).items():
         try:
-            out[str(int(key) + 1)] = int(round(float(value)))
+            out[str(int(key) + 1)] = _round_bpm(value)
         except (TypeError, ValueError):
             continue
     return out
@@ -749,11 +749,15 @@ def run_adt_pipeline(name, audio_path, trim_to_drums=None, ctrl=None):
         # decimal BPM on every bar.
         bar_bpm = _editor_bar_bpm(pat)
         groove_feel = _normalize_groove_feel(pat.get("grooveFeel"))
+        review = (payload.get("_meta") or {}).get("review") or {}
         grid_payload = {
             "grid": _pad_grid_to_drums(pat["grid"]), "total": int(pat["bars"]), "drums": DRUMS,
             "source": "adt", "copiedBars": {}, "misalignedRows": [],
-            "warnings": [],
-            **({"barBpm": bar_bpm} if bar_bpm else {}),
+            "warnings": [f"ADT {label} {review[key]}" for key, label in
+                         (("timing", "timing"), ("hats", "hi-hat")) if review.get(key)],
+            "timeSignature": pat.get("timeSignature", [4, 4]),
+            **({"barTuplets": pat["barTuplets"]} if pat.get("barTuplets") else {}),
+            **({"barBpm": bar_bpm, "barBpmMode": "section-aligned"} if bar_bpm else {}),
             **({"grooveFeel": groove_feel} if groove_feel != "straight" else {}),
         }
         (sdir / "omr_grid.json").write_text(
@@ -767,7 +771,11 @@ def run_adt_pipeline(name, audio_path, trim_to_drums=None, ctrl=None):
         beats_src = workdir / "beats" / f"{Path(audio_path).stem}.json"
         if beats_src.exists():
             beats = json.loads(beats_src.read_text(encoding="utf-8"))
-            beats["bpm"] = int(pat.get("bpm") or round(float(beats.get("bpm") or 120)))
+            beats["bpm"] = _round_bpm(pat.get("bpm") or beats.get("bpm") or 120)
+            # Raw tracker anchors remain available in the sidecar cache.
+            # Auto-alignment in Studio must see the same clock as the notes.
+            if (payload.get("_meta") or {}).get("bar_starts_sec"):
+                beats["downbeats"] = payload["_meta"]["bar_starts_sec"]
             fdb_sec = (payload.get("_meta") or {}).get("first_downbeat_sec")
             if fdb_sec is not None:
                 beats["first_downbeat_ms"] = int(round(float(fdb_sec) * 1000))
@@ -779,20 +787,6 @@ def run_adt_pipeline(name, audio_path, trim_to_drums=None, ctrl=None):
                 beats["drum_onset_ms"] = _first_drum_onset_ms(audio_path)
             (sdir / "beats.json").write_text(
                 json.dumps(beats, ensure_ascii=False, indent=2), encoding="utf-8")
-            if not bar_bpm and beats.get("downbeats"):
-                tempo_map = _compute_song_section_tempo_map(
-                    name,
-                    grid=grid_payload["grid"],
-                    total=grid_payload["total"],
-                    beats=beats,
-                    base_bpm=beats["bpm"],
-                    source="adt",
-                )
-                if tempo_map["barBpm"]:
-                    grid_payload["barBpm"] = tempo_map["barBpm"]
-                    grid_payload["barBpmMode"] = "section-aligned"
-                    (sdir / "omr_grid.json").write_text(
-                        json.dumps(grid_payload, ensure_ascii=False, indent=2), encoding="utf-8")
         write_manifest(
             name, source="adt", bars=int(pat["bars"]),
             mp3=str(Path(audio_mp3(name)).relative_to(ROOT)) if audio_mp3(name).exists() else None,
@@ -1527,11 +1521,14 @@ def build_zip(name, grid, total, bpm_override=None, offset_override=None, bar_bp
     else:
         fdb_ms = -_auto_offset_ms(name, beats)   # drum-aligned (skips intros)
     fdb = fdb_ms / 1000.0
-    # per-bar tempo overrides anchored to the audio downbeats (ADT logic)
+    # ADT already validated its playback clock, including the decision to
+    # stay steady. An explicit empty map must also survive manual edits.
+    if grid_source(name) == "adt" and bar_bpm is None:
+        bar_bpm = _bar_bpm(name)
     overrides = {}
     try:
         downs = [d for d in (beats.get("downbeats") or []) if d >= fdb - 1e-3]
-        if downs:
+        if downs and grid_source(name) == "omr":
             from drummer_adt.quantize import build_bar_starts
             from drummer_adt.pipeline import _compute_bar_bpm_overrides
             starts = build_bar_starts(bpm=bpm, bars=total, first_downbeat_sec=fdb,

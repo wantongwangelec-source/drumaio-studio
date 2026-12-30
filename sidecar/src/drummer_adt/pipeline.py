@@ -7,9 +7,7 @@ ZIPs, ready to be fed to evaluate.py.
 from __future__ import annotations
 
 import argparse
-import bisect
 import json
-import math
 import os
 import time
 from pathlib import Path
@@ -18,13 +16,14 @@ from .complexity_router import route as route_transcriber
 from .disambiguate_hh import rewrite_midi_hh, split_hh_cells_by_stem_decay
 from .drum_mapping import ADTOF_PITCH_TO_DRUMMER, MT3_PITCH_TO_DRUMMER, STEM_FIRST_PITCH_TO_DRUMMER
 from .quantize import (
-    build_bar_starts,
     build_cell_times,
     build_grid_from_midi,
     write_candidate_pattern,
 )
 from .separate_drum_kit import separate_drum_kit
 from .separate_drums import separate_drums
+from .subdivisions import refine_subdivisions
+from .timing import resolve_timing, timing_review_bars
 from .track_beats import track_beats
 from .transcribe_drums import TUNED_THRESHOLDS, transcribe_drum_stem
 from .transcribe_per_stem import transcribe_from_stems
@@ -69,9 +68,6 @@ HYBRID_SPARSE_CRASH_OUTRO_BARS = 12
 # odd cells would erase real notes, so the rules stand down.
 HYBRID_ODD_DROP_MAX_RATIO = 0.25
 STEM_FIRST_HH_DECAY_THRESHOLD = 0.35
-TEMPO_GATE_MIN_KICK_SNARE_ONSETS = 4
-TEMPO_GATE_MIN_ABS_IMPROVEMENT_SEC = 0.012
-TEMPO_GATE_MIN_REL_IMPROVEMENT = 0.20
 
 
 # Marker written into the Jarredou drum-kit dir once all 6 stems have
@@ -444,6 +440,15 @@ def _prune_short_crash_bleed(
                 if peak_sustain >= 0.20:
                     for ci, i, atk, sustain in measured:
                         if sustain < 0.15 * peak_sustain and atk < 0.25 * peak_sustain:
+                            # A loud accent elsewhere cannot veto a quiet, distinct
+                            # attack with a sustained tail. Reject late-rising
+                            # residue and continuation of the previous wash.
+                            t = cell_times_sec[i]
+                            pre = _band_rms(cy, csr, t - 0.12, t - 0.03)
+                            tail = _band_rms(cy, csr, t + 0.22, t + 0.34)
+                            if (atk > max(1e-5, 2 * pre) and tail > 0.3 * atk
+                                    and sustain < 1.6 * atk):
+                                continue
                             grid[ci][i] = 0
                             dropped += 1
                             stem_dropped += 1
@@ -574,6 +579,7 @@ def _fill_closed_hh_grid_gaps(
     open_idx: int,
     *,
     min_neighbors: int,
+    supported: set[int],
 ) -> int:
     """Fill isolated 8th-note closed-hat holes inside stable HH runs."""
     closed = _active_cells(grid[closed_idx])
@@ -581,6 +587,8 @@ def _fill_closed_hh_grid_gaps(
     row_len = len(grid[closed_idx])
     additions: set[int] = set()
     for cell in range(0, row_len, 2):
+        if cell not in supported or cell - 2 not in closed or cell + 2 not in closed:
+            continue
         if cell in closed or cell in open_cells:
             continue
         neighbors = 0
@@ -824,6 +832,7 @@ def _prune_open_hh_noise(
     crash1_idx: int | None = None,
     crash2_idx: int | None = None,
     kick_idx: int | None = None,
+    protected: set[int] | None = None,
 ) -> dict[str, int]:
     """Drop quantization and downbeat bleed from the open-hat row.
 
@@ -846,7 +855,7 @@ def _prune_open_hh_noise(
     crash_with_kick_dropped = 0
     jarredou_kick_dropped = 0
     for idx, value in enumerate(list(row)):
-        if not value:
+        if not value or (protected and idx in protected):
             continue
         if idx % 2 == 1:
             if drop_odd:
@@ -951,6 +960,7 @@ def _fill_open_hh_grid_gaps(
     closed_idx: int,
     *,
     hh_source: str,
+    supported: set[int],
     cells_per_bar: int = 16,
 ) -> dict[str, int]:
     """Fill stable offbeat open-hat holes for Jarredou-HH material."""
@@ -964,6 +974,8 @@ def _fill_open_hh_grid_gaps(
     additions: set[int] = set()
     for cell in range(row_len):
         if cell % cells_per_bar not in HYBRID_OPEN_HH_FILL_CELLS:
+            continue
+        if cell not in supported or cell - 4 not in open_cells or cell + 4 not in open_cells:
             continue
         if cell in open_cells or cell in closed_cells:
             continue
@@ -1084,6 +1096,46 @@ def _pick_hh_source(
     return cells, source, threshold, jaccard
 
 
+def _hat_review_bars(adtof, jarredou, cells_per_bar):
+    """Flag the start of substantial density disagreements, once per passage."""
+    starts = []
+    previous = False
+    for first in range(0, max(adtof | jarredou, default=-1) + 1, cells_per_bar):
+        cells = set(range(first, first + cells_per_bar))
+        low, high = sorted((len(adtof & cells), len(jarredou & cells)))
+        differs = high >= cells_per_bar / 2 and high >= 4 * low
+        if differs and not previous:
+            starts.append(first // cells_per_bar + 1)
+        previous = differs
+    return starts
+
+
+def _local_hat_cells(adtof, jarredou, *, cells_per_bar):
+    """Preserve regular faster phrases the stem detector cannot separate.
+
+    In ambiguous bars keep the song-level routing. Override it only for
+    observed runs, never generate notes from an expected subdivision.
+    """
+    primary, _, _, _ = _pick_hh_source(adtof, jarredou)
+    if not jarredou:
+        return set(adtof), set()
+    selected, protected = set(primary), set()
+    for start in range(0, max(adtof | jarredou) + 1, cells_per_bar):
+        bar = set(range(start, start + cells_per_bar))
+        a, j = adtof & bar, jarredou & bar
+        # Short inter-onset intervals are easy to lose when a stem detector
+        # enforces a minimum gap. Demand both density and adjacent attacks.
+        dense = len(a) >= 0.7 * cells_per_bar and sum(c + 1 in a for c in a) >= cells_per_bar / 2
+        if dense and len(a) > len(j):
+            selected.difference_update(bar)
+            selected.update(a)
+            protected.update(a)
+        elif len(j) >= 3 and len(a) <= 1 and sum(c + 4 in j for c in j) >= 2:
+            selected.difference_update(bar)
+            selected.update(j)
+    return selected, protected
+
+
 def _apply_hybrid_corrections(
     grid: list[list[int]],
     hybrid_aux: dict,
@@ -1092,7 +1144,9 @@ def _apply_hybrid_corrections(
     bars: int,
     first_downbeat_sec: float,
     numerator: int,
-    forward_downbeats: list[float],
+    forward_downbeats: list[float] | None = None,
+    cell_times_sec: list[float] | None = None,
+    hat_evidence=None,
 ) -> dict:
     """Mutate `grid` in place with hybrid ADTOF + Jarredou refinements.
 
@@ -1124,6 +1178,7 @@ def _apply_hybrid_corrections(
         first_downbeat_sec=first_downbeat_sec,
         time_signature_numerator=numerator,
         downbeats_sec=forward_downbeats,
+        cell_times_sec=cell_times_sec,
     )
 
     # --- Snare pass --------------------------------------------------
@@ -1147,11 +1202,20 @@ def _apply_hybrid_corrections(
         | _active_cells(jarredou_grid[hh_closed_idx])
     )
 
-    hh_cells, hh_source, hh_threshold, hh_jaccard = _pick_hh_source(
+    _, hh_source, hh_threshold, hh_jaccard = _pick_hh_source(
         adtof_hh, jarredou_hh
     )
 
-    cell_times_sec = build_cell_times(
+    hh_cells, protected = _local_hat_cells(adtof_hh, jarredou_hh, cells_per_bar=cells_per_bar)
+    # Interpolate only within a run, with stem/activation corroboration.
+    # Never extend a pattern through a break or a tom/cymbal transition.
+    supported = adtof_hh | jarredou_hh
+    if hat_evidence is not None:
+        supported.update(c for c, score in enumerate(hat_evidence) if score >= TUNED_THRESHOLDS[3])
+    for drum in ("Tom 1", "Tom 2", "Tom 3", "Crash 1", "Crash 2", "Ride"):
+        supported.difference_update(_active_cells(grid[drummer_index(drum)]))
+
+    cell_times_sec = cell_times_sec or build_cell_times(
         bpm=bpm,
         bars=bars,
         first_downbeat_sec=first_downbeat_sec,
@@ -1163,6 +1227,7 @@ def _apply_hybrid_corrections(
         cell_times_sec,
         hh_cells,
         threshold=hh_threshold,
+        dense_cells=protected,
     )
     _replace_row_from_cells(grid, hh_open_idx, hh_diag["open_cells"])
     _replace_row_from_cells(grid, hh_closed_idx, hh_diag["closed_cells"])
@@ -1178,6 +1243,7 @@ def _apply_hybrid_corrections(
             hh_closed_idx,
             hh_open_idx,
             min_neighbors=fill_neighbors,
+            supported=supported,
         )
 
     # --- Tom / cymbal bleed cleanup --------------------------------
@@ -1249,11 +1315,13 @@ def _apply_hybrid_corrections(
         crash1_idx=drummer_index("Crash 1"),
         crash2_idx=drummer_index("Crash 2"),
         kick_idx=drummer_index("Kick"),
+        protected=protected,
     )
     open_hh_fill = _fill_open_hh_grid_gaps(
         grid,
         hh_open_idx,
         hh_closed_idx,
+        supported=supported,
         hh_source=hh_source,
         cells_per_bar=cells_per_bar,
     )
@@ -1271,6 +1339,8 @@ def _apply_hybrid_corrections(
         "jarredou_snare_cells": len(jarredou_snare),
         "snare_edge_flams_dropped": snare_edge_flams_dropped,
         "hh_source": hh_source,
+        "hh_dense_protected": len(protected),
+        "review_bars": _hat_review_bars(adtof_hh, jarredou_hh, cells_per_bar),
         "hh_jaccard": round(hh_jaccard, 3),
         "adtof_hh_cells": len(adtof_hh),
         "jarredou_hh_cells": len(jarredou_hh),
@@ -1420,102 +1490,6 @@ def _compute_bar_bpm_overrides(
     if len(run) >= min_run_bars:
         out.update((j, candidates[j]) for j in run)
     return out
-
-
-def _snap_errors_sec(onsets_sec: list[float], cell_times_sec: list[float]) -> list[float]:
-    if not onsets_sec or not cell_times_sec:
-        return []
-
-    out: list[float] = []
-    for onset in onsets_sec:
-        pos = bisect.bisect_left(cell_times_sec, onset)
-        best: float | None = None
-        for idx in (pos - 1, pos):
-            if 0 <= idx < len(cell_times_sec):
-                err = abs(onset - cell_times_sec[idx])
-                best = err if best is None else min(best, err)
-        if best is not None:
-            out.append(best)
-    return out
-
-
-def _median(values: list[float]) -> float:
-    if not values:
-        return 0.0
-    ordered = sorted(values)
-    return float(ordered[len(ordered) // 2])
-
-
-def _filter_bar_bpm_overrides_by_onset_fit(
-    overrides: dict[int, int],
-    kick_snare_onsets_sec: list[float],
-    *,
-    bpm: float,
-    bars: int,
-    numerator: int,
-    first_downbeat_sec: float,
-    forward_downbeats: list[float],
-    min_onsets: int = TEMPO_GATE_MIN_KICK_SNARE_ONSETS,
-    min_abs_improvement_sec: float = TEMPO_GATE_MIN_ABS_IMPROVEMENT_SEC,
-    min_rel_improvement: float = TEMPO_GATE_MIN_REL_IMPROVEMENT,
-) -> dict[int, int]:
-    """Keep tempo overrides only when they improve kick/snare grid fit.
-
-    Downbeat trackers jitter on constant-tempo songs, but kick/snare
-    usually provide stable rhythmic evidence. We compare snap error to a
-    constant-BPM grid vs the downbeat-anchored grid over bars that would
-    receive overrides. If the anchored grid does not materially improve
-    kick/snare alignment, the overrides are likely tracker noise.
-    """
-    if not overrides or not kick_snare_onsets_sec:
-        return overrides
-
-    bar_dur = (60.0 / bpm) * numerator if bpm > 0 else 0.0
-    if bar_dur <= 0:
-        return overrides
-
-    override_bars = set(overrides)
-    evidence_onsets: list[float] = []
-    for onset in kick_snare_onsets_sec:
-        idx = int(math.floor((onset - first_downbeat_sec) / bar_dur))
-        if idx in override_bars:
-            evidence_onsets.append(onset)
-
-    if len(evidence_onsets) < min_onsets:
-        return overrides
-
-    constant_cells = build_cell_times(
-        bpm=bpm,
-        bars=bars,
-        first_downbeat_sec=first_downbeat_sec,
-        time_signature_numerator=numerator,
-        downbeats_sec=None,
-    )
-    anchored_cells = build_cell_times(
-        bpm=bpm,
-        bars=bars,
-        first_downbeat_sec=first_downbeat_sec,
-        time_signature_numerator=numerator,
-        downbeats_sec=forward_downbeats,
-    )
-
-    constant_error = _median(_snap_errors_sec(evidence_onsets, constant_cells))
-    anchored_error = _median(_snap_errors_sec(evidence_onsets, anchored_cells))
-    improvement = constant_error - anchored_error
-    required_rel = constant_error * min_rel_improvement
-    if improvement >= min_abs_improvement_sec and improvement >= required_rel:
-        return overrides
-    return {}
-
-
-def _kick_snare_onsets_from_midi(pm, pitch_map: dict[int, str]) -> list[float]:
-    out: list[float] = []
-    for inst in pm.instruments:
-        for note in inst.notes:
-            drum = pitch_map.get(int(note.pitch))
-            if drum in {"Kick", "Snare"}:
-                out.append(float(note.start))
-    return sorted(out)
 
 
 def _select_pattern_start(
@@ -1878,7 +1852,7 @@ def run_pipeline(
     tom_all_onsets = sorted(
         n.start for inst in pm.instruments for n in inst.notes if int(n.pitch) in (41, 43, 45, 47, 48, 50)
     )
-    first_downbeat_sec, downbeats_for_grid, bar_phase_shift_beats = _maybe_fix_bar_phase(
+    first_downbeat_sec, _, bar_phase_shift_beats = _maybe_fix_bar_phase(
         kick_all_onsets,
         snare_all_onsets,
         first_downbeat_sec,
@@ -1895,25 +1869,6 @@ def run_pipeline(
             f"first_downbeat -> {first_downbeat_sec:.3f}s"
         )
 
-    # Bar count = active drum span / bar duration, rounded up so the final
-    # partial bar is retained instead of silently dropping late-song hits.
-    last_drum_onset_sec = float(pm.get_end_time())
-    raw_bars = max(1, int(math.ceil((last_drum_onset_sec - first_downbeat_sec) / bar_dur_sec)))
-    bars = raw_bars
-
-    _emit("quantizing", 0.0)
-    print(
-        f"[3/3] quantize: BPM={bpm:.2f}, numerator={numerator}, bars={bars}, "
-        f"first_downbeat={first_downbeat_sec:.3f}s"
-    )
-
-    # Per-bar anchoring: pass the filtered downbeat list so each bar's
-    # cells are quantized against ITS own downbeat, not extrapolated from
-    # bar 1 by global BPM. Eliminates the 1-2 cell drift you accumulate by
-    # bar 30+ on songs where beat_this and the user disagree on tempo by
-    # a beat or two (e.g. 21Guns: ensemble 81 vs. reference 79).
-    forward_downbeats = [d for d in downbeats_for_grid if d >= first_downbeat_sec - 1e-3]
-
     # Pick the GM-pitch → Drummer-slot map matching the transcriber.
     # MT3 emits ~14 distinct drum pitches; ADTOF/Jarredou emit a 5-class
     # GM subset. Without this branch MT3's tom/ride/splash pitches would
@@ -1925,15 +1880,47 @@ def run_pipeline(
     else:
         pitch_map = None
 
+    _emit("quantizing", 0.0)
+    mapping = pitch_map if pitch_map is not None else ADTOF_PITCH_TO_DRUMMER
+    events = sorted((float(n.start), mapping[n.pitch]) for inst in pm.instruments
+                    for n in inst.notes if n.pitch in mapping)
+    # Tracker downbeats are hypotheses only. Serialize tempo and phase first,
+    # then use the exact same attack times for both models and the kit stems.
+    shift_sec = bar_phase_shift_beats * 60 / bpm
+    clock = resolve_timing(
+        events=events, bpm=bpm, tracker_bpm=beats["bpm"], anchor=first_downbeat_sec,
+        downbeats=[t + shift_sec for t in beats["downbeats"]],
+        end_sec=pm.get_end_time(), numerator=numerator, trim=trim_to_drums,
+    )
+    bpm, first_downbeat_sec, bars = clock.bpm, clock.starts[0], len(clock.starts) - 1
+    print(f"[3/3] quantize: BPM={bpm:.2f}, numerator={numerator}, bars={bars}, "
+          f"first_downbeat={first_downbeat_sec:.3f}s, feel={clock.groove}, "
+          f"tempo overrides={len(clock.overrides)}")
     grid = build_grid_from_midi(
         midi_out,
         bpm=bpm,
         bars=bars,
         first_downbeat_sec=first_downbeat_sec,
         time_signature_numerator=numerator,
-        downbeats_sec=forward_downbeats,
+        cell_times_sec=clock.cells,
         pitch_map=pitch_map,
     )
+
+    evidence = {}
+    if drum_kit_dir.exists() and any(drum_kit_dir.glob("*(kick)*.wav")):
+        try:
+            import tempfile
+            import numpy as np
+            from adtof_pytorch import transcribe_to_midi
+            from .acoustic import compute_evidence
+            with tempfile.TemporaryDirectory() as td:
+                activations = np.asarray(transcribe_to_midi(
+                    str(drums_wav), os.path.join(td, "a.mid"), return_activations=True, fps=100,
+                ))[0]
+            evidence = compute_evidence(drum_kit_dir, activations, clock.cells,
+                                        classes=("Kick", "Snare", "HH"))
+        except Exception as exc:  # Optional acoustic recheck. Keep the raw detections.
+            print(f"[3/3] acoustic recheck skipped: {type(exc).__name__}: {exc}")
 
     hybrid_diag: dict | None = None
     if transcriber == "hybrid" and hybrid_aux is not None:
@@ -1944,7 +1931,8 @@ def run_pipeline(
             bars=bars,
             first_downbeat_sec=first_downbeat_sec,
             numerator=numerator,
-            forward_downbeats=forward_downbeats,
+            cell_times_sec=clock.cells,
+            hat_evidence=evidence.get("HH"),
         )
 
     # Final transcriber-agnostic physical-plausibility cleanup (hat
@@ -1964,12 +1952,8 @@ def run_pipeline(
         _crash_candidates = list(drum_kit_dir.glob("*(crash)*.wav"))
         if _crash_candidates:
             _crash_stem_path = _crash_candidates[0]
-    _crash_cell_times = build_cell_times(
-        bpm=bpm, bars=bars, first_downbeat_sec=first_downbeat_sec,
-        time_signature_numerator=numerator, downbeats_sec=forward_downbeats,
-    )
     _crash_sustain_diag = _prune_short_crash_bleed(
-        grid, drums_wav, _crash_cell_times, crash_stem_path=_crash_stem_path,
+        grid, drums_wav, clock.cells, crash_stem_path=_crash_stem_path,
     )
     physical_diag.update(_crash_sustain_diag)
     if _crash_sustain_diag["short_crashes_dropped"]:
@@ -1978,36 +1962,13 @@ def run_pipeline(
             f"short transient crash false-positives dropped"
         )
 
-    # Tier-1 acoustic-confidence onset recheck (kick/snare): recover missed
-    # onsets the first pass quantized/thresholded away, drop weak false ones,
-    # using stem onset-strength + ADTOF activation as the audio evidence.
-    # Needs drum-kit stems (hybrid/jarredou/stem-first); skipped otherwise.
-    if drum_kit_dir.exists() and any(drum_kit_dir.glob("*(kick)*.wav")):
-        try:
-            import numpy as _np
-            import os as _o
-            import tempfile as _tf
-            from adtof_pytorch import transcribe_to_midi as _adtof
-            from .acoustic import acoustic_recheck, compute_evidence
-            from .drum_mapping import DRUMMER_DRUM_ORDER
-            with _tf.TemporaryDirectory() as _td:
-                _act = _np.asarray(
-                    _adtof(str(drums_wav), _o.path.join(_td, "a.mid"),
-                           return_activations=True, fps=100)
-                )[0]
-            _ct = build_cell_times(
-                bpm=bpm, bars=bars, first_downbeat_sec=first_downbeat_sec,
-                time_signature_numerator=numerator, downbeats_sec=forward_downbeats,
-            )
-            _ev = compute_evidence(drum_kit_dir, _act, _ct)
-            grid, _rdiag = acoustic_recheck(grid, DRUMMER_DRUM_ORDER, _ev)
-            physical_diag.update(_rdiag)
-            print(
-                f"[3/3] acoustic recheck: +{_rdiag['acoustic_recovered']} recovered, "
-                f"-{_rdiag['acoustic_dropped']} dropped (kick/snare)"
-            )
-        except Exception as _e:  # noqa: BLE001
-            print(f"[3/3] acoustic recheck skipped: {type(_e).__name__}: {_e}")
+    if evidence:
+        from .acoustic import acoustic_recheck
+        from .drum_mapping import DRUMMER_DRUM_ORDER
+        grid, recheck = acoustic_recheck(grid, DRUMMER_DRUM_ORDER, evidence)
+        physical_diag.update(recheck)
+        print(f"[3/3] acoustic recheck: +{recheck['acoustic_recovered']} recovered, "
+              f"-{recheck['acoustic_dropped']} dropped (kick/snare)")
 
     # 8th-note snap for half-time / blast-beat songs (opt-in). Detects
     # 8th-dominant rows per-drum and snaps stray 16th detections back to
@@ -2032,7 +1993,7 @@ def run_pipeline(
         from .drum_mapping import DRUMMER_DRUM_ORDER as _consensus_drums
 
         _consensus_out, _consensus_diag = safe_consensus_arrangement(
-            {"grid": grid, "drums": _consensus_drums, "bars": bars}
+            {"grid": grid, "drums": _consensus_drums, "bars": bars}, evidence=evidence,
         )
         grid = _consensus_out["grid"]
         physical_diag["structural_consensus"] = _consensus_diag
@@ -2043,38 +2004,7 @@ def run_pipeline(
             f"contested={_consensus_diag.get('contested', 0)})"
         )
 
-    # Per-bar BPM overrides: Drummer's Pattern model has
-    # `barBpmOverrides: { [barIdx]: number }`, sparse, defaulting to the
-    # pattern's base `bpm`. We can populate it directly from the
-    # downbeat-to-downbeat duration for each bar — songs like 21Guns
-    # (base 79, 56 of 92 bars at 80–83) ride 1–4 BPM around the average
-    # and the user's reference encodes those swings. Without overrides
-    # the metronome / BGM playback drifts away from the audio after a
-    # few bars.
-    # Derive overrides from the SAME robust bar boundaries that build the
-    # grid (audio-anchored, missed/extra-downbeat-safe) so playback tempo
-    # tracks the grid instead of raw beat_this interval noise.
-    tempo_bar_starts = build_bar_starts(
-        bpm=bpm,
-        bars=bars,
-        first_downbeat_sec=first_downbeat_sec,
-        time_signature_numerator=numerator,
-        downbeats_sec=forward_downbeats,
-    )
-    bar_bpm_overrides = _compute_bar_bpm_overrides(
-        tempo_bar_starts, bars, numerator, bpm
-    )
-    tempo_pitch_map = pitch_map if pitch_map is not None else ADTOF_PITCH_TO_DRUMMER
-    bar_bpm_overrides = _filter_bar_bpm_overrides_by_onset_fit(
-        bar_bpm_overrides,
-        _kick_snare_onsets_from_midi(pm, tempo_pitch_map),
-        bpm=bpm,
-        bars=bars,
-        numerator=numerator,
-        first_downbeat_sec=first_downbeat_sec,
-        forward_downbeats=forward_downbeats,
-    )
-
+    bar_tuplets = refine_subdivisions(grid, events, clock)
     bgm_offset_ms = -int(round(first_downbeat_sec * 1000))
     out_path = write_candidate_pattern(
         out_path=grid_out,
@@ -2084,19 +2014,14 @@ def run_pipeline(
         grid=grid,
         time_signature=[numerator, 4],
         name=f"{song} (ADT MVP)",
-        bar_bpm_overrides=bar_bpm_overrides,
+        bar_bpm_overrides=clock.overrides,
     )
 
-    # Append meta + timings + grooveFeel
     payload = json.loads(out_path.read_text())
-    try:
-        from drummer_adt.groove import detect_groove_feel
-
-        detected_groove = detect_groove_feel(audio_path, beats["beats"])
-    except Exception:
-        detected_groove = "straight"
-    if detected_groove and detected_groove != "straight":
-        payload.setdefault("pattern", {})["grooveFeel"] = detected_groove
+    if clock.groove != "straight":
+        payload["pattern"]["grooveFeel"] = clock.groove
+    if bar_tuplets:
+        payload["pattern"]["barTuplets"] = bar_tuplets
     payload["_meta"] = {
         "audio_path": str(audio_path),
         "drums_wav": str(drums_wav),
@@ -2104,6 +2029,11 @@ def run_pipeline(
         "beats_json": str(beats_json),
         "timings_sec": timings,
         "first_downbeat_sec": first_downbeat_sec,
+        "bar_starts_sec": clock.starts,
+        "review": {
+            "timing": timing_review_bars(clock, events, beats["downbeats"]),
+            "hats": (hybrid_diag or {}).get("review_bars", []),
+        },
         "half_bar_phase_fixed": half_bar_phase_fixed,
         "bar_phase_shift_beats": bar_phase_shift_beats,
         "trim_to_drums": trim_to_drums,

@@ -392,3 +392,37 @@ def test_prune_short_crash_bleed_uses_crash_stem_energy_without_ratio_explosion(
     assert diag["short_crashes_dropped"] == 1
     assert diag["crash_stem_bleed_dropped"] == 1
     assert np.flatnonzero(grid[drummer_index("Crash 2")]).tolist() == [16]
+
+
+@pytest.mark.parametrize("swing", [True, False])
+def test_pipeline_places_swung_eighths_or_local_triplets_before_export(rhythm, tmp_path, monkeypatch, swing):
+    audio, _ = rhythm
+    monkeypatch.delenv("DRUMMER_EIGHTH_SNAP")
+    times = [0.22 + i * 0.5 for i in range(65)]
+    notes = [(t, 35 if i % 2 == 0 else 38) for i, t in enumerate(times[:-1])]
+    notes += [(t + (1 / 3 if swing else 0.25), 42) for t in times[:-1]]
+    if not swing:
+        notes += [(times[9] + i / 6, 38) for i in (1, 2)]
+
+    def track(_, dst):
+        beats = {"bpm": 120, "time_signature_numerator": 4, "downbeats": times[::4], "beats": times}
+        dst.write_text(json.dumps(beats))
+        return beats
+
+    monkeypatch.setattr(pipeline, "track_beats", track)
+    monkeypatch.setattr(pipeline, "transcribe_drum_stem", lambda _, dst, **kw: write_drum_midi(dst, notes))
+    result = pipeline.run_pipeline(audio, tmp_path / "out.json", workdir=tmp_path / "cache", transcriber="adtof")
+    pat = result["pattern"]
+    assert pat.get("grooveFeel", "straight") == ("shuffle-8" if swing else "straight")
+    assert result["_meta"]["bar_starts_sec"] == pytest.approx(times[::4])
+    assert cells(result, "Hi-Hat Closed") == set(range(2, 256, 4))
+    if not swing:
+        assert pat["barTuplets"]["2"][0]["count"] == 3 and 36 not in cells(result, "Snare")
+
+
+def test_silent_hat_stem_has_zero_finite_peak_and_preserves_the_detection(rhythm, tmp_path):
+    audio, _ = rhythm
+    path = tmp_path / "silent.mid"
+    write_drum_midi(path, [(0.5, 42)])
+    diag = pipeline.rewrite_midi_hh(path, audio)
+    assert diag["median_peak"] == 0 and diag["kept_closed"] == 1

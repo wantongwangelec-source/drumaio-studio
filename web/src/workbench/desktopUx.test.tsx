@@ -812,6 +812,25 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     ]);
   });
 
+  it("lets the user jump to ADT checks and acknowledge them without applying a grid repair", async () => {
+    localStorage.clear();
+    const song = makeSongFixture();
+    song.source = "adt";
+    stubFetchWithWarnings(["ADT timing [2]", "ADT hi-hat [1]"], song);
+    const { container, findByText } = render(<App />);
+    fireEvent.click(await findByText("DemoBeat"));
+    await waitFor(() => expect(container.querySelector("#noticesToggle")).toBeInTheDocument());
+    fireEvent.click(container.querySelector("#noticesToggle")!);
+    expect(container.querySelector("#notices")).toHaveTextContent(/核对节拍|Check timing/);
+    expect(container.querySelector("#notices")).toHaveTextContent(/核对踩镲|Check hi-hat/);
+    expect(container.querySelector("#notices")).not.toHaveTextContent(/一键修复|Quick fix|Fix all/);
+    fireEvent.click(container.querySelector(".wb-jump-chip")!);
+    expect(container.querySelector('.wb-bar-card[data-bar="2"]')).toHaveClass("focused");
+    fireEvent.click(container.querySelector(".wb-notice-item button.wb-notice-fix-btn")!);
+    await waitFor(() => expect(container.querySelectorAll(".wb-notice-item")).toHaveLength(1));
+    expect(container.querySelector(".wb-jump-chip")).toHaveTextContent("#1");
+  });
+
   it("collapses #notices into statusbar #noticesToggle and expands bar-jump popover on click", async () => {
     localStorage.clear();
     stubFetchWithWarnings(["1 个小节节奏识别损坏：[2]", "检测到 2 个连音符"]);

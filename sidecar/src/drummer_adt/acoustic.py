@@ -75,10 +75,16 @@ def _stem_cells(y, sr, bp, ct):
 def _adtof_cell(act, ci, ct):
     import numpy as np
     out = np.zeros(len(ct))
-    half = (ct[1] - ct[0]) / 2 if len(ct) > 1 else 0.05
-    for k, t in enumerate(ct):
-        lo = int((t - half) * _FPS); hi = int((t + half) * _FPS)
-        if 0 <= lo and hi <= len(act) and hi > lo:
+    # A frame belongs to exactly one played cell, even across changes of
+    # tempo and the uneven long/short intervals of a shuffle.
+    if not len(ct):
+        return out
+    mid = (np.asarray(ct[1:]) + np.asarray(ct[:-1])) / 2
+    left = 2 * ct[0] - mid[0] if len(mid) else ct[0] - 0.05
+    right = 2 * ct[-1] - mid[-1] if len(mid) else ct[0] + 0.05
+    edges = np.clip(np.ceil(np.r_[left, mid, right] * _FPS - 1e-9), 0, len(act)).astype(int)
+    for k, (lo, hi) in enumerate(zip(edges, edges[1:])):
+        if hi > lo:
             out[k] = float(act[lo:hi, ci].max())
     return out
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 import bisect
 import json
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Sequence
 
 import pretty_midi
 
@@ -151,6 +151,16 @@ def build_cell_times(
     return times
 
 
+def nearest_cell(times: Sequence[float], onset: float) -> int | None:
+    """Nearest played attack, including a half-cell tolerance at either end."""
+    j = bisect.bisect_left(times, onset)
+    if j == 0:
+        return 0 if times[0] - onset <= (times[1] - times[0]) / 2 else None
+    if j == len(times):
+        return j - 1 if onset - times[-1] < (times[-1] - times[-2]) / 2 else None
+    return j - 1 if onset < (times[j - 1] + times[j]) / 2 else j
+
+
 def build_grid_from_midi(
     midi_path: str | Path,
     *,
@@ -160,6 +170,7 @@ def build_grid_from_midi(
     time_signature_numerator: int = 4,
     downbeats_sec: Sequence[float] | None = None,
     pitch_map: dict[int, str] | None = None,
+    cell_times_sec: Sequence[float] | None = None,
 ) -> list[list[int]]:
     """Build a (10 drums x bars*16) grid from an ADTOF MIDI file.
 
@@ -173,6 +184,7 @@ def build_grid_from_midi(
             provided, each MIDI onset is quantized relative to ITS bar's
             downbeat — eliminating the cumulative drift you get when the
             global BPM is off by 1-2 from the song's actual tempo.
+        cell_times_sec: exact playback times, including shuffle and tempo changes.
         pitch_map: GM-pitch → Drummer-slot table. Defaults to the
             ADTOF 5-class table; pass `MT3_PITCH_TO_DRUMMER` (or any other
             entry from `PITCH_MAPS`) when the MIDI was produced by a model
@@ -180,73 +192,22 @@ def build_grid_from_midi(
     """
     sixteenth_per_bar = time_signature_numerator * 4
     total_cells = bars * sixteenth_per_bar
-    fallback_bar_dur = sixteenth_per_bar * (60.0 / bpm / 4.0) if bpm > 0 else 1.0
-    bar_starts = _build_bar_starts(
-        first_downbeat_sec, bars, fallback_bar_dur, downbeats_sec
-    )
-
+    if cell_times_sec is None:
+        cell_times_sec = build_cell_times(
+            bpm=bpm, bars=bars, first_downbeat_sec=first_downbeat_sec,
+            time_signature_numerator=time_signature_numerator, downbeats_sec=downbeats_sec,
+        )
+    if len(cell_times_sec) != total_cells:
+        raise ValueError("Playback clock length must match the grid")
     if pitch_map is None:
         pitch_map = ADTOF_PITCH_TO_DRUMMER
 
     grid = [[0] * total_cells for _ in DRUMMER_DRUM_ORDER]
-    velocities: dict[tuple[int, int], float] = {}
-
-    for time_sec, pitch, vel in _midi_to_events(midi_path):
-        if pitch not in pitch_map:
-            continue
-        drum_label = pitch_map[pitch]
-        # Rescue onsets that land slightly BEFORE the detected first
-        # downbeat (within half a 16th-note). The beat tracker has a
-        # ±20ms downbeat error budget; without this snap the first kick
-        # of bar 1 frequently gets dropped.
-        bar0_start = bar_starts[0]
-        bar0_dur = bar_starts[1] - bar0_start
-        sixteenth0 = bar0_dur / sixteenth_per_bar if bar0_dur > 0 else fallback_bar_dur / sixteenth_per_bar
-        if time_sec < bar0_start:
-            if bar0_start - time_sec <= sixteenth0 * 0.5:
-                col = 0
-                bar_idx = 0
-            else:
-                continue
-        else:
-            # Locate the bar this onset falls into and quantize WITHIN it.
-            # bisect_right returns the index of the first start > time_sec;
-            # the bar is the one just before that.
-            bar_idx = bisect.bisect_right(bar_starts, time_sec) - 1
-            if bar_idx < 0:
-                continue
-            if bar_idx >= bars:
-                # Past the last bar — skip.
-                continue
-            bar_start = bar_starts[bar_idx]
-            bar_end = (
-                bar_starts[bar_idx + 1]
-                if bar_idx + 1 < len(bar_starts)
-                else bar_start + fallback_bar_dur
-            )
-            bar_dur = bar_end - bar_start
-            if bar_dur <= 0:
-                continue
-            within = (time_sec - bar_start) / bar_dur * sixteenth_per_bar
-            col = round(within)
-            if col >= sixteenth_per_bar:
-                # Spill onto the next bar's downbeat (cell 0).
-                if bar_idx + 1 < bars:
-                    bar_idx += 1
-                    col = 0
-                else:
-                    continue
-            if col < 0:
-                col = 0
-
-        absolute_col = bar_idx * sixteenth_per_bar + col
-        if absolute_col < 0 or absolute_col >= total_cells:
-            continue
-        row = drummer_index(drum_label)
-        prev = velocities.get((row, absolute_col), 0.0)
-        if vel >= prev:
-            grid[row][absolute_col] = 1
-            velocities[(row, absolute_col)] = vel
+    for time_sec, pitch, _ in _midi_to_events(midi_path):
+        if pitch in pitch_map and total_cells:
+            cell = nearest_cell(cell_times_sec, time_sec)
+            if cell is not None:
+                grid[drummer_index(pitch_map[pitch])][cell] = 1
     return grid
 
 
@@ -259,7 +220,7 @@ def write_candidate_pattern(
     grid: list[list[int]],
     time_signature: list[int] = [4, 4],
     name: str = "ADT MVP candidate",
-    bar_bpm_overrides: dict[int, int] | None = None,
+    bar_bpm_overrides: dict[int, float] | None = None,
 ) -> Path:
     """Write a pattern.json-shaped JSON for evaluate.py to consume.
 
@@ -276,7 +237,7 @@ def write_candidate_pattern(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     pattern: dict = {
         "name": name,
-        "bpm": int(round(bpm)),
+        "bpm": round(bpm, 1),
         "timeSignature": list(time_signature),
         "bars": int(bars),
         "drums": list(DRUMMER_DRUM_ORDER),
@@ -284,7 +245,7 @@ def write_candidate_pattern(
     }
     if bar_bpm_overrides:
         pattern["barBpmOverrides"] = {
-            str(k): int(v) for k, v in sorted(bar_bpm_overrides.items())
+            str(k): round(v, 1) for k, v in sorted(bar_bpm_overrides.items())
         }
     payload = {
         "pattern": pattern,

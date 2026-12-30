@@ -262,6 +262,19 @@ function getMediaChoiceKind(filename: string): "pdf" | "video" | null {
   return null;
 }
 
+function isAdtReview(text: string): boolean {
+  return /^ADT (timing|hi-hat) \[/.test(text);
+}
+
+function reviewLabel(text: string, lang: Lang): string {
+  if (!isAdtReview(text)) return text;
+  const bars = text.slice(text.indexOf("["));
+  const label = text.startsWith("ADT timing")
+    ? tPair(lang, "核对节拍与原曲的对齐位置", "Check timing against the audio")
+    : tPair(lang, "核对踩镲密度和开合", "Check hi-hat density and articulation");
+  return label + " " + bars;
+}
+
 function renderWarningWithBarJumps(
   text: string,
   totalBars: number,
@@ -2818,6 +2831,10 @@ export const App: React.FC = () => {
         for (const n of extractWarningBarNumbers(text, cur.total)) barNums.add(n - 1);
       }
       mutateSong((prev) => {
+        // A listening check only acknowledges the notice. Preserve the score.
+        if (warningIndex !== undefined && isAdtReview(targets[0])) {
+          return { ...prev, warnings: prev.warnings.filter((_, i) => i !== warningIndex) };
+        }
         const nextGrid = prev.grid.map((row) => [...row]);
         const cpb = prev.cellsPerBar;
         for (const bi of barNums) {
@@ -6071,7 +6088,7 @@ export const App: React.FC = () => {
                         </span>
                       )}
                     </div>
-                    {song.warnings.length > 1 && (
+                    {song.warnings.length > 1 && !song.warnings.some(isAdtReview) && (
                       <Button
                         size="xs"
                         variant="ghost"
@@ -6088,7 +6105,7 @@ export const App: React.FC = () => {
                         <div key={i} className="wb-notice-item">
                           <span className="wb-notice-bullet" aria-hidden="true">•</span>
                           <span className="wb-notice-text">
-                            {renderWarningWithBarJumps(w, song.total, jumpToBar)}
+                            {renderWarningWithBarJumps(reviewLabel(w, lang), song.total, jumpToBar)}
                           </span>
                           <Button
                             size="xs"
@@ -6096,7 +6113,9 @@ export const App: React.FC = () => {
                             className="wb-notice-fix-btn"
                             onClick={() => handleQuickFixWarning(i)}
                           >
-                            {tPair(lang, "一键修复", "Quick fix")}
+                            {isAdtReview(w)
+                              ? tPair(lang, "已复核", "Reviewed")
+                              : tPair(lang, "一键修复", "Quick fix")}
                           </Button>
                         </div>
                       ))}

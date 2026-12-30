@@ -122,3 +122,17 @@ def test_consensus_stands_down_for_uncertain_grooves_and_drops_excess_hand_hits(
     assert active(crowded, "Snare") == {4}
     assert active(crowded, "Hi-Hat Closed") == {2, 4, 6}
     assert not active(crowded, "Crash 1")
+
+
+def test_consensus_checks_audio_before_filling_silence_or_pruning_a_variation():
+    k = {16 * bar for bar in range(5)}
+    h = {16 * bar + 2 for bar in range(4)} | {5}
+    original = pattern(5, Kick=k, Snare={p + 4 for p in k}, **{"Hi-Hat Closed": h})
+    evidence = {"HH": [0.0] * 80}
+    evidence["HH"][5] = 0.95
+    out, diag = consensus.safe_consensus_arrangement(original, lo=0.2, evidence=evidence)
+    assert diag["automatic"] == 2 and not diag["applied"]
+    assert active(out, "Hi-Hat Closed") == h
+    evidence["HH"][66] = 0.8
+    out, diag = consensus.safe_consensus_arrangement(original, lo=0.2, evidence=evidence)
+    assert diag["applied"] and active(out, "Hi-Hat Closed") == h | {66}

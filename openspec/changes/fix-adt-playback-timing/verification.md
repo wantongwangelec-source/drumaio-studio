@@ -1,0 +1,8 @@
+# Verification
+
+- The build and TypeScript checks passed. Node ran 256 passing tests with 6 Windows skips. Vitest ran 338 passing tests. The frozen backend environment ran 412 passing tests.
+- A locally ad-hoc-signed macOS arm64 packaged app booted with a new data directory and rendered the workbench. No Windows, Linux, mobile or notarized distribution validation was performed.
+- Six anonymous audio inputs were run through Hybrid with identical source separation, raw MIDI and tracker output between revisions. All 7,665 final attacks survived DMO export, import and re-export at the same times. Three decoded audio comparisons per track showed no additional timing shift.
+- Five human-reviewed scores had 6,639 reference attacks. One-to-one matching in absolute audio time, grouped by kick, snare, hats, other cymbals and toms at ±50 ms, gave pooled F1 of 0.515 for exported files from bb66f9a and 0.849 after the change. The earlier editor-only measurement was 0.521. Strict instrument F1 reached 0.783. Grouped exact active bars rose from 9/539 to 84/539.
+- At ±25 ms pooled F1 moved from 0.481 to 0.689, with a regression on one track due to a 34 ms clock difference from the reviewed score. No per-track offset was fitted. The sixth track used an independent audio estimate and is excluded.
+- After the first run a phase ambiguity was reproduced on synthetic syncopations at three other tempos. Comparing all subdivision phases fixed it. A repeat run left all five human-reference candidate grids and metrics unchanged. All six songs are development cases. An independent whole-song evaluation is still needed to estimate generalization.

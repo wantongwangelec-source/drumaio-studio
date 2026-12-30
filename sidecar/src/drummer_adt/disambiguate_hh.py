@@ -189,7 +189,8 @@ def rewrite_midi_hh(
     # Low-energy floor: median over the song-level distribution. A FP
     # snare/kick bleed event has tiny high-band energy, while a real HH
     # hit is at or near the median.
-    median_peak = float(np.median([p for p in peaks if p > 0]) or 0.0)
+    active_peaks = [p for p in peaks if p > 0]
+    median_peak = float(np.median(active_peaks)) if active_peaks else 0.0
     energy_floor = low_energy_fraction * median_peak if median_peak > 0 else 0.0
 
     promoted = 0
@@ -266,6 +267,7 @@ def split_hh_cells_by_stem_decay(
     candidate_cells: Sequence[int] | set[int],
     *,
     threshold: float = 0.35,
+    dense_cells: set[int] | None = None,
     sr: int = 22050,
 ) -> dict:
     """Split quantized HH candidate cells into open/closed via HH stem decay."""
@@ -295,7 +297,9 @@ def split_hh_cells_by_stem_decay(
         )
         ratio = _loudness_decay_ratio(y, sr_loaded, onset, next_onset)
         ratios.append(ratio)
-        if ratio > threshold:
+        # A truncated decay window in a fast run is biased toward open.
+        cutoff = max(threshold, 0.50) if dense_cells and cell in dense_cells else threshold
+        if ratio > cutoff:
             open_cells.add(cell)
         else:
             closed_cells.add(cell)

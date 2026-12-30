@@ -158,3 +158,43 @@ def test_auto_tempo_map_endpoint_computes_and_persists_section_bar_bpm(monkeypat
     song_res = client.get("/api/song", params={"name": "LiveRock"})
     assert song_res.status_code == 200
     assert song_res.json()["barBpm"] == body["barBpm"]
+
+
+def test_adt_import_and_dmo_use_emitted_clock_and_exact_tuplets(tmp_path, monkeypatch):
+    import json
+    import scripts.omr_studio as studio
+    import drummer_adt.pipeline as pipeline
+    from document import read_document
+
+    monkeypatch.setattr(studio, "ROOT", tmp_path)
+    monkeypatch.setattr(studio, "_default_adt_transcriber", lambda: "hybrid")
+    monkeypatch.setattr(studio, "_video_duration", lambda _: 24)
+    tups = {"2": [{"start": 4, "len": 4, "count": 3, "rows": ["Snare"],
+                   "hits": [{"slot": i, "drums": {"Snare": 1}} for i in range(3)]}]}
+    pat = {"bars": 16, "bpm": 120, "timeSignature": [4, 4],
+           "grid": [[0] * 256 for _ in range(10)], "barTuplets": tups}
+
+    def run(audio, dst, *, workdir, **kwargs):
+        (workdir / "beats").mkdir(exist_ok=True)
+        downs = [0.1 + 2 * i for i in range(9)] + [16.1 + 1.5 * (i + 1) for i in range(8)]
+        (workdir / "beats" / f"{audio.stem}.json").write_text(json.dumps(
+            {"bpm": 120, "downbeats": downs, "time_signature_numerator": 4}))
+        return {"pattern": pat, "_meta": {"first_downbeat_sec": 0.183, "review": {"timing": [3], "hats": [7, 9]}}}
+
+    monkeypatch.setattr(pipeline, "run_pipeline", run)
+    for name, overrides in (("steady", {}), ("live", {"3": 118.3, "4": 118.3})):
+        pat["barBpmOverrides"] = overrides
+        song = studio.song_dir(name)
+        song.mkdir(parents=True, exist_ok=True)
+        studio.audio_mp3(name).write_bytes(b"fixture")
+        studio.run_adt_pipeline(name, studio.audio_mp3(name))
+        doc = json.loads((song / "omr_grid.json").read_text())
+        assert studio._bar_bpm(name) == {str(int(k) + 1): v for k, v in overrides.items()}
+        assert doc["barTuplets"] == tups
+        assert doc["warnings"] == ["ADT timing [3]", "ADT hi-hat [7, 9]"]
+        for manual in (None, {}, {"5": 122.7}):
+            path, meta = studio.build_zip(name, doc["grid"], 16, bar_bpm=manual)
+            out = read_document(path.read_bytes(), True)[0]["pattern"]
+            assert meta["offsetMs"] == -183
+            expected = overrides if manual is None else {str(int(k) - 1): v for k, v in manual.items()}
+            assert out.get("barBpmOverrides", {}) == expected and out["barTuplets"] == tups

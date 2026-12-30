@@ -381,6 +381,7 @@ def safe_consensus_arrangement(
     *,
     hi: float = 0.75,
     lo: float = 0.1,
+    evidence: dict | None = None,
     jaccard_thr: float = 0.7,
 ) -> tuple[dict, dict]:
     """Apply consensus only when its internal evidence is self-consistent.
@@ -431,6 +432,40 @@ def safe_consensus_arrangement(
             **gate_diag,
             "applied": False,
             "reason": "contested marks exceed automatic decisions",
+        }
+    if evidence is not None:
+        # In production, repetition proposes locations only. Preserve actual
+        # detections and reject additions in rests, fills and occupied hands.
+        # An empty evidence map means the acoustic pass was unavailable.
+        result = [row[:] for row in grid]
+        filled = 0
+        for ci, di, cell in marks.fill:
+            drum = drums[di]
+            key = "HH" if drum.startswith("Hi-Hat") else drum
+            confidence = evidence.get(key)
+            if confidence is None or key not in {"Kick", "Snare", "HH"}:
+                continue
+            for bar in clusters[ci]:
+                start = bar * cpb
+                idx = start + cell
+                if grid[di][idx] or idx >= len(confidence) or confidence[idx] < 0.25:
+                    continue
+                occupied = {d for d, row in zip(drums, result) if row[idx]}
+                if (any(d.startswith(("Tom", "Crash")) for d in occupied)
+                        or (drum != "Kick" and len(occupied - {"Kick"}) >= 2)):
+                    continue
+                if key == "HH":
+                    if any(d.startswith("Hi-Hat") for d in occupied):
+                        continue
+                    if not any(grid[di][start:start + cpb]) and confidence[idx] < 0.7:
+                        continue
+                if not any(any(row[start:start + cpb]) for row in grid):
+                    continue
+                result[di][idx] = 1
+                filled += 1
+        return {**candidate, "grid": result}, {
+            **gate_diag, "applied": filled > 0, "filled": filled, "pruned": 0,
+            "withheld": automatic - filled,
         }
     out, diag = consensus_arrangement(
         candidate,
