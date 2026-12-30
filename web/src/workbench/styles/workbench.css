@@ -4881,10 +4881,6 @@ button.wb-brand-title:hover:not(:disabled) {
   color: var(--color-secondary);
 }
 
-.wb-update-ready-banner .wb-note {
-  margin: 3px 0 0;
-}
-
 /* Drum kit / per-drum sound pickers are WheelSelects: fill their grid/flex track, and let the
    trigger span the full width so the chevron sits at the trailing edge like a native select. */
 .wb-wheel-select.wb-sound-select {
@@ -5061,6 +5057,11 @@ button.wb-brand-title:hover:not(:disabled) {
   cursor: pointer;
 }
 
+.wb-notices-icon-btn span + span {
+  border-inline-start: 1px solid var(--warning-border);
+  padding-inline-start: 5px;
+}
+
 .wb-notices-icon-btn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--warning-border) 22%, var(--warning-bg));
   border-color: var(--warning-text);
@@ -5077,6 +5078,176 @@ button.wb-brand-title:hover:not(:disabled) {
   overflow: auto;
   z-index: 60;
   box-shadow: var(--ui-shadow-popover, 0 10px 30px rgba(0, 0, 0, 0.22));
+}
+
+/* The score and status text already truncate independently. Don't clip the
+   review popover at the 30px status bar boundary. */
+.wb-statusbar-left:has(.wb-notices-popover) {
+  overflow: visible;
+}
+
+.wb-notices-popover:has(.wb-expert) {
+  max-height: min(540px, 70vh);
+  white-space: normal;
+}
+
+.wb-expert {
+  display: grid;
+  gap: 8px;
+  flex-shrink: 0;
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-expert-head,
+.wb-expert-actions,
+.wb-expert label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.wb-expert-head,
+.wb-expert-actions {
+  flex-wrap: wrap;
+}
+
+.wb-expert-head strong,
+.wb-expert-actions label {
+  margin-right: auto;
+}
+
+.wb-expert-head strong {
+  font-size: 13px;
+}
+
+.wb-expert p {
+  margin: 0;
+  color: var(--warning-text);
+  line-height: 1.5;
+}
+
+.wb-expert-list {
+  max-height: min(242px, 30vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--warning-border);
+  border-radius: 6px;
+  background: var(--ui-surface-elevated);
+}
+
+.wb-expert-row {
+  display: grid;
+  grid-template-columns: 54px 1fr;
+  align-items: center;
+  gap: 8px;
+  padding: 0 9px;
+}
+
+.wb-expert-row + .wb-expert-row {
+  border-top: 1px solid var(--ui-border-subtle);
+}
+
+.wb-expert-row:hover,
+.wb-expert-row:has(input:checked) {
+  background: color-mix(in srgb, var(--color-primary) 8%, transparent);
+}
+
+.wb-expert label {
+  cursor: pointer;
+  min-height: 32px;
+}
+
+.wb-expert input[type="checkbox"] {
+  accent-color: var(--color-primary);
+  margin: 0;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.wb-expert-row label span {
+  min-width: 72px;
+  color: var(--color-text-secondary);
+}
+
+.wb-review-tabs {
+  display: flex;
+  gap: 14px;
+  border-bottom: 1px solid var(--warning-border);
+}
+
+.wb-review-tabs button,
+.wb-practice-detail {
+  background: transparent;
+  color: inherit;
+  border: 0;
+  border-radius: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.wb-review-tabs button {
+  padding: 4px 3px 7px;
+  border-bottom: 2px solid transparent;
+  color: var(--color-text-secondary);
+  font-weight: 600;
+}
+
+.wb-review-tabs button[aria-pressed="true"] {
+  color: var(--color-primary);
+  border-bottom-color: currentColor;
+}
+
+.wb-practice-section + .wb-practice-section,
+.wb-practice-summary + .wb-expert-row {
+  border-top: 1px solid var(--ui-border-subtle);
+}
+
+.wb-practice-summary {
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  gap: 10px;
+}
+
+.wb-practice-summary:has(input:checked),
+.wb-practice-summary:hover {
+  background: color-mix(in srgb, var(--color-primary) 7%, transparent);
+}
+
+.wb-practice-summary .wb-jump-chip {
+  flex-shrink: 0;
+}
+
+.wb-practice-detail {
+  flex: 1;
+  display: flex;
+  gap: 4px 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  text-align: left;
+  padding: 11px 0;
+  line-height: 1.5;
+  min-width: 0;
+}
+
+.wb-practice-detail span {
+  color: var(--color-text-secondary);
+  margin-left: auto;
+}
+
+.wb-practice-detail svg {
+  flex-shrink: 0;
+}
+
+.wb-practice-detail[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.wb-expert + .wb-notices-head {
+  border-top: 1px solid var(--warning-border);
+  padding-top: 8px;
 }
 
 .wb-hud-dot {

@@ -426,3 +426,68 @@ def test_silent_hat_stem_has_zero_finite_peak_and_preserves_the_detection(rhythm
     write_drum_midi(path, [(0.5, 42)])
     diag = pipeline.rewrite_midi_hh(path, audio)
     assert diag["median_peak"] == 0 and diag["kept_closed"] == 1
+
+
+def test_hybrid_measures_independent_kit_evidence_and_records_inference(rhythm, tmp_path, monkeypatch):
+    audio, _ = rhythm
+    act = np.zeros((1, 550, 5))
+    act[0, [200, 300, 400], 0] = 0.8
+    act[0, [250, 350, 450], 1] = 0.8
+    fake = SimpleNamespace(transcribe_to_midi=lambda *args, **kw: act)
+    monkeypatch.setitem(sys.modules, "adtof_pytorch", fake)
+    out = pipeline.run_pipeline(audio, tmp_path / "result.json", workdir=tmp_path / "cache",
+                                transcriber="hybrid")
+    diag = out["_meta"]["cleanup"]["playing"]
+    assert diag["kick_recovered"] == diag["ride_recovered"] == 0
+    assert cells(out, "Kick") == {16, 24, 32}
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_hybrid_expert_mask_and_playing_never_change_the_released_grid(rhythm, tmp_path, monkeypatch, failure):
+    from sidecar.src.drummer_adt import acoustic, playing
+
+    audio, _ = rhythm
+    monkeypatch.delenv("DRUMMER_EIGHTH_SNAP", raising=False)
+    fake = SimpleNamespace(transcribe_to_midi=lambda *args, **kw: np.zeros((1, 550, 5)))
+    monkeypatch.setitem(sys.modules, "adtof_pytorch", fake)
+    monkeypatch.setattr(acoustic, "compute_evidence", lambda *a, **k: {"Kick": [0.5] * 18 + [1.0]})
+    monkeypatch.setattr(playing, "measure_kit", lambda *a: {"fixture": True})
+    monkeypatch.setattr(playing, "recovery_mask", lambda *a: {"Kick": [False] * 100})
+
+    def suggest(grid, *_):
+        grid[playing.DRUMS.index("Snare")][18] = 1
+        if failure:
+            raise ValueError("optional analysis unavailable")
+        return {"snare_recovered": 1}
+
+    monkeypatch.setattr(playing, "apply_performance", suggest)
+    out = pipeline.run_pipeline(audio, tmp_path / "result.json", workdir=tmp_path / "cache",
+                                transcriber="hybrid")
+    assert cells(out, "Kick") == {16, 18, 24, 32}
+    assert 18 not in cells(out, "Snare")
+    assert out["_meta"]["review"].get("expert", []) == ([] if failure else [
+        {"bar": 2, "cell": 2, "before": ["Kick"], "after": ["Snare"]},
+    ])
+
+
+@pytest.mark.parametrize("error", [False, True])
+def test_only_hybrid_emits_optional_practice_and_never_edits_the_score(rhythm, tmp_path, monkeypatch, error):
+    from sidecar.src.drummer_adt import practice
+    audio, _ = rhythm
+    change = {"bar": 1, "cell": 0, "before": [], "after": ["Hi-Hat Closed"],
+              "practice": "shaker", "accent": True}
+    calls = []
+
+    def propose(path, clock, grid, tuplets, reserved):
+        assert path.name == "drums.wav" and clock.numerator == 4
+        calls.append(True)
+        if error:
+            raise RuntimeError("practice unavailable")
+        return [change]
+
+    monkeypatch.setattr(practice, "propose", propose)
+    for mode in ("hybrid", "adtof"):
+        out = pipeline.run_pipeline(audio, tmp_path / f"{mode}.json", workdir=tmp_path / mode, transcriber=mode)
+        assert not cells(out, "Hi-Hat Closed")
+        assert out["_meta"]["review"].get("expert", []) == ([change] if not error and mode == "hybrid" else [])
+    assert len(calls) == 1

@@ -760,6 +760,20 @@ def run_adt_pipeline(name, audio_path, trim_to_drums=None, ctrl=None):
             **({"barBpm": bar_bpm, "barBpmMode": "section-aligned"} if bar_bpm else {}),
             **({"grooveFeel": groove_feel} if groove_feel != "straight" else {}),
         }
+        if review.get("expert"):
+            # Match the editor's visible length, which hides trailing empty bars.
+            width = grid_payload["timeSignature"][0] * 4
+            last = next((b + 1 for b in reversed(range(grid_payload["total"]))
+                         if (pat.get("barTuplets") or {}).get(str(b))
+                         or any(any(row[b * width:(b + 1) * width]) for row in pat["grid"])),
+                        grid_payload["total"])
+            changes = [c for c in review["expert"] if c["bar"] <= last]
+            if changes:
+                grid_payload["expertReview"] = {
+                    "changes": changes, "total": last, "meter": grid_payload["timeSignature"],
+                    "bpm": _round_bpm(pat["bpm"]), "barBpm": bar_bpm, "grooveFeel": groove_feel,
+                    "offsetMs": -int(round(payload["_meta"]["first_downbeat_sec"] * 1000)),
+                }
         (sdir / "omr_grid.json").write_text(
             json.dumps(grid_payload, ensure_ascii=False, indent=2), encoding="utf-8")
         # Reuse the pipeline's beat-tracker output for the editor's tempo
@@ -1144,18 +1158,18 @@ def grid_source(name):
 
 
 def grid_review_meta(name):
-    """copiedBars / rhythmBroken / warnings from omr_grid.json (editor
-    badges). Returns (copied, broken_set, warnings)."""
+    """Load immutable import diagnostics separately from saved review decisions."""
     p = song_dir(name) / "omr_grid.json"
     if not p.exists():
-        return {}, set(), []
+        return {}, set(), [], None
     try:
         d = json.loads(p.read_text(encoding="utf-8"))
         copied = {int(k): int(v) for k, v in (d.get("copiedBars") or {}).items()}
         broken = {int(b) for b in (d.get("rhythmBroken") or [])}
-        return copied, broken, list(d.get("warnings") or [])
+        expert = d.get("expertReview") if d.get("source") == "adt" else None
+        return copied, broken, list(d.get("warnings") or []), expert
     except Exception:
-        return {}, set(), []
+        return {}, set(), [], None
 
 
 def _normalize_score_metadata(subtitle=None, author=None, score_title=None):
@@ -1640,6 +1654,9 @@ def build_zip(name, grid, total, bpm_override=None, offset_override=None, bar_bp
     studio_meta = song_dir(name) / "document_studio.json"
     metadata = json.loads(studio_meta.read_text(encoding="utf-8")) if studio_meta.exists() else {}
     metadata["score"] = json.loads((song_dir(name) / "annotated_grid.json").read_text(encoding="utf-8")) if (song_dir(name) / "annotated_grid.json").exists() else {}
+    # Expert review is local project state. Export only the accepted music.
+    metadata["score"].pop("expertDecisions", None)
+    metadata["score"].pop("expertReview", None)
     backup["pattern"]["documentData"] = metadata
     out = Path(out_path) if out_path is not None else song_dir(name) / f"{name}.dmo"
     write_document(out, backup, metadata)
@@ -2645,8 +2662,14 @@ def _effective_total(name):
     OMR over-segmentation leaves (no onsets, no sheet image, no manual mr/ins).
     Middle rest bars (with a sheet image) are kept. None if the grid can't load."""
     try:
-        if grid_source(name) == "score":
+        source = grid_source(name)
+        if source == "score":
             return load_grid(name)[1]
+        if source == "adt" and (song_dir(name) / "annotated_grid.json").exists():
+            saved = _stored_doc(name) or {}
+            # A confirmed deletion can empty the final bar. Keep it addressable for rollback.
+            if "applied" in saved.get("expertDecisions", {}).values():
+                return saved["total"]
         last = 0
         for i, _img_bar, has_image, m, ins, has_hits in _bar_meta(name):
             if has_hits or has_image or m or ins:
@@ -2685,7 +2708,7 @@ def song(name: str):
     mr, has_img = multirest_map(name)
     saved = _saved_bars(name)
     stored = _stored_doc(name)
-    copied, rhythm_broken, warnings = grid_review_meta(name)
+    copied, rhythm_broken, warnings, expert = grid_review_meta(name)
     dyn_flat = _saved_dynamics(name, total)
     bars = []
     for i in range(total):
@@ -2731,16 +2754,19 @@ def song(name: str):
             entry["cellTechniques"] = techniques[i]
         if i < len(stickings) and stickings[i]:
             entry["sticking"] = stickings[i]
+    source = grid_source(name)
     resolved_warnings = (
         list(stored["warnings"] or [])
         if stored and "warnings" in stored
-        else (manifest.get("scoreWarnings", []) if grid_source(name) == "score" else warnings)
+        else (manifest.get("scoreWarnings", []) if source == "score" else warnings)
     )
     return {"name": name, "total": total, "drums": DRUMS, "bars": bars,
             "timeSignature": signature,
             "dynamics": dyn_flat,
             "grooveFeel": _groove_feel(name),
-            "source": grid_source(name), "warnings": resolved_warnings,
+            "source": source, "warnings": resolved_warnings,
+            **({"expertReview": expert, "expertDecisions": (stored or {}).get("expertDecisions", {})}
+               if expert and source == "adt" else {}),
             "cellsPerBar": cpb, "hasAudio": has_audio(name),
             "hasVideo": root_video(name).is_file(),
             "copiedCount": len(copied),
@@ -3415,7 +3441,8 @@ _UNSET_SOURCE_TEMPO = object()
 def _write_annotated(name, grid, total, bpm=None, offsetMs=None, ts=None, barBpm=None,
                      bars=None, dynamics=None, subtitle=None, author=None,
                      score_title=None, system_breaks=None, groove_feel=None, meter=None, loop_range=None,
-                     source_tempo=_UNSET_SOURCE_TEMPO, warnings=None, remove_drums_from_bgm=None):
+                     source_tempo=_UNSET_SOURCE_TEMPO, warnings=None, remove_drums_from_bgm=None,
+                     expert_decisions=None):
     from scripts.studio.meter import bar_widths, checked_meter, grid_stride
     # The meter decides the grid stride: `ts` alone still means an x/4 meter, so older clients
     # keep working, while `meter` carries the note value (6/8 stays 6/8).
@@ -3552,12 +3579,20 @@ def _write_annotated(name, grid, total, bpm=None, offsetMs=None, ts=None, barBpm
         payload["loopRange"] = loop
     if warnings is not None:
         payload["warnings"] = [str(w) for w in warnings]
+    prev_doc = (_stored_doc(name) or {}) if expert_decisions is None or remove_drums_from_bgm is None else {}
+    if expert_decisions is None:
+        expert_decisions = prev_doc.get("expertDecisions")
+    if expert_decisions and grid_source(name) == "adt":
+        if not isinstance(expert_decisions, dict):
+            raise ValueError("Invalid expert decisions")
+        review = grid_review_meta(name)[3] or {}
+        allowed = {f"{c['bar']}:{c['cell']}" for c in review.get("changes", [])}
+        payload["expertDecisions"] = {k: v for k, v in expert_decisions.items()
+                                      if k in allowed and v in ("kept", "applied")}
     if remove_drums_from_bgm is not None:
         payload["removeDrumsFromBgm"] = bool(remove_drums_from_bgm)
-    else:
-        prev_doc = _stored_doc(name)
-        if prev_doc and prev_doc.get("removeDrumsFromBgm"):
-            payload["removeDrumsFromBgm"] = True
+    elif prev_doc.get("removeDrumsFromBgm"):
+        payload["removeDrumsFromBgm"] = True
     payload["grooveFeel"] = _normalize_groove_feel(groove_feel) if groove_feel is not None else _groove_feel(name)
     payload.update(_normalize_score_metadata(subtitle, author, score_title))
     from scripts.omr_studio_import import atomic_write, encoded
@@ -3579,7 +3614,7 @@ async def save(req: Request):
                                score_title=d.get("scoreTitle"), system_breaks=d.get("systemBreaks"),
                                groove_feel=d.get("grooveFeel"), meter=d.get("meter"), loop_range=d.get("loopRange"),
                                source_tempo=d.get("sourceTempo", _UNSET_SOURCE_TEMPO),
-                               warnings=d.get("warnings"),
+                               warnings=d.get("warnings"), expert_decisions=d.get("expertDecisions"),
                                remove_drums_from_bgm=d.get("removeDrumsFromBgm"))
     except ValueError as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
@@ -3601,7 +3636,7 @@ async def export(req: Request):
                                score_title=d.get("scoreTitle"), system_breaks=d.get("systemBreaks"),
                                groove_feel=d.get("grooveFeel"), meter=d.get("meter"), loop_range=d.get("loopRange"),
                                source_tempo=d.get("sourceTempo", _UNSET_SOURCE_TEMPO),
-                               warnings=d.get("warnings"),
+                               warnings=d.get("warnings"), expert_decisions=d.get("expertDecisions"),
                                remove_drums_from_bgm=d.get("removeDrumsFromBgm"))
         out, info = build_zip(name, grid, total,
                               bpm_override=d.get("bpm"), offset_override=d.get("offsetMs"),

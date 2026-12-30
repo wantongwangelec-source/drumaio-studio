@@ -136,3 +136,18 @@ def test_consensus_checks_audio_before_filling_silence_or_pruning_a_variation():
     evidence["HH"][66] = 0.8
     out, diag = consensus.safe_consensus_arrangement(original, lo=0.2, evidence=evidence)
     assert diag["applied"] and active(out, "Hi-Hat Closed") == h | {66}
+
+
+def test_consensus_cannot_reopen_a_vetoed_pedal_tail():
+    kicks = {b * 16 + i for b in range(5) for i in (0, 6, 8, 10)} - {74}
+    candidate = pattern(5, Kick=kicks, Snare={16 * b + 4 for b in range(5)})
+    evidence = {"Kick": [0.9] * 80}
+    allowed = {"Kick": [True] * 80}
+    allowed["Kick"][74] = False
+    result, _ = consensus.safe_consensus_arrangement(candidate, evidence=evidence,
+                                                      recovery_mask=allowed)
+    assert active(result, "Kick") == kicks
+    allowed["Kick"][74] = True
+    result, _ = consensus.safe_consensus_arrangement(candidate, evidence=evidence,
+                                                      recovery_mask=allowed)
+    assert active(result, "Kick") == kicks | {74}

@@ -8,3 +8,4 @@
 - [x] 6. Render Agent Dock connection config full-height above the composer without squishing the transcript, tuck optional custom CLI args behind Advanced toggle, and disable `#barVideoBtn` when the score has no source image/video.
 - [x] 7. Constrain library inline rename row within sidebar bounds at fixed 24px height, hide "Open Score" for the already-active song, align BPM `<>` & click-to-cycle rate with Drummer, and merge offset icon + label into one clickable trigger.
 - [x] 8. Run `npm run build`, `npm test`, and `uv run --frozen --project backend --group dev python -m pytest tests scripts -q -p no:cacheprovider`.
+- [x] 9. Show the ready status and target version once beside the restart button. Check both languages, download progress and restart refusal.

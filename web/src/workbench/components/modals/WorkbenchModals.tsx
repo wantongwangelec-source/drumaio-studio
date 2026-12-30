@@ -1077,6 +1077,23 @@ export const AIImportModal: React.FC<{
 };
 
 /* ---------- Active Release & Portable Update Modal ---------- */
+function updateStatusText(lang: Lang, state: UpdateState) {
+  const statusLabels: Record<UpdateState["status"], string> = {
+    idle: tPair(lang, "尚未检查", "Not checked"),
+    checking: tPair(lang, "正在检查…", "Checking…"),
+    current: tPair(lang, "已是最新版本", "Up to date"),
+    available: tPair(lang, "发现新版本", "Update available"),
+    downloading: tPair(lang, "正在下载", "Downloading"),
+    ready: tPair(lang, "更新已就绪", "Update ready"),
+    error: tPair(lang, "检查或下载失败", "Update failed"),
+  };
+
+  const parts = [statusLabels[state.status] || state.status];
+  if (state.availableVersion) parts.push(state.availableVersion);
+  if (state.status === "downloading") parts.push(`${state.progress ?? 0}%`);
+  return parts.join(" · ");
+}
+
 export const UpdateModal: React.FC<{
   lang: Lang;
   state: UpdateState;
@@ -1096,16 +1113,6 @@ export const UpdateModal: React.FC<{
       setAutoDownload(state.autoDownload !== false);
     }
   }, [state.autoCheck, state.autoDownload, state.error, state.loaded, touchedPrefs]);
-
-  const statusLabels: Record<UpdateState["status"], string> = {
-    idle: tPair(lang, "尚未检查", "Not checked"),
-    checking: tPair(lang, "正在检查…", "Checking…"),
-    current: tPair(lang, "已是最新版本", "Up to date"),
-    available: tPair(lang, "发现新版本", "Update available"),
-    downloading: tPair(lang, "正在下载", "Downloading"),
-    ready: tPair(lang, "更新已就绪", "Update ready"),
-    error: tPair(lang, "检查或下载失败", "Update failed"),
-  };
 
   const bridge = getDesktopBridge();
   const runAction = async (fn: () => Promise<unknown>) => {
@@ -1206,9 +1213,7 @@ export const UpdateModal: React.FC<{
         <strong>{state.currentVersion || "dev"}</strong>
       </p>
       <p id="updateStatus" style={{ margin: 0, color: "var(--color-secondary)", fontWeight: 700 }}>
-        {statusLabels[state.status] || state.status}
-        {state.availableVersion ? ` · ${state.availableVersion}` : ""}
-        {state.status === "downloading" ? ` · ${state.progress ?? 0}%` : ""}
+        {updateStatusText(lang, state)}
       </p>
       {state.status === "downloading" && (
         <progress max={100} value={state.progress ?? 0} style={{ width: "100%" }} />
@@ -1802,16 +1807,6 @@ export const SettingsModal: React.FC<{
   const bridge = getDesktopBridge();
   const busy = updateState.status === "checking" || updateState.status === "downloading";
 
-  const statusLabels: Record<UpdateState["status"], string> = {
-    idle: tPair(lang, "尚未检查", "Not checked"),
-    checking: tPair(lang, "正在检查…", "Checking…"),
-    current: tPair(lang, "已是最新版本", "Up to date"),
-    available: tPair(lang, "发现新版本", "Update available"),
-    downloading: tPair(lang, "正在下载", "Downloading"),
-    ready: tPair(lang, "更新已就绪", "Update ready"),
-    error: tPair(lang, "检查或下载失败", "Update failed"),
-  };
-
   const handleSaveAI = async () => {
     setAiError("");
     setAiSaved(false);
@@ -2291,24 +2286,9 @@ export const SettingsModal: React.FC<{
                   </>
                 )}
               </p>
-              {updateState.status === "ready" && (
+              {updateState.status === "ready" ? (
                 <div id="updateReadyBanner" className="wb-update-ready-banner" role="status">
-                  <div>
-                    <strong>
-                      {tPair(
-                        lang,
-                        `新版本 ${updateState.availableVersion || ""} 已下载就绪`,
-                        `Version ${updateState.availableVersion || ""} is ready to install`,
-                      )}
-                    </strong>
-                    <p className="wb-note">
-                      {tPair(
-                        lang,
-                        "点击右侧按钮重启应用以完成更新。",
-                        "Click to restart the app and finish updating.",
-                      )}
-                    </p>
-                  </div>
+                  <strong>{updateStatusText(lang, updateState)}</strong>
                   <Button
                     id="updateRestart"
                     variant="primary"
@@ -2331,12 +2311,11 @@ export const SettingsModal: React.FC<{
                     {tPair(lang, "重启更新", "Restart to update")}
                   </Button>
                 </div>
+              ) : (
+                <p id="updateStatus" style={{ margin: 0, color: "var(--color-secondary)", fontWeight: 700 }}>
+                  {updateStatusText(lang, updateState)}
+                </p>
               )}
-              <p id="updateStatus" style={{ margin: 0, color: "var(--color-secondary)", fontWeight: 700 }}>
-                {statusLabels[updateState.status] || updateState.status}
-                {updateState.availableVersion ? ` · ${updateState.availableVersion}` : ""}
-                {updateState.status === "downloading" ? ` · ${updateState.progress ?? 0}%` : ""}
-              </p>
               {updateState.status === "downloading" && (
                 <progress max={100} value={updateState.progress ?? 0} style={{ width: "100%" }} />
               )}

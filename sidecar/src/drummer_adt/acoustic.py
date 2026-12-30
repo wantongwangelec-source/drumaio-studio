@@ -117,7 +117,7 @@ def compute_evidence(drum_kit_dir, adtof_activations, cell_times,
     return ev
 
 
-def acoustic_recheck(grid, drums, evidence, thresholds=None):
+def acoustic_recheck(grid, drums, evidence, thresholds=None, *, recovery_mask=None):
     """Return (new_grid, diag). `evidence[class]` is a length-N array of
     per-cell acoustic confidence in ~[0,1]. Confident (mid) cells untouched;
     weak detected hits dropped; strong empty cells recovered."""
@@ -135,6 +135,7 @@ def acoustic_recheck(grid, drums, evidence, thresholds=None):
         if not present_rows:
             continue
         tgt = idx.get(target, present_rows[0])
+        allowed = (recovery_mask or {}).get(cls)
         for c in range(N):
             if c >= len(ev):
                 break
@@ -146,6 +147,8 @@ def acoustic_recheck(grid, drums, evidence, thresholds=None):
                         g[r][c] = 0
                         dropped += 1
             elif (not on) and hi <= 1.0 and e >= hi:
+                if allowed is not None and not allowed[c]:
+                    continue
                 g[tgt][c] = 1
                 recovered += 1
     return g, {"acoustic_dropped": dropped, "acoustic_recovered": recovered}

@@ -748,6 +748,8 @@ function stubFetchWithWarnings(warnings: string[], song = makeSongFixture()) {
               barBpm: song.barBpm,
               dynamics: song.dynamics,
               systemBreaks: song.systemBreaks,
+              expertReview: song.expertReview,
+              expertDecisions: song.expertDecisions,
               warnings,
               bars: song.bars.map((b, bi) => ({
                 ...b,
@@ -810,6 +812,196 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
       "DemoBeat",
       "JazzWaltz",
     ]);
+  });
+
+  it("keeps practice arrangements separate, groups a phrase, confirms and restores its accents", async () => {
+    localStorage.clear();
+    const song = makeSongFixture();
+    song.source = "adt";
+    song.drums.push("Hi-Hat Closed");
+    song.grid = song.drums.map(() => Array(32).fill(0));
+    song.expertReview = {
+      total: 2, meter: [4, 4], bpm: 120, offsetMs: -150, barBpm: { "2": 132 }, grooveFeel: "straight",
+      changes: [
+        { bar: 1, cell: 1, before: [], after: ["Kick"] },
+        { bar: 1, cell: 0, before: [], after: ["Hi-Hat Closed"], practice: "tambourine" },
+        { bar: 2, cell: 4, before: [], after: ["Hi-Hat Closed"], practice: "tambourine", accent: true },
+      ],
+    };
+    stubFetchWithWarnings(["ADT hi-hat [1]"], song);
+    const { container, findByText } = render(<App />);
+    const click = (selector: string) => fireEvent.click(document.querySelector(selector)!);
+    fireEvent.click(await findByText("DemoBeat"));
+    await waitFor(() => expect(container.querySelector("#noticesToggle")).toHaveTextContent(/练习编配|Practice/));
+    click("#noticesToggle");
+    click("#expertSelectAll");
+    click("#expertApply");
+    expect(document.querySelector("#confirmActionModal")).toHaveTextContent(/1 处|1 position/);
+    click("#confirmActionOk");
+    await waitFor(() => expect(container.querySelector("#expertApplied")).toBeInTheDocument());
+    click("#practiceTab");
+    expect(container.querySelector(".wb-practice-section")).toHaveTextContent(/铃鼓|[Tt]ambourine/);
+    expect(container.querySelector(".wb-practice-section")).toHaveTextContent(/闭镲|[Cc]losed/);
+    expect(container.querySelector(".wb-practice-section")).toHaveTextContent(/重音|accent/);
+    expect(container.querySelectorAll(".wb-practice-section")).toHaveLength(1);
+    expect(container.querySelector("#practiceApply")).toBeDisabled();
+    click(".wb-practice-section input");
+    click("#practiceApply");
+    const modal = document.querySelector("#confirmActionModal") as HTMLElement;
+    expect(modal).toHaveTextContent(/2 处|2 positions/);
+    expect(modal).toHaveTextContent(/编配|arrangement/i);
+    fireEvent.click(within(modal).getByText(/取消|Cancel/));
+    expect(container.querySelector(".wb-practice-section input")).toBeChecked();
+    click("#practiceApply");
+    click("#confirmActionOk");
+    await waitFor(() => expect(container.querySelector("#practiceRevert")).toBeInTheDocument());
+    click("#undoEdit");
+    expect(container.querySelector("#practiceApply")).toBeInTheDocument();
+    click("#redoEdit");
+    click("#practiceSelectAll");
+    click("#practiceRevert");
+    click("#confirmActionOk");
+    await waitFor(() => expect(container.querySelector("#practiceApply")).toBeInTheDocument());
+    click("#practiceSelectAll");
+    click("#practiceKeep");
+    expect(container.querySelector(".wb-practice-section")).toBeNull();
+    expect(container.querySelector("#expertApplied")).toBeInTheDocument();
+  });
+
+  it("still advertises practice rollback when a separate correction is pending on reopen", async () => {
+    localStorage.clear();
+    const song = makeSongFixture();
+    song.source = "adt";
+    song.expertReview = {
+      total: 2, meter: [4, 4], bpm: 120, offsetMs: -150, barBpm: { "2": 132 }, grooveFeel: "straight",
+      changes: [
+        { bar: 1, cell: 1, before: [], after: ["Kick"] },
+        { bar: 1, cell: 4, before: [], after: ["Snare"], practice: "clap" },
+      ],
+    };
+    song.expertDecisions = { "1:4": "applied" };
+    stubFetchWithWarnings([], song);
+    const { container, findByText } = render(<App />);
+    fireEvent.click(await findByText("DemoBeat"));
+    await waitFor(() => expect(container.querySelector("#noticesToggle")).toBeInTheDocument());
+    expect(container.querySelector("#noticesToggle")).toHaveTextContent(/编配可回退|Revert practice/i);
+    fireEvent.click(container.querySelector("#noticesToggle")!);
+    fireEvent.click(container.querySelector("#practiceTab")!);
+    expect(container.querySelector(".wb-practice-section")).toHaveTextContent(/拍手|handclaps/i);
+    expect(container.querySelector("#practiceRevert")).toBeDisabled();
+  });
+
+  it("labels suggested edits consistently through confirmation, undo, redo and rollback", async () => {
+    localStorage.clear();
+    localStorage.setItem("drumaio.language", "zh-CN");
+    const song = makeSongFixture();
+    song.source = "adt";
+    song.expertReview = {
+      total: 2, meter: [4, 4], bpm: 120, offsetMs: -150, barBpm: { "2": 132 }, grooveFeel: "straight",
+      changes: [
+        { bar: 1, cell: 0, before: ["Kick"], after: [] },
+        { bar: 2, cell: 4, before: [], after: ["Snare"] },
+      ],
+    };
+    stubFetchWithWarnings([], song);
+    const { container, findByText } = render(<App />);
+    fireEvent.click(await findByText("DemoBeat"));
+    const rows = () => container.querySelectorAll(".wb-expert-row");
+    const click = (selector: string) => fireEvent.click(document.querySelector(selector)!);
+    await waitFor(() => expect(container.querySelector("#noticesToggle")).toBeInTheDocument());
+    expect(container.querySelector("#noticesToggle")).toHaveTextContent("校对建议 2");
+    expect(container.querySelector("#noticesToggle")).toHaveAttribute("title", expect.stringContaining("校对建议"));
+    click("#noticesToggle");
+    expect(container.querySelector(".wb-expert-head strong")).toHaveTextContent("校对建议");
+    expect(rows()).toHaveLength(2);
+    expect(rows()[0]).toHaveTextContent(/底鼓|Kick/);
+    expect(rows()[1]).toHaveTextContent(/军鼓|Snare/);
+    const target = container.querySelector('.wb-bar-card[data-bar="2"]')!;
+    const scroll = vi.spyOn(target, "scrollIntoView");
+    fireEvent.click(rows()[1].querySelector(".wb-jump-chip")!);
+    expect(target).toHaveClass("focused");
+    await waitFor(() => expect(scroll).toHaveBeenCalledWith({ block: "start" }));
+    scroll.mockRestore();
+    expect(container.querySelector("#expertApply")).toBeDisabled();
+    fireEvent.click(rows()[1].querySelector("input")!);
+    click("#expertApply");
+    const modal = document.querySelector("#confirmActionModal") as HTMLElement;
+    expect(modal).toHaveTextContent("应用选中的校对建议？");
+    expect(modal).toHaveTextContent(/撤销|undo/i);
+    fireEvent.click(within(modal).getByText(/取消|Cancel/));
+    expect(container.querySelector(".wb-hud-dirty")).toBeNull();
+    expect(rows()).toHaveLength(2);
+    expect(rows()[1].querySelector("input")).toBeChecked();
+    click("#expertApply");
+    click("#confirmActionOk");
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    expect(rows()[0]).toHaveTextContent(/底鼓|Kick/);
+    expect(container.querySelector(".wb-hud-dirty")).toBeInTheDocument();
+    click("#undoEdit");
+    expect(rows()).toHaveLength(2);
+    expect(container.querySelector("#expertApplied")).toBeNull();
+    click("#redoEdit");
+    expect(rows()).toHaveLength(1);
+    click("#expertApplied");
+    expect(rows()[0]).toHaveTextContent(/军鼓|Snare/);
+    click(".wb-expert-row input");
+    click("#expertRevert");
+    expect(document.querySelector("#confirmActionModal")).toHaveTextContent("回退选中的校对修改？");
+    click("#confirmActionOk");
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    click("#expertSelectAll");
+    click("#expertKeep");
+    expect(container.querySelector("#noticesToggle")).toBeNull();
+    click("#undoEdit");
+    expect(container.querySelector("#noticesToggle")).toBeInTheDocument();
+  });
+
+  it("discards expert confirmation if the document changes under the dialog", async () => {
+    localStorage.clear();
+    const song = makeSongFixture();
+    song.source = "adt";
+    song.expertReview = {
+      total: 2, meter: [4, 4], bpm: 120, offsetMs: -150, barBpm: { "2": 132 }, grooveFeel: "straight",
+      changes: [{ bar: 1, cell: 0, before: ["Kick"], after: [] }],
+    };
+    stubFetchWithWarnings(["ADT timing [2]"], song);
+    const { container, findByText } = render(<App />);
+    fireEvent.click(await findByText("DemoBeat"));
+    await waitFor(() => expect(container.querySelector("#noticesToggle")).toBeInTheDocument());
+    const click = (selector: string) => fireEvent.click(document.querySelector(selector)!);
+    click("#noticesToggle");
+    click(".wb-notice-item .wb-notice-fix-btn");
+    click("#expertSelectAll");
+    click("#expertApply");
+    expect(document.querySelector("#confirmActionModal")).toBeInTheDocument();
+    click("#undoEdit");
+    click("#confirmActionOk");
+    await waitFor(() => expect(document.querySelector("#confirmActionModal")).toBeNull());
+    expect(container.querySelector(".wb-notice-item")).toHaveTextContent(/核对节拍|Check timing/);
+    expect(container.querySelector("#expertApply")).toBeInTheDocument();
+    expect(container.querySelector("#expertApplied")).toBeNull();
+  });
+
+  it("keeps suggested edits separate from ordinary quick fixes", async () => {
+    localStorage.clear();
+    localStorage.setItem("drumaio.language", "en");
+    const song = makeSongFixture();
+    song.source = "adt";
+    song.expertReview = {
+      total: 2, meter: [4, 4], bpm: 120, offsetMs: -150, barBpm: { "2": 132 }, grooveFeel: "straight",
+      changes: [{ bar: 1, cell: 0, before: ["Kick"], after: [] }],
+    };
+    stubFetchWithWarnings(["warning 1", "warning 2"], song);
+    const { container, findByText } = render(<App />);
+    fireEvent.click(await findByText("DemoBeat"));
+    await waitFor(() => expect(container.querySelector("#noticesToggle")).toBeInTheDocument());
+    expect(container.querySelector("#noticesToggle")).toHaveTextContent("1 suggested edit");
+    fireEvent.click(container.querySelector("#noticesToggle")!);
+    expect(container.querySelector(".wb-expert-head strong")).toHaveTextContent("Suggested edits");
+    fireEvent.click(container.querySelector(".wb-notices-head .wb-notice-fix-btn")!);
+    expect(container.querySelectorAll(".wb-notice-item")).toHaveLength(0);
+    expect(container.querySelectorAll(".wb-expert-row")).toHaveLength(1);
+    expect(container.querySelector("#expertApplied")).toBeNull();
   });
 
   it("lets the user jump to ADT checks and acknowledge them without applying a grid repair", async () => {

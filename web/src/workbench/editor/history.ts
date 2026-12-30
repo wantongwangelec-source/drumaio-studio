@@ -40,6 +40,7 @@ export interface EditorSnapshot {
   systemBreaks: number[];
   loopRange?: LoopRange;
   warnings?: string[];
+  expertDecisions?: SongPayload["expertDecisions"];
 }
 
 export class BoundedHistory<T> {
@@ -116,6 +117,7 @@ export function cloneSnapshot(s: EditorSnapshot): EditorSnapshot {
     systemBreaks: [...s.systemBreaks],
     loopRange: s.loopRange && [...s.loopRange],
     ...(s.warnings ? { warnings: [...s.warnings] } : {}),
+    ...(s.expertDecisions ? { expertDecisions: { ...s.expertDecisions } } : {}),
   };
 }
 

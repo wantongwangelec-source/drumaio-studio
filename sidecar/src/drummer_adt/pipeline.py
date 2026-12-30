@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from .complexity_router import route as route_transcriber
+from . import playing
 from .disambiguate_hh import rewrite_midi_hh, split_hh_cells_by_stem_decay
 from .drum_mapping import ADTOF_PITCH_TO_DRUMMER, MT3_PITCH_TO_DRUMMER, STEM_FIRST_PITCH_TO_DRUMMER
 from .quantize import (
@@ -1139,6 +1140,7 @@ def _local_hat_cells(adtof, jarredou, *, cells_per_bar):
 def _apply_hybrid_corrections(
     grid: list[list[int]],
     hybrid_aux: dict,
+    jarredou_grid: list[list[int]],
     *,
     bpm: float,
     bars: int,
@@ -1170,16 +1172,6 @@ def _apply_hybrid_corrections(
     # All position-based cleanup below must use the song's REAL bar length;
     # the 4/4-specific cell-set priors additionally stand down when it isn't 16.
     cells_per_bar = numerator * 4
-
-    jarredou_grid = build_grid_from_midi(
-        hybrid_aux["jarredou_midi"],
-        bpm=bpm,
-        bars=bars,
-        first_downbeat_sec=first_downbeat_sec,
-        time_signature_numerator=numerator,
-        downbeats_sec=forward_downbeats,
-        cell_times_sec=cell_times_sec,
-    )
 
     # --- Snare pass --------------------------------------------------
     snare_idx = drummer_index("Snare")
@@ -1554,6 +1546,42 @@ def _select_song_start(
     return round(max(0.0, first - bars_back * bar_duration_sec), 6)
 
 
+def _finish_grid(grid, evidence, events, clock, transcriber, *, recovery_mask=None):
+    """Run the release finish on one independent grid. Masks are for review only."""
+    from .drum_mapping import DRUMMER_DRUM_ORDER
+
+    diag = {}
+    if evidence:
+        from .acoustic import acoustic_recheck
+        grid, recheck = acoustic_recheck(grid, DRUMMER_DRUM_ORDER, evidence, recovery_mask=recovery_mask)
+        diag.update(recheck)
+        if recovery_mask is None:
+            print(f"[3/3] acoustic recheck: +{recheck['acoustic_recovered']} recovered, "
+                  f"-{recheck['acoustic_dropped']} dropped (kick/snare)")
+
+    if os.environ.get("DRUMMER_EIGHTH_SNAP") == "1":
+        snap = _snap_eighth_dominant_drums(grid, cells_per_bar=clock.numerator * 4)
+        diag.update(snap)
+        if recovery_mask is None:
+            print(f"[3/3] 8th-snap: {snap['eighth_snap_moved']} hits on "
+                  f"{snap['eighth_snap_rows']} rows snapped to 8th grid")
+
+    if transcriber == "hybrid":
+        from .consensus import safe_consensus_arrangement
+        out, consensus = safe_consensus_arrangement(
+            {"grid": grid, "drums": DRUMMER_DRUM_ORDER, "bars": len(clock.starts) - 1},
+            evidence=evidence, recovery_mask=recovery_mask,
+        )
+        grid = out["grid"]
+        diag["structural_consensus"] = consensus
+        if recovery_mask is None:
+            print(f"[3/3] structural consensus: {'applied' if consensus['applied'] else 'skipped'} "
+                  f"(auto={consensus.get('automatic', 0)}, contested={consensus.get('contested', 0)})")
+
+    tuplets = refine_subdivisions(grid, events, clock)
+    return grid, tuplets, diag
+
+
 def run_pipeline(
     audio_path: str | Path,
     grid_out: str | Path,
@@ -1906,7 +1934,7 @@ def run_pipeline(
         pitch_map=pitch_map,
     )
 
-    evidence = {}
+    evidence, kit = {}, {}
     if drum_kit_dir.exists() and any(drum_kit_dir.glob("*(kick)*.wav")):
         try:
             import tempfile
@@ -1919,14 +1947,23 @@ def run_pipeline(
                 ))[0]
             evidence = compute_evidence(drum_kit_dir, activations, clock.cells,
                                         classes=("Kick", "Snare", "HH"))
+            if transcriber == "hybrid":
+                kit = playing.measure_kit(drum_kit_dir, activations, clock.cells)
         except Exception as exc:  # Optional acoustic recheck. Keep the raw detections.
             print(f"[3/3] acoustic recheck skipped: {type(exc).__name__}: {exc}")
 
     hybrid_diag: dict | None = None
     if transcriber == "hybrid" and hybrid_aux is not None:
+        raw_grid = [row[:] for row in grid]
+        secondary_grid = build_grid_from_midi(
+            hybrid_aux["jarredou_midi"], bpm=bpm, bars=bars,
+            first_downbeat_sec=first_downbeat_sec, time_signature_numerator=numerator,
+            cell_times_sec=clock.cells,
+        )
         hybrid_diag = _apply_hybrid_corrections(
             grid,
             hybrid_aux,
+            secondary_grid,
             bpm=bpm,
             bars=bars,
             first_downbeat_sec=first_downbeat_sec,
@@ -1962,49 +1999,32 @@ def run_pipeline(
             f"short transient crash false-positives dropped"
         )
 
-    if evidence:
-        from .acoustic import acoustic_recheck
-        from .drum_mapping import DRUMMER_DRUM_ORDER
-        grid, recheck = acoustic_recheck(grid, DRUMMER_DRUM_ORDER, evidence)
-        physical_diag.update(recheck)
-        print(f"[3/3] acoustic recheck: +{recheck['acoustic_recovered']} recovered, "
-              f"-{recheck['acoustic_dropped']} dropped (kick/snare)")
-
-    # 8th-note snap for half-time / blast-beat songs (opt-in). Detects
-    # 8th-dominant rows per-drum and snaps stray 16th detections back to
-    # the 8th grid — fixes the full-tempo-transcription artifact on songs
-    # like Rumbling without touching genuine 16th-note parts.
-    import os as _os_snap
-    if _os_snap.environ.get("DRUMMER_EIGHTH_SNAP") == "1":
-        snap_diag = _snap_eighth_dominant_drums(grid, cells_per_bar=numerator * 4)
-        physical_diag.update(snap_diag)
-        print(
-            f"[3/3] 8th-snap: {snap_diag['eighth_snap_moved']} hits on "
-            f"{snap_diag['eighth_snap_rows']} rows snapped to 8th grid"
-        )
-
-    # Candidate-only structural consensus for the default hybrid path.  It is
-    # deliberately self-gated: repeated grooves are broadcast only when the
-    # number of near-unanimous decisions is at least the number of unresolved
-    # middle-frequency marks.  Ambiguous songs stand down unchanged, preventing
-    # the regression seen when consensus was applied unconditionally.
+    # Never pass expert vetoes or playing edits into the emitted score. Both
+    # paths start before recovery, since masking can also alter consensus.
+    candidate = [row[:] for row in grid] if hybrid_diag is not None and kit else None
+    grid, bar_tuplets, finish_diag = _finish_grid(grid, evidence, events, clock, transcriber)
+    physical_diag.update(finish_diag)
+    changes = []
+    if candidate is not None:
+        try:
+            mask = playing.recovery_mask(kit, raw_grid, candidate)
+            candidate, spans, _ = _finish_grid(candidate, evidence, events, clock, transcriber,
+                                               recovery_mask=mask)
+            diagnostics = playing.apply_performance(
+                candidate, raw_grid, secondary_grid, kit, numerator * 4, spans,
+            )
+            changes = playing.review_changes(grid, candidate, numerator * 4, bar_tuplets, spans)
+            physical_diag["playing"] = {**diagnostics, "suggested_positions": len(changes), "applied": False}
+        except Exception as exc:
+            print(f"[3/3] expert review skipped: {type(exc).__name__}: {exc}")
     if transcriber == "hybrid":
-        from .consensus import safe_consensus_arrangement
-        from .drum_mapping import DRUMMER_DRUM_ORDER as _consensus_drums
-
-        _consensus_out, _consensus_diag = safe_consensus_arrangement(
-            {"grid": grid, "drums": _consensus_drums, "bars": bars}, evidence=evidence,
-        )
-        grid = _consensus_out["grid"]
-        physical_diag["structural_consensus"] = _consensus_diag
-        print(
-            f"[3/3] structural consensus: "
-            f"{'applied' if _consensus_diag['applied'] else 'skipped'} "
-            f"(auto={_consensus_diag.get('automatic', 0)}, "
-            f"contested={_consensus_diag.get('contested', 0)})"
-        )
-
-    bar_tuplets = refine_subdivisions(grid, events, clock)
+        try:
+            from .practice import propose
+            arrangements = propose(drums_wav, clock, grid, bar_tuplets, changes)
+            changes.extend(arrangements)
+            physical_diag["practice"] = {"suggested_positions": len(arrangements), "applied": False}
+        except Exception as exc:  # Auxiliary percussion must never block a transcription.
+            print(f"[3/3] practice review skipped: {type(exc).__name__}: {exc}")
     bgm_offset_ms = -int(round(first_downbeat_sec * 1000))
     out_path = write_candidate_pattern(
         out_path=grid_out,
@@ -2033,6 +2053,7 @@ def run_pipeline(
         "review": {
             "timing": timing_review_bars(clock, events, beats["downbeats"]),
             "hats": (hybrid_diag or {}).get("review_bars", []),
+            **({"expert": changes} if changes else {}),
         },
         "half_bar_phase_fixed": half_bar_phase_fixed,
         "bar_phase_shift_beats": bar_phase_shift_beats,

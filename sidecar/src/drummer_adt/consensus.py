@@ -382,6 +382,7 @@ def safe_consensus_arrangement(
     hi: float = 0.75,
     lo: float = 0.1,
     evidence: dict | None = None,
+    recovery_mask: dict | None = None,
     jaccard_thr: float = 0.7,
 ) -> tuple[dict, dict]:
     """Apply consensus only when its internal evidence is self-consistent.
@@ -443,12 +444,15 @@ def safe_consensus_arrangement(
             drum = drums[di]
             key = "HH" if drum.startswith("Hi-Hat") else drum
             confidence = evidence.get(key)
+            allowed = (recovery_mask or {}).get(key)
             if confidence is None or key not in {"Kick", "Snare", "HH"}:
                 continue
             for bar in clusters[ci]:
                 start = bar * cpb
                 idx = start + cell
                 if grid[di][idx] or idx >= len(confidence) or confidence[idx] < 0.25:
+                    continue
+                if allowed is not None and not allowed[idx]:
                     continue
                 occupied = {d for d, row in zip(drums, result) if row[idx]}
                 if (any(d.startswith(("Tom", "Crash")) for d in occupied)

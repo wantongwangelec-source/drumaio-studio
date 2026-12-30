@@ -401,8 +401,10 @@ it("saves update preferences before checking and reports a declined restart", as
   view.rerender(<UpdateModal lang="en" state={{ ...available, status: "downloading", progress: 42 }}
     onStateChange={onStateChange} onClose={onClose} />);
   expect(screen.getByRole("progressbar")).toHaveAttribute("value", "42");
+  expect(document.querySelector("#updateStatus")).toHaveTextContent("Downloading · 0.4.0 · 42%");
   expect(button("Check for updates")).toBeDisabled();
   view.rerender(<UpdateModal lang="en" state={ready} onStateChange={onStateChange} onClose={onClose} />);
+  expect(document.querySelector("#updateStatus")).toHaveTextContent("Update ready · 0.4.0");
   fireEvent.click(button("Restart to update"));
   expect(await screen.findByText(/Restart declined/)).toBeVisible();
   expect(onClose).not.toHaveBeenCalled();
@@ -698,6 +700,7 @@ it("exposes per-drum volume & color mix in DrumSoundsPanel, played-note cursor o
   expect(onCursorStepChange).toHaveBeenCalledWith("note");
 
   fireEvent.click(screen.getByRole("button", { name: /Updates/i }));
+  expect(document.querySelector("#updateStatus")).toHaveTextContent("Not checked");
   expect(screen.queryByLabelText(/token/i)).not.toBeInTheDocument();
   expect(screen.queryByText(/regional CDN/i)).not.toBeInTheDocument();
 
@@ -727,7 +730,10 @@ it("exposes per-drum volume & color mix in DrumSoundsPanel, played-note cursor o
       onClose={vi.fn()}
     />,
   );
-  expect(document.querySelector("#updateReadyBanner")).toBeInTheDocument();
+  expect(document.querySelector("#updateReadyBanner strong")).toHaveTextContent("Update ready · 0.4.3");
+  expect(document.querySelector(".wb-settings-panel")?.textContent?.match(/0\.4\.3/g)).toHaveLength(1);
+  expect(document.querySelector("#updateStatus")).toBeNull();
+  expect(document.querySelector("#updateReadyBanner .wb-note")).toBeNull();
   expect(document.querySelector("#updateRestart")).toBeInTheDocument();
   expect(document.querySelector("#updateRestart")?.textContent).toBe("Restart to update");
   expect(document.querySelector("#updateCheck")?.textContent).toBe("Check for updates");
@@ -758,6 +764,8 @@ it("exposes per-drum volume & color mix in DrumSoundsPanel, played-note cursor o
       onClose={vi.fn()}
     />,
   );
+  expect(document.querySelector("#updateReadyBanner strong")).toHaveTextContent("更新已就绪 · 0.4.4");
+  expect(document.querySelector(".wb-settings-panel")?.textContent?.match(/0\.4\.4/g)).toHaveLength(1);
   expect(document.querySelector("#updateRestart")?.textContent).toBe("重启更新");
   expect(document.querySelector("#updateCheck")?.textContent).toBe("检测更新");
   settingsView.unmount();

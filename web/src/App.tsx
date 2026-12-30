@@ -62,7 +62,10 @@ import {
   type LanReceiveStatus,
   type LibrarySongItem,
   type SongPayload,
+  type ExpertChange,
 } from "./workbench/api/client";
+import { ExpertReviewPanel, expertConfirmation } from "./workbench/components/ExpertReviewPanel";
+import { applyExpertSelection, availableExpertChanges, expertKey, type ExpertAction } from "./workbench/editor/expertReview";
 import { barCellCounts, playbackPosition, WorkbenchAudioEngine, type PlaybackState, type PracticeOptions } from "./workbench/audio/engine";
 import { backingTimeline } from "./workbench/audio/sourceTimeline";
 import { createStageProgressTracker } from "./workbench/utils/stageProgress";
@@ -338,6 +341,7 @@ function makeSnapshot(song: SongPayload): EditorSnapshot {
     systemBreaks: song.systemBreaks || [],
     loopRange: song.loopRange,
     warnings: song.warnings || [],
+    ...(song.expertReview ? { expertDecisions: song.expertDecisions ?? {} } : {}),
   });
 }
 
@@ -498,6 +502,16 @@ export const App: React.FC = () => {
     return isCursorStepMode(saved) ? saved : "sixteenth";
   });
   const [noticesExpanded, setNoticesExpanded] = useState(false);
+  const { expertGroups, practiceCount, appliedPracticeCount } = useMemo(() => {
+    const groups = availableExpertChanges(song);
+    return {
+      expertGroups: groups,
+      practiceCount: groups.pending.filter(c => c.practice).length,
+      appliedPracticeCount: groups.applied.filter(c => c.practice).length,
+    };
+  }, [song]);
+  const hasExpertReview = expertGroups.pending.length + expertGroups.applied.length > 0;
+  const correctionCount = expertGroups.pending.length - practiceCount;
   const [dragActive, setDragActive] = useState(false);
   const [barJumpDraft, setBarJumpDraft] = useState("");
   const [portalRoot, setPortalRoot] = useState<HTMLDivElement | null>(null);
@@ -2856,9 +2870,9 @@ export const App: React.FC = () => {
           : [];
         return { ...prev, grid: nextGrid, bars: nextBars, warnings: nextWarnings };
       });
-      if (remainingCount === 0) setNoticesExpanded(false);
+      if (remainingCount === 0 && !hasExpertReview) setNoticesExpanded(false);
     },
-    [mutateSong],
+    [mutateSong, hasExpertReview],
   );
 
   const insertBarAtOffset = useCallback(
@@ -2921,6 +2935,32 @@ export const App: React.FC = () => {
     setMarquee(null);
     setSelectedCell((prev) => ({ bar: clamped, drum: prev?.drum ?? 0, cell: 0 }));
   }, []);
+
+  const jumpToExpertChange = useCallback((change: ExpertChange) => {
+    const current = songRef.current;
+    if (!current) return;
+    const voice = change.after.find(d => !change.before.includes(d)) ?? change.before.find(d => !change.after.includes(d));
+    if (!voice) return;
+    setMarquee(null);
+    setSelectedCell({ bar: change.bar - 1, drum: current.drums.indexOf(voice), cell: change.cell });
+    // Distant cards use estimated heights until the regular selection scroll reveals them.
+    requestAnimationFrame(() => {
+      if (songRef.current !== current || selectedCellRef.current?.bar !== change.bar - 1) return;
+      document.querySelector(`.wb-bar-card[data-bar="${change.bar}"]`)?.scrollIntoView?.({ block: "start" });
+    });
+  }, []);
+
+  const handleExpertAction = useCallback(async (action: ExpertAction, changes: ExpertChange[]) => {
+    const original = songRef.current;
+    const revision = docRevRef.current;
+    if (!original || !changes.length) return;
+    if (action !== "keep") {
+      const confirmed = await requestConfirm(expertConfirmation(lang, changes, action === "revert"));
+      if (!confirmed) return;
+    }
+    if (songRef.current !== original || docRevRef.current !== revision) return;
+    mutateSong(prev => applyExpertSelection(prev, changes.map(expertKey), action));
+  }, [lang, mutateSong, requestConfirm]);
 
   const handleBarMeterChange = useCallback(
     (bi: number, nextMeter: TimeSignature | null) => {
@@ -6047,58 +6087,69 @@ export const App: React.FC = () => {
         <div className="wb-statusbar-left">
           {/* System status area (like an OS status bar): one LED for the app's state, the key
               facts that are always worth seeing, and the current progress / result / failure. */}
-          {song && (song.reviewStatus === "candidate" || song.warnings.length > 0) && (
+          {song && (song.reviewStatus === "candidate" || song.warnings.length > 0 || hasExpertReview) && (
             <div className="wb-notices-anchor">
               <button
                 id="noticesToggle"
                 type="button"
                 className="wb-notices-icon-btn"
                 aria-expanded={noticesExpanded}
-                title={
-                  song.warnings.length > 0
-                    ? tPair(
-                        lang,
-                        `共 ${song.warnings.length} 条识谱提示（点击查看详情）`,
-                        `${song.warnings.length} diagnostic notice(s) (click for details)`,
-                      )
-                    : tr(lang, "candidateWarning")
-                }
+                title={hasExpertReview
+                  ? tPair(lang, "查看识谱提示、校对建议与可回退的修改", "Review notices, suggested edits and changes you can revert")
+                  : song.warnings.length > 0
+                    ? tPair(lang, `共 ${song.warnings.length} 条识谱提示（点击查看详情）`, `${song.warnings.length} diagnostic notice(s) (click for details)`)
+                    : tr(lang, "candidateWarning")}
                 onClick={() => setNoticesExpanded((v) => !v)}
               >
                 <AlertTriangle size={12} aria-hidden="true" />
-                <span>
-                  {song.warnings.length > 0
-                    ? tPair(lang, `${song.warnings.length} 条待修订`, `${song.warnings.length} to review`)
-                    : "!"}
-                </span>
+                {song.warnings.length > 0 && (
+                  <span>{tPair(lang, `${song.warnings.length} 条待修订`, `${song.warnings.length} to review`)}</span>
+                )}
+                {correctionCount > 0 && (
+                  <span>{tPair(lang, `校对建议 ${correctionCount}`, `${correctionCount} suggested edit${correctionCount === 1 ? "" : "s"}`)}</span>
+                )}
+                {practiceCount > 0 && <span>{tPair(lang, `练习编配 ${practiceCount}`, `Practice · ${practiceCount}`)}</span>}
+                {appliedPracticeCount > 0 && (
+                  <span>{tPair(lang, `编配可回退 ${appliedPracticeCount}`, `Revert practice · ${appliedPracticeCount}`)}</span>
+                )}
+                {!appliedPracticeCount && !expertGroups.pending.length && expertGroups.applied.length > 0 && (
+                  <span>{tPair(lang, `已应用 ${expertGroups.applied.length} · 可回退`, `${expertGroups.applied.length} edits · Revert`)}</span>
+                )}
+                {!hasExpertReview && !song.warnings.length && <span>!</span>}
               </button>
               {noticesExpanded && (
                 <div className="wb-notices wb-notices-popover" id="notices">
-                  <div className="wb-notices-head">
-                    <div className="wb-notices-summary">
-                      <AlertTriangle size={14} aria-hidden="true" />
-                      {song.reviewStatus === "candidate" && <strong>{tr(lang, "candidateWarning")}</strong>}
-                      {song.warnings.length > 0 && (
-                        <span>
-                          {tPair(
-                            lang,
-                            `共 ${song.warnings.length} 条识谱提示`,
-                            `${song.warnings.length} diagnostic notice(s)`,
-                          )}
-                        </span>
+                  {hasExpertReview && (
+                    <ExpertReviewPanel key={song.name} lang={lang} groups={expertGroups}
+                      onJump={jumpToExpertChange} onAction={handleExpertAction} />
+                  )}
+                  {(song.warnings.length > 0 || song.reviewStatus === "candidate") && (
+                    <div className="wb-notices-head">
+                      <div className="wb-notices-summary">
+                        <AlertTriangle size={14} aria-hidden="true" />
+                        {song.reviewStatus === "candidate" && <strong>{tr(lang, "candidateWarning")}</strong>}
+                        {song.warnings.length > 0 && (
+                          <span>
+                            {tPair(
+                              lang,
+                              `共 ${song.warnings.length} 条识谱提示`,
+                              `${song.warnings.length} diagnostic notice(s)`,
+                            )}
+                          </span>
+                        )}
+                      </div>
+                      {song.warnings.length > 1 && !song.warnings.some(isAdtReview) && (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          className="wb-notice-fix-btn"
+                          onClick={() => handleQuickFixWarning()}
+                        >
+                          {tPair(lang, "全部一键修复", "Fix all")}
+                        </Button>
                       )}
                     </div>
-                    {song.warnings.length > 1 && !song.warnings.some(isAdtReview) && (
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        className="wb-notice-fix-btn"
-                        onClick={() => handleQuickFixWarning()}
-                      >
-                        {tPair(lang, "全部一键修复", "Fix all")}
-                      </Button>
-                    )}
-                  </div>
+                  )}
                   {song.warnings.length > 0 && (
                     <div className="wb-notices-list">
                       {song.warnings.map((w, i) => (

@@ -99,6 +99,27 @@ export interface BarMeta {
   meter?: TimeSignature;
 }
 
+/** Positions use editor bar numbers (one-based) and zero-based local cells. */
+export interface ExpertChange {
+  bar: number;
+  cell: number;
+  before: string[];
+  after: string[];
+  /** An optional playable substitute, never a claim that the kit played this note. */
+  practice?: "tambourine" | "shaker" | "clap";
+  accent?: true;
+}
+export type ExpertDecisions = Record<string, "applied" | "kept">;
+export interface ExpertReview {
+  changes: ExpertChange[];
+  total: number;
+  meter: TimeSignature;
+  bpm: number;
+  offsetMs: number;
+  barBpm: Record<string, number>;
+  grooveFeel: GrooveFeel;
+}
+
 export interface SongPayload {
   name: string;
   drums: string[];
@@ -134,6 +155,8 @@ export interface SongPayload {
   source?: string;
   reviewStatus?: string;
   warnings: string[];
+  expertReview?: ExpertReview;
+  expertDecisions?: ExpertDecisions;
   trimToDrums?: boolean;
   removeDrumsFromBgm?: boolean;
   scoreTitle: string;
@@ -170,6 +193,7 @@ export interface SongSavePayload {
   systemBreaks: number[];
   loopRange?: LoopRange | null;
   warnings?: string[];
+  expertDecisions?: ExpertDecisions;
   removeDrumsFromBgm?: boolean;
 }
 
@@ -351,6 +375,7 @@ export function buildSavePayload(song: SongPayload): SongSavePayload {
     systemBreaks: song.systemBreaks,
     loopRange: song.loopRange ?? null,
     warnings: song.warnings,
+    ...(song.expertReview ? { expertDecisions: song.expertDecisions ?? {} } : {}),
   };
 }
 
@@ -439,6 +464,10 @@ function readSongPayload(raw: Record<string, unknown>, name: string, metaHint?: 
     source,
     reviewStatus: (raw.reviewStatus as string | undefined) || metaHint?.reviewStatus || undefined,
     warnings: (raw.warnings as string[]) || [],
+    ...(source === "adt" && raw.expertReview ? {
+      expertReview: raw.expertReview as ExpertReview,
+      expertDecisions: (raw.expertDecisions as ExpertDecisions) ?? {},
+    } : {}),
     trimToDrums: Boolean(raw.trimToDrums),
     scoreTitle: String(raw.scoreTitle || name),
     subtitle: String(raw.subtitle || ""),

@@ -198,3 +198,59 @@ def test_adt_import_and_dmo_use_emitted_clock_and_exact_tuplets(tmp_path, monkey
             assert meta["offsetMs"] == -183
             expected = overrides if manual is None else {str(int(k) - 1): v for k, v in manual.items()}
             assert out.get("barBpmOverrides", {}) == expected and out["barTuplets"] == tups
+
+
+def test_adt_review_survives_local_save_without_entering_dmo(tmp_path, monkeypatch):
+    import json
+    from fastapi.testclient import TestClient
+    import scripts.omr_studio as studio
+    import drummer_adt.pipeline as pipeline
+    from document import read_document
+
+    monkeypatch.setattr(studio, "ROOT", tmp_path)
+    monkeypatch.setattr(studio, "_default_adt_transcriber", lambda: "hybrid")
+    monkeypatch.setattr(studio, "_video_duration", lambda _: 8)
+    changes = [{"bar": 1, "cell": 0, "before": [], "after": ["Kick"]},
+               {"bar": 2, "cell": 4, "before": [], "after": ["Hi-Hat Closed"],
+                "practice": "tambourine", "accent": True}]
+
+    def run(audio, dst, *, workdir, **kwargs):
+        (workdir / "beats").mkdir(exist_ok=True)
+        (workdir / "beats" / f"{audio.stem}.json").write_text(json.dumps({"bpm": 120, "downbeats": [0.1, 2.1]}))
+        return {"pattern": {"bars": 4, "bpm": 120, "timeSignature": [4, 4], "grid": [[0] * 64 for _ in range(10)]},
+                "_meta": {"first_downbeat_sec": 0.125, "review": {"expert": changes}}}
+
+    monkeypatch.setattr(pipeline, "run_pipeline", run)
+    name = "LocalReview"
+    studio.song_dir(name).mkdir(parents=True, exist_ok=True)
+    studio.audio_mp3(name).write_bytes(b"fixture")
+    studio.run_adt_pipeline(name, studio.audio_mp3(name))
+    client = TestClient(studio.app, base_url="http://127.0.0.1")
+
+    def read():
+        return client.get("/api/song", params={"name": name}).json()
+
+    initial = read()
+    assert initial["warnings"] == []
+    assert initial["expertReview"] == {"changes": changes, "total": 4, "meter": [4, 4],
+                                       "bpm": 120, "offsetMs": -125, "barBpm": {}, "grooveFeel": "straight"}
+    grid = [[0] * 64 for _ in initial["drums"]]
+    kick = initial["drums"].index("Kick")
+    body = {"name": name, "grid": grid, "total": 4, "bpm": 120, "ts": 4, "offsetMs": -125}
+    for applied in (False, True):
+        grid[kick][0] = int(applied)
+        hat = initial["drums"].index("Hi-Hat Closed")
+        grid[hat][20] = 10 if applied else 0
+        decisions = {k: "applied" if applied else "kept" for k in ("1:0", "2:4")}
+        assert client.post("/api/save", json={**body, "expertDecisions": decisions}).is_success
+        assert client.post("/api/export", json=body).is_success
+        loaded = read()
+        assert loaded["total"] == initial["total"] == 4
+        assert loaded["expertReview"] == initial["expertReview"] and loaded["expertDecisions"] == decisions
+        out = read_document((studio.song_dir(name) / f"{name}.dmo").read_bytes(), True)[0]["pattern"]
+        assert out["grid"][kick][0] == int(applied)
+        assert out["grid"][hat][20] == (10 if applied else 0)
+        assert "tambourine" not in json.dumps(out)
+        assert "expertDecisions" not in json.dumps(out) and "expertReview" not in json.dumps(out)
+    assert client.post("/api/save", json={**body, "expertDecisions": {}}).is_success
+    assert not read().get("expertDecisions")

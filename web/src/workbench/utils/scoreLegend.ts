@@ -7,7 +7,7 @@ import { tPair, type Lang } from "../i18n";
 
 export const SCORE_LEGEND_WIDTH = 850;
 export const SCORE_LEGEND_HEIGHT = 100;
-const drumLabels: Record<string, [zh: string, en: string]> = {
+export const drumLabels: Record<string, [zh: string, en: string]> = {
   China: ["中国镲", "China"], "Crash 1": ["强音镲 1", "Crash 1"], "Crash 2": ["强音镲 2", "Crash 2"],
   "Hi-Hat Open": ["开镲", "HH Open"], "Hi-Hat Closed": ["踩镲", "HH Closed"], Ride: ["叮叮镲", "Ride"],
   "Tom 1": ["一嗵", "Tom 1"], "Tom 2": ["二嗵", "Tom 2"], Snare: ["军鼓", "Snare"],
