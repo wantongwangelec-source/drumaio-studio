@@ -14,7 +14,7 @@ const { createSkillsManager } = require('./skills-manager.cjs');
 const { createToolRegistry } = require('./tool-registry.cjs');
 const { createMcpServer } = require('./mcp-server.cjs');
 const { createAgentSettings } = require('./agent-settings.cjs');
-const { createAgentRuntime, detectLocalClis, discoverCliModels } = require('./agent-runtime.cjs');
+const { createAgentRuntime, detectLocalClis, discoverCliModels, readCliUsage } = require('./agent-runtime.cjs');
 const { createDiagnostics } = require('./diagnostics.cjs');
 
 let updates;
@@ -457,6 +457,13 @@ ipcMain.handle('agent-detect-clis', event => {
 ipcMain.handle('agent-discover-cli-models', (event, payload) => {
   if (!trusted(event)) throw new Error('Forbidden');
   return discoverCliModels(payload?.preset, {
+    command: payload?.command,
+    forceRefresh: Boolean(payload?.refresh),
+  });
+});
+ipcMain.handle('agent-read-cli-usage', (event, payload) => {
+  if (!trusted(event)) throw new Error('Forbidden');
+  return readCliUsage(payload?.preset, {
     command: payload?.command,
     forceRefresh: Boolean(payload?.refresh),
   });

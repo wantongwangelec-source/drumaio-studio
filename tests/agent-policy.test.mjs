@@ -33,11 +33,11 @@ test('exports expected constants and default policy configuration', () => {
   assert.equal(DEFAULT_RULES['read.skills'], 'allow');
   assert.equal(DEFAULT_RULES['ui.theme'], 'allow');
   assert.equal(DEFAULT_RULES['ui.layout'], 'allow');
-  assert.equal(DEFAULT_RULES['ui.interaction'], 'ask');
-  assert.equal(DEFAULT_RULES['ui.widget'], 'ask');
-  assert.equal(DEFAULT_RULES['editor.mutate'], 'ask');
-  assert.equal(DEFAULT_RULES['library.write'], 'ask');
-  assert.equal(DEFAULT_RULES['library.destructive'], 'ask');
+  assert.equal(DEFAULT_RULES['ui.interaction'], 'allow');
+  assert.equal(DEFAULT_RULES['ui.widget'], 'allow');
+  assert.equal(DEFAULT_RULES['editor.mutate'], 'allow');
+  assert.equal(DEFAULT_RULES['library.write'], 'allow');
+  assert.equal(DEFAULT_RULES['library.destructive'], 'allow');
 });
 
 test('evaluate enforces hard-deny categories, budget limit, session allows, and default fallback', () => {
@@ -56,7 +56,11 @@ test('evaluate enforces hard-deny categories, budget limit, session allows, and 
     }
 
     assert.equal(policy.evaluate({ category: 'read.workbench' }).decision, 'allow');
-    assert.equal(policy.evaluate({ category: 'editor.mutate' }).decision, 'ask');
+    assert.equal(policy.evaluate({ category: 'editor.mutate' }).decision, 'allow');
+    assert.equal(policy.evaluate({ category: 'library.write' }).decision, 'allow');
+    assert.equal(policy.evaluate({ category: 'library.destructive' }).decision, 'allow');
+    assert.equal(policy.evaluate({ category: 'ui.interaction' }).decision, 'allow');
+    assert.equal(policy.evaluate({ category: 'ui.widget' }).decision, 'allow');
     assert.equal(policy.evaluate({ category: 'unknown.category' }).decision, 'ask');
 
     const overBudget = policy.evaluate({ category: 'ui.theme', opCount: 26 });
@@ -130,6 +134,21 @@ test('grantSessionAllow permits non-hard-deny categories in memory only and reje
     assert.ok(policy.getPolicy().sessionAllows.includes('editor.mutate'));
 
     // Session allows do not persist across fresh policy instances
+    const fresh = createAgentPolicy({ dataRoot });
+    assert.equal(fresh.evaluate({ category: 'editor.mutate' }).decision, 'allow');
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('explicit ask override persists and session allow temporarily bypasses it', async () => {
+  const dataRoot = makeTempDir();
+  try {
+    const policy = createAgentPolicy({ dataRoot });
+    await policy.updatePolicy({ rules: { 'editor.mutate': 'ask' } });
+    assert.equal(policy.evaluate({ category: 'editor.mutate' }).decision, 'ask');
+    policy.grantSessionAllow('editor.mutate');
+    assert.equal(policy.evaluate({ category: 'editor.mutate' }).decision, 'allow');
     const fresh = createAgentPolicy({ dataRoot });
     assert.equal(fresh.evaluate({ category: 'editor.mutate' }).decision, 'ask');
   } finally {

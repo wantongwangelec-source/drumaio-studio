@@ -1136,6 +1136,7 @@ it("aligns back button, adds Drum/BGM volume controls, auto-layout & bar BPM tog
   const uiCss = readFileSync(resolve(process.cwd(), "web/src/workbench/styles/ui.css"), "utf8");
   const workbenchCss = readFileSync(resolve(process.cwd(), "web/src/workbench/styles/workbench.css"), "utf8");
   expect(uiCss.match(/\.ui-btn,\s*:where\(button\)\s*\{([^}]*)\}/)?.[1] ?? "").toMatch(/text-decoration:\s*none\s*;/);
+  expect(workbenchCss.match(/\.wb-performance-backdrop\s*\{([^}]*)\}/)?.[1] ?? "").toMatch(/backdrop-filter:\s*none\s*;/);
   expect(workbenchCss.match(/\.wb-performance-modal\s+\.wb-performance-back\s*\{([^}]*)\}/)?.[1] ?? "").toMatch(/margin-inline-start:\s*-7px\s*;/);
 
   const onDrumVolChange = vi.fn();
@@ -1176,6 +1177,7 @@ it("aligns back button, adds Drum/BGM volume controls, auto-layout & bar BPM tog
         onClose={onClose}
       />,
     );
+    expect(document.querySelector(".wb-performance-backdrop")).toBeInTheDocument();
     expect(document.querySelector("#perfAutoLayoutBtn")).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(document.querySelector("#perfAutoLayoutBtn")!);
     expect(document.querySelector(".wb-print-system")).toHaveAttribute("data-spacing", "natural");

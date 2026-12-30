@@ -217,10 +217,12 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
           filteredSongs.map((item) => {
             const active = item.name === currentName;
             const isRenaming = renamingOf === item.name;
+            const isJobRunning = Boolean(item.job && item.job.pct < 100 && !item.job.error);
+            const jobPct = isJobRunning ? Math.max(0, Math.min(100, Math.round(item.job!.pct))) : 0;
             return (
               <div
                 key={item.name}
-                className={`wb-song-item ${active ? "active" : ""}`}
+                className={`wb-song-item ${active ? "active" : ""} ${isJobRunning ? "is-processing" : ""}`.trim()}
                 onClick={() => {
                   if (!isRenaming) onSelectSong(item.name);
                 }}
@@ -276,21 +278,33 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
                       <span className="wb-song-name" title={item.name}>
                         {item.name}
                       </span>
-                      {onSongContextMenu && (
+                      {(isJobRunning || onSongContextMenu) && (
                         <span className="wb-song-top-right">
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            className="wb-song-menu-btn"
-                            title={tPair(lang, "操作菜单", "More actions")}
-                            aria-label={tPair(lang, `操作菜单 ${item.name}`, `Actions for ${item.name}`)}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onSongContextMenu(item, e);
-                            }}
-                          >
-                            <MoreHorizontal size={13} aria-hidden="true" />
-                          </Button>
+                          {isJobRunning && (
+                            <span
+                              className="wb-song-progress"
+                              title={`${item.job!.stage} (${jobPct}%)`}
+                              aria-label={tPair(lang, `${item.name} 进度 ${jobPct}%`, `${item.name} progress ${jobPct}%`)}
+                            >
+                              <Loader2 size={11} className="wb-spin" aria-hidden="true" />
+                              <span>{jobPct}%</span>
+                            </span>
+                          )}
+                          {onSongContextMenu && (
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              className="wb-song-menu-btn"
+                              title={tPair(lang, "操作菜单", "More actions")}
+                              aria-label={tPair(lang, `操作菜单 ${item.name}`, `Actions for ${item.name}`)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSongContextMenu(item, e);
+                              }}
+                            >
+                              <MoreHorizontal size={13} aria-hidden="true" />
+                            </Button>
+                          )}
                         </span>
                       )}
                     </>
@@ -316,8 +330,16 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
                     />
                   </div>
                 ) : (
-                  <div className="wb-song-author" title={item.author || undefined}>
-                    {item.author || ""}
+                  <div
+                    className={`wb-song-author ${isJobRunning ? "is-job-stage" : ""}`.trim()}
+                    title={isJobRunning ? `${item.job!.stage} (${jobPct}%)` : (item.author || undefined)}
+                  >
+                    {isJobRunning ? item.job!.stage : (item.author || "")}
+                  </div>
+                )}
+                {isJobRunning && (
+                  <div className="wb-song-progress-track" aria-hidden="true">
+                    <div className="wb-song-progress-fill" style={{ width: `${jobPct}%` }} />
                   </div>
                 )}
               </div>

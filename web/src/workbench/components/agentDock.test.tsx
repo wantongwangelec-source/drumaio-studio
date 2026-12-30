@@ -261,6 +261,7 @@ function createMockBridge(overrides?: {
               {
                 id: "gpt-6.3-astra",
                 label: "GPT-6.3-Astra",
+                contextWindow: 272000,
                 efforts: ["low", "medium", "high"],
                 defaultEffort: "low",
               },
@@ -425,7 +426,9 @@ describe("AgentDock", () => {
     expect(screen.queryByText("codex")).not.toBeInTheDocument();
     expect(screen.queryByText("opencode")).not.toBeInTheDocument();
     expect(screen.queryByText("Not Found")).not.toBeInTheDocument();
-    // Optional custom CLI fields stay tucked behind Advanced toggle until needed
+    // Advanced CLI options start expanded by default and can still be collapsed
+    expect(screen.getByLabelText(/Custom Command/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Advanced/i }));
     expect(screen.queryByLabelText(/Custom Command/i)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Advanced/i }));
     expect(screen.getByLabelText(/Custom Command/i)).toBeInTheDocument();
@@ -973,9 +976,11 @@ describe("AgentDock", () => {
         cliEffort: "high",
       });
     });
-    expect(screen.getByRole("button", { name: "配置" })).toHaveTextContent(
-      "Codex CLI · gpt-6.3-astra · high",
-    );
+    const pill = screen.getByRole("button", { name: "配置" });
+    await waitFor(() => expect(pill).toHaveTextContent("GPT-6.3-Astra"));
+    expect(pill.getAttribute("title")).toContain("Codex CLI");
+    expect(pill.getAttribute("title")).toContain("gpt-6.3-astra");
+    expect(pill.getAttribute("title")).toContain("high");
   });
 
   it("renders cleanly without crashing when externalSettings omits activeSkills and mcpEnabled (web mode)", () => {
@@ -1154,5 +1159,170 @@ describe("AgentDock", () => {
       Object.defineProperty(navigator, "clipboard", { configurable: true, value: origClipboard });
       document.execCommand = origExec;
     }
+  });
+
+  it("shows the permission selector inside the CLI config drawer and updates mutable policy categories", async () => {
+    const { bridge } = createMockBridge({
+      settings: { provider: "local-cli", cliPreset: "codex" },
+    });
+    render(<AgentDock lang="zh" bridge={bridge} />);
+
+    const composerWrap = document.querySelector(".wb-agent-composer-wrap") as HTMLElement;
+    expect(within(composerWrap).queryByLabelText("Agent 权限")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "配置" }));
+    const configDrawer = document.querySelector(".wb-agent-config-drawer") as HTMLElement;
+    // Advanced CLI options start expanded by default
+    expect(await within(configDrawer).findByText("自定义命令（可选）")).toBeInTheDocument();
+    const permSelect = await within(configDrawer).findByLabelText("Agent 权限");
+    // Default mock bridge has mixed rules (editor.mutate=ask, library.destructive=deny)
+    await waitFor(() => expect((permSelect as HTMLSelectElement).value).toBe("custom"));
+
+    fireEvent.change(permSelect, { target: { value: "allow" } });
+    await waitFor(() => {
+      expect(bridge.writeAgentPolicy).toHaveBeenCalledWith({
+        rules: {
+          "ui.interaction": "allow",
+          "ui.widget": "allow",
+          "editor.mutate": "allow",
+          "library.write": "allow",
+          "library.destructive": "allow",
+        },
+      });
+    });
+    await waitFor(() => expect((permSelect as HTMLSelectElement).value).toBe("allow"));
+
+    fireEvent.change(permSelect, { target: { value: "ask" } });
+    await waitFor(() => {
+      expect(bridge.writeAgentPolicy).toHaveBeenLastCalledWith({
+        rules: {
+          "ui.interaction": "ask",
+          "ui.widget": "ask",
+          "editor.mutate": "ask",
+          "library.write": "ask",
+          "library.destructive": "ask",
+        },
+      });
+    });
+    await waitFor(() => expect((permSelect as HTMLSelectElement).value).toBe("ask"));
+
+    // Save Settings button sits below the permission selector at the bottom of the config panel
+    const saveBtn = within(configDrawer).getByRole("button", { name: "保存配置" });
+    expect(
+      Boolean(permSelect.compareDocumentPosition(saveBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+  });
+
+  it("shows a context window ring after skills pill and opens details with real CLI quota windows", async () => {
+    const { bridge } = createMockBridge({
+      settings: { provider: "local-cli", cliPreset: "codex", cliModel: "gpt-6.3-astra" },
+      detectedClis: [{ id: "codex", available: true, command: "/usr/local/bin/codex" }],
+    });
+    bridge.readCliUsage = vi.fn(async () => ({
+      preset: "codex",
+      source: "session" as const,
+      plan: "plus",
+      windows: [
+        { label: "5h", usedPercent: 4, remainingPercent: 96, windowMinutes: 300, resetsAt: "2026-12-30T20:00:00Z" },
+        { label: "7d", usedPercent: 81, remainingPercent: 19, windowMinutes: 10080, resetsAt: "2027-01-03T12:00:00Z" },
+      ],
+      stats: [],
+      updatedAt: "2026-12-30T15:00:00Z",
+    }));
+    render(<AgentDock lang="zh" bridge={bridge} />);
+
+    const composerLeft = document.querySelector(".wb-agent-composer-left") as HTMLElement;
+    const skillsPill = await within(composerLeft).findByTitle("查看已启用技能");
+    const ringBtn = within(composerLeft).getByRole("button", { name: "上下文窗口与余额" });
+    expect(
+      Boolean(skillsPill.compareDocumentPosition(ringBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+
+    // Clicking the ring opens the details & balance popover
+    fireEvent.click(ringBtn);
+    const popover = await screen.findByRole("dialog", { name: "上下文窗口与订阅余额" });
+    await waitFor(() => expect(bridge.readCliUsage).toHaveBeenCalled());
+    expect(popover).toHaveTextContent(/272k tokens/);
+    expect(popover).toHaveTextContent(/plus/i);
+    expect(popover).toHaveTextContent(/96%/);
+    expect(popover).toHaveTextContent(/19%/);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "上下文窗口与订阅余额" })).not.toBeInTheDocument();
+    });
+  });
+
+  it("keeps agy usage lookup manual until the user clicks Query", async () => {
+    const { bridge } = createMockBridge({
+      settings: { provider: "local-cli", cliPreset: "agy", cliModel: "" },
+      detectedClis: [{ id: "agy", available: true, command: "/usr/local/bin/agy" }],
+    });
+    bridge.readCliUsage = vi.fn(async () => ({
+      preset: "agy",
+      source: "command" as const,
+      windows: [
+        { group: "Gemini Models", label: "5h", usedPercent: 20, remainingPercent: 80, windowMinutes: 300 },
+      ],
+      stats: [],
+    }));
+    render(<AgentDock lang="zh" bridge={bridge} />);
+
+    const ringBtn = await screen.findByRole("button", { name: "上下文窗口与余额" });
+    fireEvent.click(ringBtn);
+    const popover = await screen.findByRole("dialog", { name: "上下文窗口与订阅余额" });
+    expect(bridge.readCliUsage).not.toHaveBeenCalled();
+
+    fireEvent.click(within(popover).getByRole("button", { name: "查询" }));
+    await waitFor(() => expect(bridge.readCliUsage).toHaveBeenCalledWith({ preset: "agy", command: "", refresh: true }));
+    expect(await within(popover).findByText(/80%/)).toBeInTheDocument();
+  });
+
+  it("uses steering by default when sending while a run is already active", async () => {
+    const { bridge, emitEvent } = createMockBridge();
+    let resolveFirst!: (val: { runId: string; text?: string }) => void;
+    let callCount = 0;
+    bridge.sendAgentMessage = vi.fn(async (payload) => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Promise<{ runId: string; text?: string }>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return { runId: payload.runId || "run-2", text: "好的，看第 2 小节" };
+    });
+    render(<AgentDock lang="zh" bridge={bridge} />);
+
+    const input = await screen.findByLabelText("Agent 提示词");
+    fireEvent.change(input, { target: { value: "先看第 1 小节" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => expect(bridge.sendAgentMessage).toHaveBeenCalledTimes(1));
+    const runId1 = vi.mocked(bridge.sendAgentMessage!).mock.calls[0][0].runId!;
+    emitEvent({ runId: runId1, type: "assistant-delta", text: "正在查看第 1 小节…" });
+
+    // While run 1 is active, typing enables a Steer button alongside Stop
+    fireEvent.change(input, { target: { value: "改看第 2 小节" } });
+    expect(screen.getByRole("button", { name: "停止" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "引导发送" })).toBeInTheDocument();
+
+    // Pressing Enter steers immediately: cancels run 1 and sends run 2 with prior partial context
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(bridge.cancelAgentRun).toHaveBeenCalledWith(runId1));
+    await waitFor(() => expect(bridge.sendAgentMessage).toHaveBeenCalledTimes(2));
+
+    const secondCall = vi.mocked(bridge.sendAgentMessage!).mock.calls[1][0];
+    expect(secondCall.text).toBe("改看第 2 小节");
+    expect(secondCall.history).toEqual([
+      { role: "user", content: "先看第 1 小节" },
+      { role: "assistant", content: "正在查看第 1 小节…" },
+    ]);
+
+    // Late cancellation error / resolution from run 1 is ignored
+    emitEvent({ runId: runId1, type: "error", error: "Cancelled" });
+    resolveFirst({ runId: runId1, text: "late stale response" });
+    await waitFor(() => expect(screen.getByText("好的，看第 2 小节")).toBeInTheDocument());
+    expect(screen.queryByText("Cancelled")).not.toBeInTheDocument();
+    expect(screen.queryByText("late stale response")).not.toBeInTheDocument();
   });
 });

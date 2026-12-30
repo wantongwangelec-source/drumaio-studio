@@ -1710,3 +1710,127 @@ test('decodeCliOutput decodes valid UTF-8 and falls back to GBK on Windows cmd.e
   const gbkBuf = Buffer.from([0xc3, 0xfc, 0xc1, 0xee, 0xd0, 0xd0, 0xcc, 0xab, 0xb3, 0xa4, 0xa1, 0xa3]);
   assert.equal(decodeCliOutput([gbkBuf], 'win32'), '命令行太长。');
 });
+
+test('discoverCliModels includes codex contextWindow and readCliUsage parses codex, agy, opencode, and claude safely', async () => {
+  const { discoverCliModels, readCliUsage } = require('../desktop/agent-runtime.cjs');
+  const home = await mkdtemp(join(tmpdir(), 'drumaio-cli-usage-'));
+  try {
+    // 1. Codex models_cache + rollout jsonl
+    const codexDir = join(home, '.codex');
+    const codexSessions = join(codexDir, 'sessions', '2026', '12', '30');
+    await mkdir(codexSessions, { recursive: true });
+    await writeFile(
+      join(codexDir, 'models_cache.json'),
+      JSON.stringify({
+        models: [
+          {
+            slug: 'gpt-6.3-astra',
+            display_name: 'GPT-6.3-Astra',
+            context_window: 272000,
+            supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }],
+          },
+        ],
+      }),
+    );
+    await writeFile(
+      join(codexSessions, 'rollout-1.jsonl'),
+      [
+        JSON.stringify({ type: 'other', payload: {} }),
+        JSON.stringify({
+          timestamp: '2026-12-30T15:00:00Z',
+          payload: {
+            rate_limits: {
+              plan_type: 'plus',
+              primary: { used_percent: 4, window_minutes: 300, resets_at: 1798137968 },
+              secondary: { used_percent: 81, window_minutes: 10080, resets_at: 1798552681 },
+              credits: { has_credits: true, unlimited: false, balance: '12.50' },
+            },
+          },
+        }),
+      ].join('\n'),
+    );
+    const codexModels = await discoverCliModels('codex', { homeDir: home, env: {} });
+    assert.equal(codexModels.models[0].contextWindow, 272000);
+
+    const codexUsage = await readCliUsage('codex', { homeDir: home, env: {} });
+    assert.equal(codexUsage.source, 'session');
+    assert.equal(codexUsage.plan, 'plus');
+    assert.equal(codexUsage.credits, '12.50');
+    assert.equal(codexUsage.windows.length, 2);
+    assert.equal(codexUsage.windows[0].usedPercent, 4);
+    assert.equal(codexUsage.windows[0].remainingPercent, 96);
+    assert.equal(codexUsage.windows[1].usedPercent, 81);
+    assert.equal(codexUsage.windows[1].remainingPercent, 19);
+
+    // 2. Antigravity CLI (`agy usage`) tab-separated output
+    const agyUsage = await readCliUsage('agy', {
+      homeDir: home,
+      env: {},
+      runProbe: async () => ({
+        ok: true,
+        stdout: [
+          'Gemini Models\tWeekly Limit Remaining\t94%\t2027-01-03T01:55:34Z',
+          'Gemini Models\tFive Hour Limit Remaining\t83%\t2026-12-30T20:49:38Z',
+        ].join('\n'),
+        stderr: '',
+      }),
+    });
+    assert.equal(agyUsage.source, 'command');
+    assert.equal(agyUsage.windows.length, 2);
+    assert.equal(agyUsage.windows[0].group, 'Gemini Models');
+    assert.equal(agyUsage.windows[0].remainingPercent, 94);
+    assert.equal(agyUsage.windows[0].usedPercent, 6);
+    assert.equal(agyUsage.windows[0].resetsAt, '2027-01-03T01:55:34Z');
+
+    // 3. OpenCode `stats --pure --days 7` table output
+    const opencodeUsage = await readCliUsage('opencode', {
+      homeDir: home,
+      env: {},
+      runProbe: async () => ({
+        ok: true,
+        stdout: [
+          '│Sessions                                              5 │',
+          '│Messages                                             42 │',
+          '│Total Cost                                        $1.23 │',
+          '│Input                                             12000 │',
+          '│Output                                             3400 │',
+        ].join('\n'),
+        stderr: '',
+      }),
+    });
+    assert.equal(opencodeUsage.source, 'command');
+    assert.deepEqual(
+      opencodeUsage.stats.map((s) => [s.label, s.value]),
+      [
+        ['Sessions', '5'],
+        ['Messages', '42'],
+        ['Total Cost', '$1.23'],
+        ['Input', '12000'],
+        ['Output', '3400'],
+      ],
+    );
+
+    // 4. Claude Code non-secret stats-cache.json only
+    const claudeDir = join(home, '.claude');
+    await mkdir(claudeDir, { recursive: true });
+    await writeFile(join(claudeDir, '.credentials.json'), JSON.stringify({ oauth: 'MUST_NOT_READ' }));
+    await writeFile(
+      join(claudeDir, 'stats-cache.json'),
+      JSON.stringify({
+        lastComputedDate: '2026-12-28',
+        totalSessions: 9,
+        totalMessages: 120,
+        modelUsage: {
+          'claude-sonnet': { inputTokens: 1000, outputTokens: 500, cacheReadInputTokens: 2000, costUSD: 0 },
+        },
+      }),
+    );
+    const claudeUsage = await readCliUsage('claude', { homeDir: home, env: {} });
+    assert.equal(claudeUsage.source, 'cache');
+    assert.equal(claudeUsage.updatedAt, '2026-12-28');
+    assert.ok(claudeUsage.stats.some((s) => s.label === 'Sessions' && s.value === '9'));
+    assert.ok(!JSON.stringify(claudeUsage).includes('MUST_NOT_READ'));
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});

@@ -864,13 +864,22 @@ export const App: React.FC = () => {
   const refreshLibrary = useCallback(async () => {
     try {
       const list = await studioApi.listVideos();
-      setSongs(list);
+      setSongs((prev) => {
+        if (prev.length === list.length && JSON.stringify(prev) === JSON.stringify(list)) {
+          return prev;
+        }
+        return list;
+      });
       return list;
     } catch {
       return [];
     } finally {
       setLibraryLoading(false);
     }
+  }, []);
+
+  const handleInspectWarning = useCallback(() => {
+    setNoticesExpanded(true);
   }, []);
 
   const applyLibraryPreferences = useCallback((raw: Record<string, unknown>) => {
@@ -1317,10 +1326,16 @@ export const App: React.FC = () => {
     return () => window.clearInterval(id);
   }, [hasActiveJob, refreshLibrary, submittingImport, trackedImportName, trackedSongSettled]);
 
+  const hasOpenSong = Boolean(song);
   useEffect(() => {
     if (submittingImport || !activeImportJob) return;
     if (activeImportJob.status === "running") {
-      setStatusText(`${activeImportJob.name}: ${activeImportJob.stage}`);
+      if (hasOpenSong) {
+        const pct = Math.max(0, Math.min(100, Math.round(activeImportJob.pct)));
+        setStatusText(`${activeImportJob.name}: ${activeImportJob.stage} (${pct}%)`);
+      } else {
+        setStatusText(`${activeImportJob.name}: ${activeImportJob.stage}`);
+      }
     } else if (activeImportJob.status === "done") {
       setStatusText(`${activeImportJob.name}: ${tPair(lang, "识别完成", "Ready")}`);
     } else if (activeImportJob.status === "error") {
@@ -1329,8 +1344,10 @@ export const App: React.FC = () => {
   }, [
     activeImportJob?.error,
     activeImportJob?.name,
+    activeImportJob?.pct,
     activeImportJob?.stage,
     activeImportJob?.status,
+    hasOpenSong,
     lang,
     reportError,
     setStatusText,
@@ -5301,6 +5318,7 @@ export const App: React.FC = () => {
                     showSource={showSource}
                     sourceKind={barSourceKind}
                     sourceStart={barSourceKind === "video" && songBarTiming ? songBarTiming.source.timeAt(songBarTiming.starts[bi]) : undefined}
+                    sourceEnd={barSourceKind === "video" && songBarTiming ? songBarTiming.source.timeAt(songBarTiming.starts[bi + 1]) : undefined}
                     readSourceTime={barSourceKind === "video" && activePlaybackBar === bi ? readSourceTime : undefined}
                     playRate={barSourceKind === "video" && activePlaybackBar === bi
                       ? Math.max(0.0625, Math.min(16, playRate * (songBarTiming?.source.ratios[bi] ?? 1))) : undefined}
@@ -5317,6 +5335,7 @@ export const App: React.FC = () => {
                     hasSystemBreak={(song.systemBreaks || []).includes(bi + 1)}
                     onBarMeterChange={handleBarMeterChange}
                     onBarBpmChange={handleBarBpmChange}
+                    onToggleSystemBreak={toggleSystemBreakAt}
                     onAuditionBar={auditionBarAt}
                     onCopyBar={copyBarAt}
                     onPasteBar={pasteBarAt}
@@ -5335,7 +5354,7 @@ export const App: React.FC = () => {
                     onTupletSlotContextMenu={openTupletSlotContextMenu}
                     onDrumLabelContextMenu={openDrumLabelContextMenu}
                     onFocusBar={handleFocusBar}
-                    onInspectWarning={() => setNoticesExpanded(true)}
+                    onInspectWarning={handleInspectWarning}
                   />
                 );
               })

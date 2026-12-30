@@ -1199,10 +1199,31 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
       expect(enlargedVideo).toHaveAttribute("controls");
       expect(enlargedVideo).toHaveAttribute("src", inlineVideo.getAttribute("src"));
       Object.defineProperty(enlargedVideo, "readyState", { value: 1 });
+      Object.defineProperty(enlargedVideo, "duration", { value: 10 });
+      const playSpy = vi.spyOn(enlargedVideo, "play").mockResolvedValue(undefined);
       fireEvent.loadedMetadata(enlargedVideo);
       expect(enlargedVideo.currentTime).toBeCloseTo(0.65);
+      expect(playSpy).toHaveBeenCalled();
+      // Hitting bar 1 end (bpm=120, offsetMs=-150 -> 0.15s..2.15s) wraps back to bar start
+      enlargedVideo.currentTime = 2.15;
+      fireEvent.timeUpdate(enlargedVideo);
+      expect(enlargedVideo.currentTime).toBeCloseTo(0.15);
+      playSpy.mockRestore();
       fireEvent.click(within(videoDialog).getByRole("button", { name: /Close|关闭/ }));
       fireEvent.click(firstAudition);
+
+      // Opening enlarged video while paused still auto-plays and loops the bar range
+      fireEvent.click(firstBar.querySelector(".wb-source-strip")!);
+      const pausedDialog = getByRole("dialog", { name: /original video|原视频/i });
+      const pausedVideo = pausedDialog.querySelector("video")!;
+      const pausedPlaySpy = vi.spyOn(pausedVideo, "play").mockResolvedValue(undefined);
+      Object.defineProperty(pausedVideo, "readyState", { value: 1 });
+      Object.defineProperty(pausedVideo, "duration", { value: 10 });
+      fireEvent.loadedMetadata(pausedVideo);
+      expect(pausedVideo.currentTime).toBeCloseTo(0.15);
+      expect(pausedPlaySpy).toHaveBeenCalled();
+      pausedPlaySpy.mockRestore();
+      fireEvent.click(within(pausedDialog).getByRole("button", { name: /Close|关闭/ }));
 
       // Mouse-wheel fine tuning on #bpmIn (120 -> 121 -> 126) and drum offset #offIn (150 -> 160 -> 110)
       const bpmIn = container.querySelector("#bpmIn") as HTMLInputElement;
@@ -4566,5 +4587,118 @@ describe("Marquee & selection blank-area dismiss", () => {
     const beatCell = container.querySelectorAll('.wb-bar-card[data-bar="1"] .drum-grid-beat-cell')[4]!;
     fireEvent.click(beatCell);
     expect(container.querySelector(".grid-cell.selected")).not.toBeInTheDocument();
+  });
+
+  it("right-aligns the system-break marker inside .wb-bar-tools alongside warning icons and lets users click to cancel it", () => {
+    const song = makeSongFixture();
+    const barGrid = song.grid.map((row) => row.slice(0, 16));
+    const onToggleSystemBreak = vi.fn();
+    const { container } = render(
+      <BarCard
+        lang="zh"
+        songName={song.name}
+        barIndex={1}
+        barMeta={{ ...song.bars[1], rhythmBroken: true }}
+        drums={song.drums}
+        barGrid={barGrid}
+        cellsPerBar={16}
+        timeSignature={[4, 4]}
+        globalBpm={song.bpm}
+        dynamics={[]}
+        showNotation={false}
+        showSource={false}
+        playingCell={null}
+        auditioning={false}
+        selectedCell={null}
+        marquee={null}
+        hasSystemBreak
+        onBarBpmChange={vi.fn()}
+        onToggleSystemBreak={onToggleSystemBreak}
+        onAuditionBar={vi.fn()}
+        onCellChange={vi.fn()}
+        onTupletSlotChange={vi.fn()}
+        onSelectCell={vi.fn()}
+        onMarqueeChange={vi.fn()}
+        onPreviewDrum={vi.fn()}
+        onSeekCell={vi.fn()}
+      />,
+    );
+    const title = container.querySelector(".wb-bar-title")!;
+    const tools = container.querySelector(".wb-bar-tools")!;
+    expect(title.querySelector(".wb-bar-system-break")).toBeNull();
+    const marker = tools.querySelector("button.wb-bar-system-break")!;
+    expect(marker).toBeInTheDocument();
+    expect(marker).toHaveAttribute("title", "点击取消强制换行（演奏谱恢复自动换行）");
+    expect(tools.querySelector(".wb-bar-warn-btn")).toBeInTheDocument();
+    fireEvent.click(marker);
+    expect(onToggleSystemBreak).toHaveBeenCalledWith(1, false);
+  });
+
+  it("shows live job progress inside the LibrarySidebar row without changing row height, and shows pct in status bar only when editing a song", async () => {
+    const song = makeSongFixture();
+    let openSong = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("/api/videos")) {
+          return new Response(
+            JSON.stringify({
+              videos: [
+                {
+                  name: "DemoBeat",
+                  hasAudio: true,
+                  processed: true,
+                  author: "Drumaio",
+                  job: { stage: "ADT 识别中", pct: 42, error: null },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.startsWith("/api/song")) {
+          openSong = true;
+          return new Response(
+            JSON.stringify({
+              name: song.name,
+              drums: song.drums,
+              bpm: song.bpm,
+              ts: song.ts,
+              timeSignature: song.meter,
+              total: song.total,
+              cellsPerBar: song.cellsPerBar,
+              hasAudio: song.hasAudio,
+              source: "adt",
+              tempo: { bpm: song.bpm, ts: song.ts, offsetMs: song.offsetMs },
+              barBpm: song.barBpm,
+              dynamics: song.dynamics,
+              systemBreaks: song.systemBreaks,
+              bars: song.bars.map((b, bi) => ({ ...b, grid: song.grid.map((r) => r.slice(bi * 16, (bi + 1) * 16)) })),
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.startsWith("/api/sounds")) {
+          return new Response(JSON.stringify({ sounds: {}, kits: [] }), { status: 200 });
+        }
+        return new Response("{}", { status: 200 });
+      }),
+    );
+
+    const { container } = render(<App />);
+    await waitFor(() => expect(container.querySelector(".wb-song-item")).toBeInTheDocument());
+    const row = container.querySelector(".wb-song-item")!;
+    expect(row.querySelector(".wb-song-progress")).toHaveTextContent("42%");
+    expect(row.querySelector(".wb-song-author")).toHaveTextContent("ADT 识别中");
+    expect((row.querySelector(".wb-song-progress-fill") as HTMLElement).style.width).toBe("42%");
+    // Home view keeps status bar concise (ImportHub already shows the percentage)
+    await waitFor(() => expect(container.querySelector(".wb-hud-status")).toHaveTextContent("DemoBeat: ADT 识别中"));
+    expect(container.querySelector(".wb-hud-status")).not.toHaveTextContent("42%");
+
+    // Once editing a song (ImportHub is unmounted), status bar includes the percentage too
+    fireEvent.click(row);
+    await waitFor(() => expect(openSong).toBe(true));
+    await waitFor(() => expect(container.querySelector(".wb-hud-status")).toHaveTextContent("DemoBeat: ADT 识别中 (42%)"));
   });
 });

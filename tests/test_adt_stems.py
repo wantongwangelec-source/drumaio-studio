@@ -130,6 +130,45 @@ def test_jarredou_wrapper_requires_all_six_named_stems(monkeypatch, tmp_path):
         separate_drum_kit.separate_drum_kit(tmp_path / "drums.wav", out)
 
 
+def test_jarredou_cpu_tuning_caps_threads_and_uses_balanced_overlap(monkeypatch, tmp_path):
+    captured = {}
+
+    class FakeSeparator:
+        def __init__(self, **kwargs):
+            captured["kwargs"] = kwargs
+
+        def load_model(self, *, model_filename):
+            captured["model"] = model_filename
+
+    fake_torch = SimpleNamespace(
+        cuda=SimpleNamespace(is_available=lambda: False),
+        backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: False)),
+        set_num_threads=lambda n: captured.setdefault("threads", n),
+    )
+    monkeypatch.delenv("DRUMAIO_CPU_THREADS", raising=False)
+    monkeypatch.delenv("DRUMAIO_JARREDOU_OVERLAP", raising=False)
+    monkeypatch.setattr(separate_drum_kit.os, "cpu_count", lambda: 20)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "audio_separator", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "audio_separator.separator", SimpleNamespace(Separator=FakeSeparator))
+
+    separate_drum_kit._load_separator(tmp_path / "kit")
+    assert captured["threads"] == 8
+    assert captured["kwargs"]["mdxc_params"]["overlap"] == 4
+    assert captured["model"] == separate_drum_kit.JARREDOU_MODEL
+
+    captured.clear()
+    monkeypatch.setenv("DRUMAIO_CPU_THREADS", "3")
+    monkeypatch.setenv("DRUMAIO_JARREDOU_OVERLAP", "2")
+    separate_drum_kit._load_separator(tmp_path / "kit")
+    assert captured["threads"] == 3
+    assert captured["kwargs"]["mdxc_params"]["overlap"] == 2
+
+    monkeypatch.delenv("DRUMAIO_CPU_THREADS", raising=False)
+    assert separate_drums._cpu_thread_limit(20) == 8
+    assert separate_drums._cpu_thread_limit(4) == 2
+
+
 def test_demucs_falls_back_to_cpu_and_publishes_only_the_completed_drum_stem(monkeypatch, tmp_path):
     class FixtureTensor(np.ndarray):
         def cpu(self):

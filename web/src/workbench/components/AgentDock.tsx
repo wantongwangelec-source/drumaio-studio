@@ -42,6 +42,7 @@ import type {
   AgentPublicSettings,
   AgentSettingsPatch,
   CliModelDiscoveryResult,
+  CliUsageResult,
   DetectedLocalCli,
   McpStatus,
   PolicyDecision,
@@ -88,6 +89,11 @@ export interface AgentBridgeAPI {
     command?: string;
     refresh?: boolean;
   }) => Promise<CliModelDiscoveryResult>;
+  readCliUsage?: (payload: {
+    preset: AgentPublicSettings["cliPreset"] | string;
+    command?: string;
+    refresh?: boolean;
+  }) => Promise<CliUsageResult>;
   sendAgentMessage?: (payload: {
     runId?: string;
     text: string;
@@ -183,28 +189,101 @@ function formatCompactPayload(value: unknown, maxLen = 480): string {
   return raw.length > maxLen ? `${raw.slice(0, maxLen)}…` : raw;
 }
 
-function formatProviderPillLabel(settings: AgentPublicSettings, lang: Lang): string {
+function estimateTextTokens(text: string): number {
+  if (!text) return 0;
+  let cjk = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) > 0x2e80) cjk += 1;
+  }
+  const nonCjk = text.length - cjk;
+  return Math.ceil(cjk / 1.8 + nonCjk / 4);
+}
+
+function formatTokenCount(tokens: number): string {
+  if (tokens >= 1000) {
+    const k = tokens / 1000;
+    return k >= 10 ? `${Math.round(k)}k` : `${k.toFixed(1).replace(/\.0$/, "")}k`;
+  }
+  return String(tokens);
+}
+
+function estimateContextLimit(settings: AgentPublicSettings): number {
+  if (settings.provider === "local-cli") {
+    if (["claude", "codex", "agy", "gemini"].includes(settings.cliPreset)) return 200_000;
+    return 128_000;
+  }
+  return 128_000;
+}
+
+const CLI_PRESET_LABELS: Record<AgentPublicSettings["cliPreset"], string> = {
+  claude: "Claude CLI",
+  codex: "Codex CLI",
+  agy: "Antigravity CLI",
+  gemini: "Gemini CLI",
+  opencode: "OpenCode CLI",
+  qwen: "Qwen Code",
+  kimi: "Kimi CLI",
+  codebuddy: "CodeBuddy",
+  iflow: "iFlow CLI",
+  qodercli: "Qoder CLI",
+  custom: "Custom CLI",
+};
+
+function formatCliPresetLabel(preset: AgentPublicSettings["cliPreset"], lang: Lang): string {
+  if (preset === "custom") return tPair(lang, "自定义 CLI", "Custom CLI");
+  return CLI_PRESET_LABELS[preset] || `CLI · ${preset}`;
+}
+
+function resolveCliModelDisplayName(
+  settings: AgentPublicSettings,
+  modelLabels: Record<string, string>,
+): string {
+  const modelId = settings.cliModel?.trim() || "";
+  if (!modelId) return "";
+  return modelLabels[`${settings.cliPreset}:${modelId}`] || modelId;
+}
+
+function formatProviderPillLabel(
+  settings: AgentPublicSettings,
+  lang: Lang,
+  modelLabels: Record<string, string>,
+): string {
   if (settings.provider === "openai-compatible") {
     return settings.model.trim() || tPair(lang, "配置 AI 接口", "Configure API");
   }
   if (settings.provider === "local-cli") {
-    const presetLabels: Record<AgentPublicSettings["cliPreset"], string> = {
-      claude: "Claude CLI",
-      codex: "Codex CLI",
-      agy: "Antigravity CLI",
-      gemini: "Gemini CLI",
-      opencode: "OpenCode CLI",
-      qwen: "Qwen Code",
-      kimi: "Kimi CLI",
-      codebuddy: "CodeBuddy",
-      iflow: "iFlow CLI",
-      qodercli: "Qoder CLI",
-      custom: tPair(lang, "自定义 CLI", "Custom CLI"),
-    };
-    const base = presetLabels[settings.cliPreset] || `CLI · ${settings.cliPreset}`;
-    const parts = [base];
-    if (settings.cliModel?.trim()) parts.push(settings.cliModel.trim());
+    return resolveCliModelDisplayName(settings, modelLabels) || formatCliPresetLabel(settings.cliPreset, lang);
+  }
+  return tPair(lang, "仅外部 MCP", "External MCP");
+}
+
+function formatProviderPillTooltip(
+  settings: AgentPublicSettings,
+  lang: Lang,
+  modelLabels: Record<string, string>,
+  permissionMode?: "allow" | "ask" | "custom",
+): string {
+  const permText =
+    permissionMode === "allow"
+      ? tPair(lang, "始终允许", "Always Allow")
+      : permissionMode === "ask"
+        ? tPair(lang, "每次询问", "Ask Each Time")
+        : permissionMode === "custom"
+          ? tPair(lang, "自定义权限", "Custom")
+          : "";
+  if (settings.provider === "openai-compatible") {
+    const base = settings.endpoint || settings.model.trim() || tPair(lang, "配置 AI 接口", "Configure API");
+    return permText ? `${base} · ${permText}` : base;
+  }
+  if (settings.provider === "local-cli") {
+    const parts = [formatCliPresetLabel(settings.cliPreset, lang)];
+    const modelId = settings.cliModel?.trim() || "";
+    const modelLabel = resolveCliModelDisplayName(settings, modelLabels);
+    if (modelId) {
+      parts.push(modelLabel && modelLabel !== modelId ? `${modelLabel} (${modelId})` : modelId);
+    }
     if (settings.cliEffort?.trim()) parts.push(settings.cliEffort.trim());
+    if (permText) parts.push(permText);
     return parts.join(" · ");
   }
   return tPair(lang, "仅外部 MCP", "External MCP");
@@ -259,6 +338,13 @@ function normalizeAgentSettings(
 }
 
 const HARD_DENY_FALLBACK = ["secrets", "updater", "policy", "shell", "fs-outside-data"];
+const MUTABLE_APPROVAL_CATEGORIES = [
+  "ui.interaction",
+  "ui.widget",
+  "editor.mutate",
+  "library.write",
+  "library.destructive",
+] as const;
 const CLI_PRESETS: Array<AgentPublicSettings["cliPreset"]> = [
   "claude",
   "codex",
@@ -443,9 +529,16 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     externalSettings ? (normalizeAgentSettings(externalSettings).cliEffort ?? "") : "",
   );
   const [detectedClis, setDetectedClis] = useState<DetectedLocalCli[]>(() => externalDetectedClis ?? []);
+  const [cliModelLabels, setCliModelLabels] = useState<Record<string, string>>({});
+  const [cliContextWindows, setCliContextWindows] = useState<Record<string, number>>({});
+  const [cliUsage, setCliUsage] = useState<CliUsageResult | null>(null);
+  const [cliUsageLoading, setCliUsageLoading] = useState(false);
   const [settingsSavedNote, setSettingsSavedNote] = useState("");
   const [configExpanded, setConfigExpanded] = useState(false);
-  const [cliAdvancedOpen, setCliAdvancedOpen] = useState(false);
+  const [cliAdvancedOpen, setCliAdvancedOpen] = useState(true);
+  const [ctxPopoverOpen, setCtxPopoverOpen] = useState(false);
+  const ctxPopoverRef = useRef<HTMLDivElement | null>(null);
+  const ctxRingBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const [promptText, setPromptText] = useState("");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
@@ -454,6 +547,9 @@ export const AgentDock: React.FC<AgentDockProps> = ({
   const [expandedErrorByRun, setExpandedErrorByRun] = useState<Record<string, boolean>>({});
   const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
   const finalizedRunsRef = useRef<Set<string>>(new Set());
+  const steeredRunsRef = useRef<Set<string>>(new Set());
+  const activeRunIdRef = useRef<string | null>(null);
+  activeRunIdRef.current = activeRunId;
   const transcriptRef = useRef<HTMLDivElement | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const composingRef = useRef(false);
@@ -534,7 +630,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
         if (bridge.readAgentSettings) {
           const s = await bridge.readAgentSettings();
           if (!cancelled) {
-            syncSettings(s, true);
+            syncSettings(s);
             onSettingsChanged?.(s);
           }
         }
@@ -669,6 +765,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
 
     const unsubscribe = bridge.onAgentEvent((event) => {
       const runId = event.runId;
+      if (steeredRunsRef.current.has(runId)) return;
       if (event.type === "status") {
         updateTurn(runId, (turn) => ({ ...turn, status: event.status || "" }));
         return;
@@ -935,6 +1032,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     setDockError("");
     setConfigExpanded(false);
     stickToBottomRef.current = true;
+    const prevRunId = activeRunIdRef.current;
     const runId = makeRunId();
     const history: Array<{ role: "user" | "assistant"; content: string }> = [];
     for (const turn of turns) {
@@ -946,12 +1044,26 @@ export const AgentDock: React.FC<AgentDockProps> = ({
       }
     }
 
+    if (prevRunId) {
+      steeredRunsRef.current.add(prevRunId);
+      finalizedRunsRef.current.add(prevRunId);
+    }
+
     if (overrideText === undefined) {
       setPromptText("");
     }
+    activeRunIdRef.current = runId;
     setActiveRunId(runId);
     setTurns((prev) => [
-      ...prev,
+      ...prev.map((t) =>
+        t.runId === prevRunId
+          ? {
+              ...t,
+              status: "",
+              steps: t.steps.map((s) => (s.status === "running" ? { ...s, status: "done" as const } : s)),
+            }
+          : t,
+      ),
       {
         id: `${runId}-turn`,
         runId,
@@ -963,6 +1075,10 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     ]);
 
     try {
+      if (prevRunId && bridge.cancelAgentRun) {
+        await bridge.cancelAgentRun(prevRunId).catch(() => {});
+        if (activeRunIdRef.current !== runId) return;
+      }
       const res = await bridge.sendAgentMessage({
         runId,
         text,
@@ -1020,6 +1136,8 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     setExpandedStepsByRun({});
     setExpandedErrorByRun({});
     finalizedRunsRef.current.clear();
+    steeredRunsRef.current.clear();
+    activeRunIdRef.current = null;
     composerInputRef.current?.focus();
   };
 
@@ -1040,7 +1158,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     const isImeComposing = composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229;
     if (e.key === "Enter" && !e.shiftKey && !isImeComposing) {
       e.preventDefault();
-      if (!activeRunId && settings.provider !== "external-mcp" && promptText.trim()) {
+      if (settings.provider !== "external-mcp" && promptText.trim()) {
         void handleSendMessage();
       }
     }
@@ -1121,6 +1239,28 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     setDockError("");
     try {
       const next = await bridge.writeAgentPolicy({ rules: { [category]: decision } });
+      setPolicy(next);
+    } catch (err) {
+      setDockError(formatError(err));
+    }
+  };
+
+  const permissionMode: "allow" | "ask" | "custom" = useMemo(() => {
+    if (!policy?.rules) return "allow";
+    const decisions = MUTABLE_APPROVAL_CATEGORIES.map((cat) => policy.rules[cat]);
+    if (decisions.every((d) => d === "allow")) return "allow";
+    if (decisions.every((d) => d === "ask")) return "ask";
+    return "custom";
+  }, [policy]);
+
+  const handlePermissionModeChange = async (nextMode: string) => {
+    if ((nextMode !== "allow" && nextMode !== "ask") || !bridge?.writeAgentPolicy) return;
+    setDockError("");
+    const rules = Object.fromEntries(
+      MUTABLE_APPROVAL_CATEGORIES.map((cat) => [cat, nextMode]),
+    ) as Record<string, PolicyDecision>;
+    try {
+      const next = await bridge.writeAgentPolicy({ rules });
       setPolicy(next);
     } catch (err) {
       setDockError(formatError(err));
@@ -1237,6 +1377,139 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     return buildExternalMcpPrompt(mcpStatus, lang);
   }, [mcpStatus, lang]);
 
+  // Discover CLI model display names so the composer pill shows the friendly label immediately.
+  useEffect(() => {
+    if (settings.provider !== "local-cli") return;
+    const preset = settings.cliPreset;
+    const command = settings.cliCommand || "";
+    const modelId = settings.cliModel?.trim() || "";
+    if (!modelId) return;
+    let cancelled = false;
+    const discover = async () => {
+      try {
+        const res = bridge?.discoverCliModels
+          ? await bridge.discoverCliModels({ preset, command, refresh: false })
+          : await studioApi.getAICliModels(preset, command, false);
+        if (cancelled || !Array.isArray(res?.models)) return;
+        setCliModelLabels((prev) => {
+          const next = { ...prev };
+          let changed = false;
+          for (const m of res.models) {
+            if (m?.id && m?.label) {
+              const key = `${preset}:${m.id}`;
+              if (next[key] !== m.label) {
+                next[key] = m.label;
+                changed = true;
+              }
+            }
+          }
+          return changed ? next : prev;
+        });
+        setCliContextWindows((prev) => {
+          const next = { ...prev };
+          let changed = false;
+          for (const m of res.models) {
+            if (m?.id && typeof m.contextWindow === "number" && Number.isFinite(m.contextWindow) && m.contextWindow > 0) {
+              const key = `${preset}:${m.id}`;
+              if (next[key] !== m.contextWindow) {
+                next[key] = m.contextWindow;
+                changed = true;
+              }
+            }
+          }
+          return changed ? next : prev;
+        });
+      } catch {
+        // Fallback to raw model ID in the pill.
+      }
+    };
+    void discover();
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge, settings.cliCommand, settings.cliModel, settings.cliPreset, settings.provider]);
+
+  const contextStats = useMemo(() => {
+    let messages = 0;
+    let tools = 0;
+    for (const turn of turns) {
+      messages += estimateTextTokens(turn.userText) + estimateTextTokens(turn.assistantText);
+      for (const step of turn.steps) {
+        tools += estimateTextTokens(step.tool) + estimateTextTokens(step.argsText || "") + estimateTextTokens(step.resultText || "");
+      }
+    }
+    const draft = estimateTextTokens(promptText);
+    const activeSkillSet = new Set(settings.activeSkills);
+    let skillTokens = 0;
+    for (const skill of skills) {
+      if (activeSkillSet.has(skill.id)) {
+        skillTokens += estimateTextTokens(skill.name) + estimateTextTokens(skill.description);
+      }
+    }
+    const total = messages + tools + draft + skillTokens;
+    const modelKey = `${settings.cliPreset}:${settings.cliModel?.trim() || ""}`;
+    const limit =
+      settings.provider === "local-cli" && cliContextWindows[modelKey]
+        ? cliContextWindows[modelKey]
+        : estimateContextLimit(settings);
+    const ratio = Math.min(1, total / Math.max(1, limit));
+    const pct = Math.min(100, Math.round(ratio * 100));
+    return { messages, tools, draft, skills: skillTokens, total, limit, ratio, pct };
+  }, [cliContextWindows, promptText, settings, skills, turns]);
+
+  const loadCliUsage = useCallback(
+    async (refresh = false) => {
+      if (settings.provider !== "local-cli" || !bridge?.readCliUsage) return;
+      setCliUsageLoading(true);
+      try {
+        const res = await bridge.readCliUsage({
+          preset: settings.cliPreset,
+          command: settings.cliCommand || "",
+          refresh,
+        });
+        setCliUsage(res);
+      } catch (err) {
+        setCliUsage({
+          preset: settings.cliPreset,
+          source: "none",
+          windows: [],
+          stats: [],
+          error: formatError(err),
+        });
+      } finally {
+        setCliUsageLoading(false);
+      }
+    },
+    [bridge, settings.cliCommand, settings.cliPreset, settings.provider],
+  );
+
+  useEffect(() => {
+    if (!ctxPopoverOpen || settings.provider !== "local-cli" || !bridge?.readCliUsage) return;
+    // Only auto-read instant local files (codex session snapshot / claude stats-cache);
+    // subprocess commands (agy usage, opencode stats) run only when triggered manually.
+    if (settings.cliPreset !== "codex" && settings.cliPreset !== "claude") return;
+    void loadCliUsage(false);
+  }, [bridge?.readCliUsage, ctxPopoverOpen, loadCliUsage, settings.cliPreset, settings.provider]);
+
+  useEffect(() => {
+    if (!ctxPopoverOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCtxPopoverOpen(false);
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (ctxPopoverRef.current?.contains(target) || ctxRingBtnRef.current?.contains(target)) return;
+      setCtxPopoverOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [ctxPopoverOpen]);
+
   const hardDenyList = policy?.hardDeny ?? HARD_DENY_FALLBACK;
 
   if (!isOpen) {
@@ -1254,7 +1527,20 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     );
   }
 
-  const providerPillLabel = useMemo(() => formatProviderPillLabel(settings, lang), [settings, lang]);
+  const providerPillLabel = useMemo(
+    () => formatProviderPillLabel(settings, lang, cliModelLabels),
+    [cliModelLabels, settings, lang],
+  );
+  const providerPillTooltip = useMemo(
+    () =>
+      formatProviderPillTooltip(
+        settings,
+        lang,
+        cliModelLabels,
+        bridge?.writeAgentPolicy && settings.provider !== "external-mcp" ? permissionMode : undefined,
+      ),
+    [bridge?.writeAgentPolicy, cliModelLabels, permissionMode, settings, lang],
+  );
   const availableClis = useMemo(
     () => detectedClis.filter((cli) => cli.available),
     [detectedClis],
@@ -1410,17 +1696,6 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                             onChange={(e) => setApiKeyDraft(e.target.value)}
                           />
                         </label>
-                        <div className="wb-toolbar-row">
-                          <Button variant="primary" size="sm" onClick={() => void handleSaveSettings()}>
-                            {tPair(lang, "保存配置", "Save Settings")}
-                          </Button>
-                          {settings.hasKey && (
-                            <Button variant="danger" size="sm" onClick={() => void handleSaveSettings({ clearKey: true })}>
-                              {tPair(lang, "清除密钥", "Clear Key")}
-                            </Button>
-                          )}
-                          {settingsSavedNote && <Badge variant="ok">{settingsSavedNote}</Badge>}
-                        </div>
                       </>
                     )}
 
@@ -1546,12 +1821,6 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                             </label>
                           </>
                         )}
-                        <div className="wb-toolbar-row">
-                          <Button variant="primary" size="sm" onClick={() => void handleSaveSettings()}>
-                            {tPair(lang, "保存配置", "Save Settings")}
-                          </Button>
-                          {settingsSavedNote && <Badge variant="ok">{settingsSavedNote}</Badge>}
-                        </div>
                       </>
                     )}
 
@@ -1582,6 +1851,46 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                           </Button>
                         </div>
                       </>
+                    )}
+
+                    {settings.provider !== "external-mcp" && bridge?.writeAgentPolicy && (
+                      <div className="wb-form-label wb-agent-config-perm">
+                        <span>{tPair(lang, "Agent 权限", "Agent Permission")}</span>
+                        <WheelSelect
+                          id="agentDockPermission"
+                          wide
+                          className="wb-agent-perm-select"
+                          ariaLabel={tPair(lang, "Agent 权限", "Agent Permission")}
+                          title={tPair(
+                            lang,
+                            "控制 AI 修改鼓谱、保存或删除前是否询问（密钥、系统命令等始终锁定禁止）",
+                            "Control whether AI asks before editing or saving (secrets, shell, updater stay blocked)",
+                          )}
+                          value={permissionMode}
+                          options={[
+                            { value: "allow", label: tPair(lang, "始终允许", "Always Allow") },
+                            { value: "ask", label: tPair(lang, "每次询问", "Ask Each Time") },
+                            ...(permissionMode === "custom"
+                              ? [{ value: "custom", label: tPair(lang, "自定义", "Custom") }]
+                              : []),
+                          ]}
+                          onChange={(v) => void handlePermissionModeChange(v)}
+                        />
+                      </div>
+                    )}
+
+                    {settings.provider !== "external-mcp" && (
+                      <div className="wb-toolbar-row wb-agent-config-save-row">
+                        <Button variant="primary" size="sm" onClick={() => void handleSaveSettings()}>
+                          {tPair(lang, "保存配置", "Save Settings")}
+                        </Button>
+                        {settings.provider === "openai-compatible" && settings.hasKey && (
+                          <Button variant="danger" size="sm" onClick={() => void handleSaveSettings({ clearKey: true })}>
+                            {tPair(lang, "清除密钥", "Clear Key")}
+                          </Button>
+                        )}
+                        {settingsSavedNote && <Badge variant="ok">{settingsSavedNote}</Badge>}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -1894,6 +2203,179 @@ export const AgentDock: React.FC<AgentDockProps> = ({
               )}
 
               <div className="wb-agent-composer-wrap">
+                {ctxPopoverOpen && settings.provider !== "external-mcp" && (
+                  <div
+                    ref={ctxPopoverRef}
+                    className="wb-agent-ctx-popover"
+                    role="dialog"
+                    aria-label={tPair(lang, "上下文窗口与订阅余额", "Context window & subscription balance")}
+                  >
+                    <div className="wb-agent-ctx-section">
+                      <div className="wb-agent-ctx-head">
+                        <strong>{tPair(lang, "上下文窗口（估算）", "Context window (est.)")}</strong>
+                        <Badge variant={contextStats.pct >= 85 ? "warn" : "default"}>
+                          {contextStats.pct}%
+                        </Badge>
+                      </div>
+                      <div className="wb-agent-ctx-bar" aria-hidden="true">
+                        <div
+                          className={`wb-agent-ctx-bar-fill${contextStats.pct >= 85 ? " danger" : contextStats.pct >= 60 ? " warn" : ""}`}
+                          style={{ width: `${Math.max(contextStats.total > 0 ? 2 : 0, contextStats.pct)}%` }}
+                        />
+                      </div>
+                      <div className="wb-agent-ctx-total">
+                        ~{formatTokenCount(contextStats.total)} / {formatTokenCount(contextStats.limit)} tokens
+                      </div>
+                      <div className="wb-agent-ctx-grid">
+                        <span>{tPair(lang, "对话历史", "Messages")}</span>
+                        <span>~{formatTokenCount(contextStats.messages)}</span>
+                        <span>{tPair(lang, "工具记录", "Tools")}</span>
+                        <span>~{formatTokenCount(contextStats.tools)}</span>
+                        <span>{tPair(lang, "当前草稿", "Draft")}</span>
+                        <span>~{formatTokenCount(contextStats.draft)}</span>
+                        <span>{tPair(lang, "已启用技能", "Active skills")}</span>
+                        <span>~{formatTokenCount(contextStats.skills)}</span>
+                      </div>
+                    </div>
+                    <div className="wb-agent-ctx-section wb-agent-ctx-balance">
+                      <div className="wb-agent-ctx-head">
+                        <strong>{tPair(lang, "CLI 订阅余额 / 配额", "CLI subscription / quota")}</strong>
+                        <div className="wb-agent-ctx-head-right">
+                          {cliUsage?.plan && <Badge variant="ok">{cliUsage.plan}</Badge>}
+                          <Badge>
+                            {settings.provider === "local-cli"
+                              ? formatCliPresetLabel(settings.cliPreset, lang)
+                              : "API"}
+                          </Badge>
+                          {settings.provider === "local-cli" && bridge?.readCliUsage && (
+                            <button
+                              type="button"
+                              className="wb-agent-ctx-refresh"
+                              aria-label={tPair(lang, "刷新余额", "Refresh quota")}
+                              title={tPair(lang, "刷新余额 / 配额", "Refresh quota")}
+                              disabled={cliUsageLoading}
+                              onClick={() => void loadCliUsage(true)}
+                            >
+                              <RefreshCw size={11} className={cliUsageLoading ? "wb-spin" : undefined} aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {settings.provider !== "local-cli" ? (
+                        <p className="wb-note" style={{ margin: 0 }}>
+                          {tPair(
+                            lang,
+                            "OpenAI 兼容接口无统一余额查询协议，请前往服务商控制台查看。",
+                            "OpenAI-compatible APIs do not provide a unified balance endpoint. Check your provider console.",
+                          )}
+                        </p>
+                      ) : cliUsageLoading && !cliUsage ? (
+                        <p className="wb-note" style={{ margin: 0 }}>
+                          {tPair(lang, "正在读取配额…", "Checking quota…")}
+                        </p>
+                      ) : !cliUsage && (settings.cliPreset === "agy" || settings.cliPreset === "opencode") && bridge?.readCliUsage ? (
+                        <div className="wb-toolbar-row" style={{ justifyContent: "space-between" }}>
+                          <span className="wb-note" style={{ margin: 0 }}>
+                            {settings.cliPreset === "agy"
+                              ? tPair(lang, "手动调用 agy usage 查询（不消耗 token）", "Manual agy usage lookup (no tokens)")
+                              : tPair(lang, "手动调用 opencode stats 查询（不消耗 token）", "Manual opencode stats lookup (no tokens)")}
+                          </span>
+                          <Button size="xs" onClick={() => void loadCliUsage(true)}>
+                            {tPair(lang, "查询", "Query")}
+                          </Button>
+                        </div>
+                      ) : cliUsage && cliUsage.windows.length > 0 ? (
+                        <div className="wb-agent-quota-list">
+                          {cliUsage.windows.map((win, idx) => {
+                            const resetLabel = win.resetsAt
+                              ? (() => {
+                                  const d = new Date(win.resetsAt);
+                                  return Number.isNaN(d.getTime())
+                                    ? win.resetsAt
+                                    : `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+                                })()
+                              : "";
+                            const lowTone =
+                              win.remainingPercent <= 15 ? "danger" : win.remainingPercent <= 35 ? "warn" : "";
+                            return (
+                              <div key={`${win.group || ""}-${win.label}-${idx}`} className="wb-agent-quota-row">
+                                <div className="wb-agent-quota-meta">
+                                  <span>
+                                    {win.group ? `${win.group} · ` : ""}
+                                    {win.label}
+                                    {resetLabel ? ` (${resetLabel})` : ""}
+                                  </span>
+                                  <span>{tPair(lang, `剩 ${win.remainingPercent}%`, `${win.remainingPercent}% left`)}</span>
+                                </div>
+                                <div className="wb-agent-ctx-bar" aria-hidden="true">
+                                  <div
+                                    className={`wb-agent-ctx-bar-fill${lowTone ? ` ${lowTone}` : ""}`}
+                                    style={{ width: `${win.remainingPercent}%` }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                          {cliUsage.credits && (
+                            <div className="wb-agent-ctx-grid">
+                              <span>{tPair(lang, "额外额度", "Credits")}</span>
+                              <span>{cliUsage.credits}</span>
+                            </div>
+                          )}
+                          {cliUsage.source === "session" && cliUsage.updatedAt && (
+                            <p className="wb-note" style={{ margin: 0 }}>
+                              {tPair(lang, "来自本地会话快照", "From local session snapshot")}
+                            </p>
+                          )}
+                        </div>
+                      ) : cliUsage && cliUsage.stats.length > 0 ? (
+                        <>
+                          <div className="wb-agent-ctx-grid">
+                            {cliUsage.stats.map((st) => (
+                              <React.Fragment key={st.label}>
+                                <span>{st.label}</span>
+                                <span>{st.value}</span>
+                              </React.Fragment>
+                            ))}
+                          </div>
+                          <p className="wb-note" style={{ margin: 0 }}>
+                            {cliUsage.hint
+                              ? tPair(
+                                  lang,
+                                  `以上为本地统计；实时订阅配额请在终端运行 ${cliUsage.hint}。`,
+                                  `Local stats above. Run ${cliUsage.hint} in your terminal for live quota.`,
+                                )
+                              : tPair(
+                                  lang,
+                                  "以上为本地 CLI 统计数据。",
+                                  "Local CLI usage statistics.",
+                                )}
+                          </p>
+                        </>
+                      ) : (
+                        <p className="wb-note" style={{ margin: 0 }}>
+                          {cliUsage?.error
+                            ? tPair(
+                                lang,
+                                `读取失败：${cliUsage.error}${cliUsage.hint ? `（可在终端运行 ${cliUsage.hint}）` : ""}`,
+                                `Unavailable: ${cliUsage.error}${cliUsage.hint ? ` (run ${cliUsage.hint})` : ""}`,
+                              )
+                            : cliUsage?.hint
+                              ? tPair(
+                                  lang,
+                                  `未找到本地配额记录，请在终端运行 ${cliUsage.hint} 查看订阅余额。`,
+                                  `No local quota data found. Run ${cliUsage.hint} in your terminal.`,
+                                )
+                              : tPair(
+                                  lang,
+                                  "当前 CLI 未提供订阅余额查询接口。",
+                                  "This CLI does not expose subscription balance to Drumaio.",
+                                )}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
                 <div className={`wb-agent-composer${settings.provider === "external-mcp" ? " is-mcp-only" : ""}`}>
                   {settings.provider === "external-mcp" ? (
                     <div className="wb-agent-mcp-notice">
@@ -1910,11 +2392,19 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                       ref={composerInputRef}
                       aria-label={tPair(lang, "Agent 提示词", "Agent Prompt")}
                       rows={1}
-                      placeholder={tPair(
-                        lang,
-                        "输入指令，Enter 发送 · Shift+Enter 换行…",
-                        "Ask anything about your score… (Enter to send, Shift+Enter for newline)",
-                      )}
+                      placeholder={
+                        activeRunId
+                          ? tPair(
+                              lang,
+                              "输入新指令并按 Enter 实时引导（中断当前回复）…",
+                              "Type to steer (Enter interrupts & redirects)…",
+                            )
+                          : tPair(
+                              lang,
+                              "输入指令，Enter 发送 · Shift+Enter 换行…",
+                              "Ask anything about your score… (Enter to send, Shift+Enter for newline)",
+                            )
+                      }
                       value={promptText}
                       onChange={(e) => setPromptText(e.target.value)}
                       onKeyDown={handleComposerKeyDown}
@@ -1933,11 +2423,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                         className={`wb-agent-model-pill${showConfigPanel ? " active" : ""}`}
                         aria-label={tPair(lang, "配置", "Configure")}
                         aria-expanded={showConfigPanel}
-                        title={
-                          settings.provider === "openai-compatible"
-                            ? settings.endpoint || providerPillLabel
-                            : providerPillLabel
-                        }
+                        title={providerPillTooltip}
                         onClick={() => setConfigExpanded((v) => !v)}
                       >
                         <span className={`wb-agent-dot ${providerReady ? "ready" : "warn"}`} />
@@ -1958,6 +2444,44 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                           </span>
                         </button>
                       )}
+                      {settings.provider !== "external-mcp" && (() => {
+                        const r = 7;
+                        const c = 2 * Math.PI * r;
+                        const offset = c * (1 - contextStats.ratio);
+                        const tone =
+                          contextStats.pct >= 85 ? "danger" : contextStats.pct >= 60 ? "warn" : "ok";
+                        return (
+                          <button
+                            ref={ctxRingBtnRef}
+                            type="button"
+                            className={`wb-agent-ctx-ring-btn ${tone}${ctxPopoverOpen ? " active" : ""}`}
+                            aria-label={tPair(lang, "上下文窗口与余额", "Context window & balance")}
+                            aria-expanded={ctxPopoverOpen}
+                            title={tPair(
+                              lang,
+                              `上下文（估算）~${formatTokenCount(contextStats.total)} / ${formatTokenCount(contextStats.limit)} (${contextStats.pct}%) · 点击查看详情与订阅余额`,
+                              `Context (est.) ~${formatTokenCount(contextStats.total)} / ${formatTokenCount(contextStats.limit)} (${contextStats.pct}%) · Click for details & quota`,
+                            )}
+                            onClick={() => setCtxPopoverOpen((v) => !v)}
+                          >
+                            <svg width="16" height="16" viewBox="0 0 18 18" aria-hidden="true">
+                              <circle className="wb-agent-ctx-ring-track" cx="9" cy="9" r={r} strokeWidth="2.2" fill="none" />
+                              <circle
+                                className="wb-agent-ctx-ring-fill"
+                                cx="9"
+                                cy="9"
+                                r={r}
+                                strokeWidth="2.2"
+                                fill="none"
+                                strokeDasharray={c}
+                                strokeDashoffset={offset}
+                                strokeLinecap="round"
+                                transform="rotate(-90 9 9)"
+                              />
+                            </svg>
+                          </button>
+                        );
+                      })()}
                     </div>
                     <div className="wb-agent-composer-right">
                       {settings.provider === "external-mcp" ? (
@@ -1974,16 +2498,34 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                           <ArrowRight size={12} aria-hidden="true" />
                         </Button>
                       ) : activeRunId ? (
-                        <Button
-                          variant="danger"
-                          size="icon"
-                          className="wb-agent-send-btn stop"
-                          aria-label={tPair(lang, "停止", "Stop")}
-                          title={tPair(lang, "停止生成", "Stop")}
-                          onClick={() => void handleCancelRun()}
-                        >
-                          <Square size={11} fill="currentColor" aria-hidden="true" />
-                        </Button>
+                        <>
+                          {promptText.trim() && (
+                            <Button
+                              variant="primary"
+                              size="icon"
+                              className="wb-agent-send-btn"
+                              aria-label={tPair(lang, "引导发送", "Steer")}
+                              title={tPair(
+                                lang,
+                                "实时引导：中断当前回复并按新指令继续 (Enter)",
+                                "Steer: interrupt & redirect (Enter)",
+                              )}
+                              onClick={() => void handleSendMessage()}
+                            >
+                              <ArrowUp size={14} strokeWidth={2.4} aria-hidden="true" />
+                            </Button>
+                          )}
+                          <Button
+                            variant="danger"
+                            size="icon"
+                            className="wb-agent-send-btn stop"
+                            aria-label={tPair(lang, "停止", "Stop")}
+                            title={tPair(lang, "停止生成", "Stop")}
+                            onClick={() => void handleCancelRun()}
+                          >
+                            <Square size={11} fill="currentColor" aria-hidden="true" />
+                          </Button>
+                        </>
                       ) : (
                         <Button
                           variant="primary"
@@ -2096,11 +2638,17 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                     <strong>{tPair(lang, "安全保护已开启", "Safety Guard Active")}</strong>
                   </div>
                   <p className="wb-note">
-                    {tPair(
-                      lang,
-                      "AI 修改鼓谱、保存曲目或删除内容前都会弹窗询问你；你的密钥、系统命令与更新器始终受到锁定保护。",
-                      "AI asks before editing scores or saving changes, and never accesses secrets, shell commands, or the updater.",
-                    )}
+                    {permissionMode === "allow"
+                      ? tPair(
+                          lang,
+                          "当前为「始终允许」：AI 可直接执行鼓谱编辑、保存等操作；你的密钥、系统命令与更新器始终受到锁定保护。可在 AI 配置面板中随时切回「每次询问」。",
+                          "Always Allow is active: AI can edit and save scores directly, while secrets, shell commands, and the updater stay locked. Switch back to Ask Each Time inside the AI config drawer anytime.",
+                        )
+                      : tPair(
+                          lang,
+                          "AI 修改鼓谱、保存曲目或删除内容前会弹窗询问你；你的密钥、系统命令与更新器始终受到锁定保护。",
+                          "AI asks before editing scores or saving changes, and never accesses secrets, shell commands, or the updater.",
+                        )}
                   </p>
                   <Button
                     size="xs"

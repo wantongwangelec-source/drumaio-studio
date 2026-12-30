@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Image as ImageIcon, MoreHorizontal, Play, Square, X } from "lucide-react";
+import { AlertTriangle, CornerDownLeft, Image as ImageIcon, MoreHorizontal, Play, Square, X } from "lucide-react";
 import {
   type CellState,
   type DynamicsMode,
@@ -45,6 +45,7 @@ export interface BarCardProps {
   showSource: boolean;
   sourceKind?: "image" | "video";
   sourceStart?: number;
+  sourceEnd?: number;
   readSourceTime?: () => number | undefined;
   playRate?: number;
   playingCell: number | null;
@@ -63,6 +64,7 @@ export interface BarCardProps {
   hasSystemBreak?: boolean;
   onBarBpmChange: (barIndex: number, bpm: number | undefined) => void;
   onBarMeterChange?: (barIndex: number, meter: TimeSignature | null) => void;
+  onToggleSystemBreak?: (barIndex: number, enabled?: boolean) => void;
   onAuditionBar: (barIndex: number) => void;
   onCopyBar?: (barIndex: number) => void;
   onPasteBar?: (barIndex: number) => void;
@@ -117,6 +119,7 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
   showSource,
   sourceKind,
   sourceStart = 0,
+  sourceEnd,
   readSourceTime,
   playRate = 1,
   showDrumIcons = false,
@@ -133,6 +136,7 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
   hasSystemBreak = false,
   onBarBpmChange,
   onBarMeterChange,
+  onToggleSystemBreak,
   onAuditionBar,
   onCellChange,
   onTupletSlotChange,
@@ -210,16 +214,25 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
   const enlargeSourceLabel = tPair(lang, `放大第 ${displayBarNum} 小节原图／视频`, `Enlarge bar ${displayBarNum} source`);
   const unavailableVideo = tPair(lang, "原视频加载失败", "Original video could not load");
 
+  const videoLoopRange: [number, number] | undefined =
+    sourceEnd !== undefined && Number.isFinite(sourceStart) && Number.isFinite(sourceEnd) && sourceEnd > Math.max(0, sourceStart) + 0.01
+      ? [Math.max(0, sourceStart), sourceEnd]
+      : undefined;
+
   function enlargeSource(event: React.MouseEvent<HTMLButtonElement>) {
     if (imageUrl) {
       setEnlargedSource({ kind: "image" });
       return;
     }
     const video = event.currentTarget.querySelector("video");
+    const rawTime = video && video.readyState > 0 ? video.currentTime : (readSourceTime?.() ?? sourceStart);
+    const startTime = videoLoopRange
+      ? (rawTime >= videoLoopRange[0] && rawTime < videoLoopRange[1] - 0.015 ? rawTime : videoLoopRange[0])
+      : rawTime;
     setEnlargedSource({
       kind: "video",
-      startTime: video && video.readyState > 0 ? video.currentTime : (readSourceTime?.() ?? sourceStart),
-      autoPlay: Boolean(video && !video.paused),
+      startTime,
+      autoPlay: true,
       playbackRate: video?.playbackRate ?? playRate,
     });
   }
@@ -395,14 +408,6 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
               )}
             </div>
           </div>
-          {hasSystemBreak && (
-            <Badge
-              variant="ok"
-              title={tPair(lang, "强制换行（演奏谱从此小节新起一行）", "System break (starts a new row in score)")}
-            >
-              ↵
-            </Badge>
-          )}
           {barMeta.copied && !compact && (
             <Badge>
               {tPair(lang, "视觉复用", "Copied")}
@@ -411,6 +416,30 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
         </div>
 
         <div className="wb-bar-tools">
+          {hasSystemBreak && (onToggleSystemBreak ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              className="wb-bar-icon-btn wb-bar-system-break"
+              title={tPair(lang, "点击取消强制换行（演奏谱恢复自动换行）", "Click to remove system break (restore auto wrap)")}
+              aria-label={tPair(lang, `取消第 ${barIndex + 1} 小节强制换行`, `Remove system break on bar ${barIndex + 1}`)}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSystemBreak(barIndex, false);
+              }}
+            >
+              <CornerDownLeft size={12} aria-hidden="true" />
+            </Button>
+          ) : (
+            <span
+              className="wb-bar-icon-btn wb-bar-system-break"
+              role="img"
+              title={tPair(lang, "强制换行（演奏谱从此小节新起一行）", "System break (starts a new row in score)")}
+              aria-label={tPair(lang, `第 ${barIndex + 1} 小节强制换行`, `Bar ${barIndex + 1} system break`)}
+            >
+              <CornerDownLeft size={12} aria-hidden="true" />
+            </span>
+          ))}
           {barMeta.rhythmBroken && (
             <Button
               size="xs"
@@ -549,7 +578,8 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
             <img className="wb-lightbox-img" src={imageUrl} alt={sourceLabel} />
           ) : (
             <BarSourceVideo src={studioApi.videoUrl(songName)} label={sourceLabel}
-              unavailable={unavailableVideo} startTime={enlargedSource.startTime} playbackRate={enlargedSource.playbackRate}
+              unavailable={unavailableVideo} startTime={enlargedSource.startTime}
+              loopRange={videoLoopRange} playbackRate={enlargedSource.playbackRate}
               controls autoPlay={enlargedSource.autoPlay} />
           )}
         </ModalDialog>

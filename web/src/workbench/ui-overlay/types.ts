@@ -166,8 +166,36 @@ export type AgentCliEffort =
 export interface CliModelOption {
   id: string;
   label: string;
+  contextWindow?: number;
   efforts?: string[];
   defaultEffort?: string;
+}
+
+export interface CliQuotaWindow {
+  group?: string;
+  label: string;
+  remainingPercent: number;
+  usedPercent: number;
+  windowMinutes?: number;
+  resetsAt?: string;
+}
+
+export interface CliUsageStat {
+  label: string;
+  value: string;
+}
+
+export interface CliUsageResult {
+  preset: string;
+  source: "session" | "command" | "cache" | "none";
+  plan?: string;
+  credits?: string;
+  windows: CliQuotaWindow[];
+  stats: CliUsageStat[];
+  updatedAt?: string;
+  hint?: string;
+  error?: string;
+  cached?: boolean;
 }
 
 export interface CliModelDiscoveryResult {

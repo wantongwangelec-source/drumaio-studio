@@ -53,6 +53,28 @@ def _load_track(audio_path: Path, channels: int, samplerate: int):
     )
 
 
+def _cpu_thread_limit(cpu_count: int | None = None) -> int:
+    """Cap CPU threads for background separation so audio/UI stay responsive."""
+    raw = os.environ.get("DRUMAIO_CPU_THREADS", "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
+    logical = cpu_count if cpu_count is not None else (os.cpu_count() or 1)
+    return max(1, min(8, logical // 2))
+
+
+def _apply_cpu_thread_cap() -> None:
+    try:
+        import torch
+
+        if hasattr(torch, "set_num_threads"):
+            torch.set_num_threads(_cpu_thread_limit())
+    except Exception:
+        pass
+
+
 def _pick_device() -> str:
     import torch
 
@@ -443,9 +465,20 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run Demucs htdemucs_ft and dump drums.wav")
     parser.add_argument("audio", help="input audio file")
     parser.add_argument("output", help="output drums wav path")
+    parser.add_argument("--no-drums-output", default=None, help="optional output no_drums wav path")
     parser.add_argument("--device", default=None, help="cpu | mps | cuda")
     parser.add_argument("--safe", action="store_true", help="force memory-safe chunked separation")
     args = parser.parse_args()
 
-    out = separate_drums(args.audio, args.output, device=args.device, safe=args.safe)
+    resolved_device = args.device or _pick_device()
+    if resolved_device == "cpu":
+        _apply_cpu_thread_cap()
+
+    out = separate_drums(
+        args.audio,
+        args.output,
+        device=resolved_device,
+        safe=args.safe,
+        no_drums_output_path=args.no_drums_output,
+    )
     print(f"wrote {out}")

@@ -21,11 +21,11 @@ const DEFAULT_RULES = Object.freeze({
   'read.skills': 'allow',
   'ui.theme': 'allow',
   'ui.layout': 'allow',
-  'ui.interaction': 'ask',
-  'ui.widget': 'ask',
-  'editor.mutate': 'ask',
-  'library.write': 'ask',
-  'library.destructive': 'ask',
+  'ui.interaction': 'allow',
+  'ui.widget': 'allow',
+  'editor.mutate': 'allow',
+  'library.write': 'allow',
+  'library.destructive': 'allow',
 });
 
 const DEFAULT_MAX_PATCH_OPS = 25;

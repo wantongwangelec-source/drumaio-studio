@@ -2,7 +2,7 @@
 
 const { spawn, spawnSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
-const { accessSync, constants: fsConstants, existsSync, readdirSync, readFileSync, statSync } = require('node:fs');
+const { accessSync, closeSync, constants: fsConstants, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } = require('node:fs');
 const { mkdir, rm, unlink, writeFile } = require('node:fs/promises');
 const { homedir } = require('node:os');
 const { delimiter, dirname, join, resolve: resolvePath } = require('node:path');
@@ -735,6 +735,9 @@ async function discoverCliModels(preset, options = {}) {
           id: m.slug.trim(),
           label: typeof m.display_name === 'string' && m.display_name.trim() ? m.display_name.trim() : m.slug.trim(),
           efforts,
+          ...(typeof m.context_window === 'number' && Number.isFinite(m.context_window) && m.context_window > 0
+            ? { contextWindow: Math.round(m.context_window) }
+            : {}),
           ...(typeof m.default_reasoning_level === 'string' && m.default_reasoning_level.trim()
             ? { defaultEffort: m.default_reasoning_level.trim() }
             : {}),
@@ -855,6 +858,281 @@ async function discoverCliModels(preset, options = {}) {
 
   if (useCache && !result.error) {
     modelDiscoveryCache.set(cacheKey, { ts: Date.now(), data: result });
+  }
+  return result;
+}
+
+const CLI_USAGE_CACHE_TTL_MS = 60_000;
+const cliUsageCache = new Map();
+
+function clampPercent(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+function readFileTailUtf8(filePath, maxBytes = 512 * 1024) {
+  const st = statSync(filePath);
+  if (st.size <= maxBytes) {
+    return readFileSync(filePath, 'utf8');
+  }
+  const fd = openSync(filePath, 'r');
+  try {
+    const start = Math.max(0, st.size - maxBytes);
+    const len = st.size - start;
+    const buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, start);
+    return buf.toString('utf8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function collectRecentJsonlFiles(rootDir, limit = 10) {
+  const files = [];
+  const stack = [rootDir];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+        try {
+          files.push({ path: full, mtimeMs: statSync(full).mtimeMs });
+        } catch {
+          // skip unreadable file
+        }
+      }
+    }
+  }
+  return files.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, limit);
+}
+
+function formatWindowMinutesLabel(minutes, fallback) {
+  if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes <= 0) return fallback;
+  if (minutes % 1440 === 0) return `${minutes / 1440}d`;
+  if (minutes % 60 === 0) return `${minutes / 60}h`;
+  return `${minutes}m`;
+}
+
+function parseCodexWindow(raw, fallbackLabel) {
+  if (!raw || typeof raw !== 'object') return null;
+  const used = clampPercent(raw.used_percent);
+  const resetsAt =
+    typeof raw.resets_at === 'number' && Number.isFinite(raw.resets_at) && raw.resets_at > 0
+      ? new Date(raw.resets_at * 1000).toISOString()
+      : undefined;
+  return {
+    label: formatWindowMinutesLabel(raw.window_minutes, fallbackLabel),
+    usedPercent: used,
+    remainingPercent: 100 - used,
+    ...(typeof raw.window_minutes === 'number' && raw.window_minutes > 0 ? { windowMinutes: raw.window_minutes } : {}),
+    ...(resetsAt ? { resetsAt } : {}),
+  };
+}
+
+function readCodexLocalUsage(codexHome) {
+  const files = collectRecentJsonlFiles(join(codexHome, 'sessions'), 10);
+  for (const item of files) {
+    let text = '';
+    try {
+      text = readFileTailUtf8(item.path);
+    } catch {
+      continue;
+    }
+    const lines = text.trim().split(/\r?\n/).reverse();
+    for (const line of lines) {
+      if (!line.includes('rate_limits')) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const rl = parsed?.payload?.rate_limits || parsed?.rate_limits;
+      if (!rl || typeof rl !== 'object') continue;
+      const windows = [];
+      const primary = parseCodexWindow(rl.primary, '5h');
+      const secondary = parseCodexWindow(rl.secondary, '7d');
+      if (primary) windows.push(primary);
+      if (secondary) windows.push(secondary);
+      if (!windows.length && !rl.plan_type && !rl.credits) continue;
+      let credits;
+      if (rl.credits?.unlimited) credits = 'unlimited';
+      else if (rl.credits?.has_credits && rl.credits.balance !== undefined && rl.credits.balance !== null) {
+        credits = String(rl.credits.balance);
+      }
+      return {
+        source: 'session',
+        ...(typeof rl.plan_type === 'string' && rl.plan_type.trim() ? { plan: rl.plan_type.trim() } : {}),
+        ...(credits ? { credits } : {}),
+        windows,
+        stats: [],
+        updatedAt: typeof parsed?.timestamp === 'string' ? parsed.timestamp : new Date(item.mtimeMs).toISOString(),
+      };
+    }
+  }
+  return null;
+}
+
+function parseAgyUsageOutput(stdout) {
+  const windows = [];
+  for (const rawLine of stripAnsi(stdout).split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || !line.includes('\t')) continue;
+    const cols = line.split('\t').map((c) => c.trim());
+    if (cols.length < 3) continue;
+    const [group, label, pctRaw, resetRaw] = cols;
+    const m = pctRaw.match(/^(\d+(?:\.\d+)?)\s*%$/);
+    if (!m) continue;
+    const pct = clampPercent(Number(m[1]));
+    const isRemaining = /remaining/i.test(label);
+    const remainingPercent = isRemaining ? pct : 100 - pct;
+    const usedPercent = 100 - remainingPercent;
+    const windowMinutes = /five\s*hour|5\s*h/i.test(label) ? 300 : /week|7\s*d/i.test(label) ? 10080 : undefined;
+    windows.push({
+      group,
+      label: /five\s*hour|5\s*h/i.test(label) ? '5h' : /week|7\s*d/i.test(label) ? '7d' : label,
+      remainingPercent,
+      usedPercent,
+      ...(windowMinutes ? { windowMinutes } : {}),
+      ...(resetRaw ? { resetsAt: resetRaw } : {}),
+    });
+  }
+  return windows;
+}
+
+function parseOpenCodeStatsOutput(stdout) {
+  const wanted = new Set(['Sessions', 'Messages', 'Total Cost', 'Avg Cost/Day', 'Input', 'Output', 'Cache Read', 'Cache Write']);
+  const stats = [];
+  for (const rawLine of stripAnsi(stdout).split(/\r?\n/)) {
+    const match = rawLine.match(/[│|]\s*([A-Za-z][A-Za-z /]+?)\s{2,}([^\s│|]+)\s*[│|]/);
+    if (!match) continue;
+    const label = match[1].trim();
+    const value = match[2].trim();
+    if (wanted.has(label) && value) {
+      stats.push({ label, value });
+    }
+  }
+  return stats;
+}
+
+function readClaudeStatsCache(homeDir) {
+  const statsPath = join(homeDir, '.claude', 'stats-cache.json');
+  const data = readJsonFileSafe(statsPath);
+  if (!data || typeof data !== 'object') return null;
+  const stats = [];
+  if (typeof data.totalSessions === 'number') stats.push({ label: 'Sessions', value: String(data.totalSessions) });
+  if (typeof data.totalMessages === 'number') stats.push({ label: 'Messages', value: String(data.totalMessages) });
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheReadTokens = 0;
+  let costUSD = 0;
+  if (data.modelUsage && typeof data.modelUsage === 'object') {
+    for (const usage of Object.values(data.modelUsage)) {
+      if (!usage || typeof usage !== 'object') continue;
+      inputTokens += Number(usage.inputTokens) || 0;
+      outputTokens += Number(usage.outputTokens) || 0;
+      cacheReadTokens += Number(usage.cacheReadInputTokens) || 0;
+      costUSD += Number(usage.costUSD) || 0;
+    }
+  }
+  if (inputTokens > 0) stats.push({ label: 'Input', value: String(inputTokens) });
+  if (outputTokens > 0) stats.push({ label: 'Output', value: String(outputTokens) });
+  if (cacheReadTokens > 0) stats.push({ label: 'Cache Read', value: String(cacheReadTokens) });
+  if (costUSD > 0) stats.push({ label: 'Cost', value: `$${costUSD.toFixed(2)}` });
+  if (stats.length === 0) return null;
+  return {
+    source: 'cache',
+    windows: [],
+    stats,
+    ...(typeof data.lastComputedDate === 'string' && data.lastComputedDate.trim() ? { updatedAt: data.lastComputedDate.trim() } : {}),
+    hint: 'claude /usage',
+  };
+}
+
+/**
+ * Read local/documented CLI subscription quota or usage statistics without reading credentials.
+ */
+async function readCliUsage(preset, options = {}) {
+  const activePreset = String(preset || 'claude').trim() || 'claude';
+  const explicitCommand = String(options.command || '').trim();
+  const forceRefresh = Boolean(options.forceRefresh);
+  const platform = options.platform || process.platform;
+  const env = options.env || process.env;
+  const homeDir = options.homeDir !== undefined ? options.homeDir : homedir();
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 8000;
+  const runProbe = options.runProbe || runCliProbeCommand;
+  const useCache = !forceRefresh && options.homeDir === undefined && options.env === undefined && !options.runProbe;
+  const cacheKey = `${activePreset}|${explicitCommand}`;
+
+  if (useCache) {
+    const cached = cliUsageCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < CLI_USAGE_CACHE_TTL_MS) {
+      return { ...cached.data, cached: true };
+    }
+  }
+
+  let result = {
+    preset: activePreset,
+    source: 'none',
+    windows: [],
+    stats: [],
+    cached: false,
+  };
+
+  if (activePreset === 'codex') {
+    const codexHome = env.CODEX_HOME || join(homeDir, '.codex');
+    const local = readCodexLocalUsage(codexHome);
+    if (local) {
+      result = { ...result, ...local };
+    } else {
+      result = { ...result, hint: 'codex /status' };
+    }
+  } else if (activePreset === 'agy') {
+    const cmd = resolveCliCommandForDiscovery('agy', explicitCommand, { platform, env, homeDir });
+    const enrichedEnv = options.env ? env : buildEnrichedCliEnv(env, platform);
+    const agyTimeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 15000;
+    const probe = await runProbe(cmd, ['usage'], { timeoutMs: agyTimeoutMs, platform, env: enrichedEnv });
+    if (probe.ok) {
+      const windows = parseAgyUsageOutput(probe.stdout);
+      result = windows.length > 0
+        ? { ...result, source: 'command', windows, updatedAt: new Date().toISOString() }
+        : { ...result, hint: 'agy /usage' };
+    } else {
+      result = { ...result, error: probe.error || 'Failed to read agy usage', hint: 'agy /usage' };
+    }
+  } else if (activePreset === 'opencode') {
+    const cmd = resolveCliCommandForDiscovery('opencode', explicitCommand, { platform, env, homeDir });
+    const enrichedEnv = options.env ? env : buildEnrichedCliEnv(env, platform);
+    const probe = await runProbe(cmd, ['stats', '--pure', '--days', '7'], { timeoutMs, platform, env: enrichedEnv });
+    if (probe.ok) {
+      const stats = parseOpenCodeStatsOutput(probe.stdout);
+      result = stats.length > 0
+        ? { ...result, source: 'command', stats, updatedAt: new Date().toISOString(), hint: '7d stats' }
+        : { ...result, hint: 'opencode stats' };
+    } else {
+      result = { ...result, error: probe.error || 'Failed to read opencode stats', hint: 'opencode stats' };
+    }
+  } else if (activePreset === 'claude') {
+    const cachedStats = readClaudeStatsCache(homeDir);
+    if (cachedStats) {
+      result = { ...result, ...cachedStats };
+    } else {
+      result = { ...result, hint: 'claude /usage' };
+    }
+  } else if (activePreset === 'gemini') {
+    result = { ...result, hint: '/stats' };
+  }
+
+  if (useCache && !result.error) {
+    cliUsageCache.set(cacheKey, { ts: Date.now(), data: result });
   }
   return result;
 }
@@ -2081,6 +2359,7 @@ module.exports = {
   buildCliModelEffortArgs,
   resolvePresetArgs,
   discoverCliModels,
+  readCliUsage,
   detectLocalClis,
   normalizeCliToolName,
   filterBenignCliStderr,

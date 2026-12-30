@@ -100,27 +100,46 @@ def test_drum_stem_jobs_separate_once_and_cover_failures_and_cache_reuse(media, 
             self.target(*self.args)
 
     calls = []
+    sub_envs = []
+    fail_jarredou = {"flag": False}
+    cancel_jarredou = {"flag": False}
+
+    def fake_run(cmd, *, name, ctrl=None, check=True, timeout=None, **kwargs):
+        env = kwargs.get("env") or {}
+        sub_envs.append(env)
+        if "drummer_adt.separate_drums" in cmd:
+            calls.append(("demucs", list(cmd)))
+            src = Path(cmd[cmd.index("drummer_adt.separate_drums") + 1])
+            out = Path(cmd[cmd.index("drummer_adt.separate_drums") + 2])
+            assert src.read_bytes() == b"backing"
+            out.write_bytes(b"drums-only")
+            assert "--no-drums-output" in cmd
+            no_drums = Path(cmd[cmd.index("--no-drums-output") + 1])
+            no_drums.write_bytes(b"no-drums-only")
+            return SimpleNamespace(returncode=0)
+        if "drummer_adt.separate_drum_kit" in cmd:
+            calls.append(("jarredou", list(cmd)))
+            if cancel_jarredou["flag"]:
+                raise studio.JobCancelled()
+            if fail_jarredou["flag"]:
+                stderr = kwargs.get("stderr")
+                if stderr is not None:
+                    stderr.write("separator failed\n")
+                    stderr.flush()
+                raise studio.subprocess.CalledProcessError(1, cmd)
+            src = Path(cmd[cmd.index("drummer_adt.separate_drum_kit") + 1])
+            directory = Path(cmd[cmd.index("drummer_adt.separate_drum_kit") + 2])
+            assert src.read_bytes() == b"drums-only"
+            for label in studio.STEM_LABELS:
+                (directory / f"drums_({label})_fixture.wav").write_bytes(label.encode())
+            return SimpleNamespace(returncode=0)
+        raise AssertionError(f"unexpected subprocess cmd: {cmd}")
+
     monkeypatch.setattr(studio, "threading", SimpleNamespace(Thread=InlineThread))
+    monkeypatch.setattr(studio, "_run_cancellable_subprocess", fake_run)
+    monkeypatch.setattr(studio, "_stem_compute_device", lambda: "mps")
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
     monkeypatch.setenv("AUDIO_SEPARATOR_MODEL_DIR", str(tmp_path))
-    demucs = importlib.import_module("drummer_adt.separate_drums")
-    jarredou = importlib.import_module("drummer_adt.separate_drum_kit")
-
-    def separate(source, output, *, no_drums_output_path=None):
-        calls.append("demucs")
-        assert source.read_bytes() == b"backing"
-        output.write_bytes(b"drums-only")
-        if no_drums_output_path is not None:
-            Path(no_drums_output_path).write_bytes(b"no-drums-only")
-
-    def split(source, directory):
-        calls.append("jarredou")
-        assert source.read_bytes() == b"drums-only"
-        for label in studio.STEM_LABELS:
-            (directory / f"drums_({label})_fixture.wav").write_bytes(label.encode())
-
-    monkeypatch.setattr(demucs, "separate_drums", separate)
-    monkeypatch.setattr(jarredou, "separate_drum_kit", split)
     name = "Stem Fixture"
     studio.song_dir(name).mkdir()
     assert media.post("/api/separate-stems", json={"name": name}).status_code == 404
@@ -133,15 +152,25 @@ def test_drum_stem_jobs_separate_once_and_cover_failures_and_cache_reuse(media, 
     assert media.post("/api/separate-stems", json={"name": name, "stem": "drums"}).json()["cached"] is True
     assert media.post("/api/separate-stems", json={"name": name, "stem": "no_drums"}).json()["cached"] is True
     assert media.get("/api/stem", params={"name": name, "stem": "no_drums"}).content == b"no-drums-only"
+    assert str(studio.CODE_ROOT / "sidecar" / "src") in sub_envs[0]["PYTHONPATH"]
+    assert sub_envs[0]["AUDIO_SEPARATOR_MODEL_DIR"] == str(tmp_path / "audio-separator-models")
+    assert "OMP_NUM_THREADS" not in sub_envs[0]
 
-    def bad_split(*_):
-        raise ValueError("separator failed")
-    monkeypatch.setattr(jarredou, "separate_drum_kit", bad_split)
+    monkeypatch.setattr(studio, "_stem_compute_device", lambda: "cpu")
+    monkeypatch.delenv("DRUMAIO_CPU_THREADS", raising=False)
+    fail_jarredou["flag"] = True
     studio._separate_stems_thread(name)
-    assert studio.JOBS[name]["error"] == "separator failed"
+    assert "separator failed" in studio.JOBS[name]["error"]
     assert not (studio.drum_kit_dir(name) / ".jarredou-complete").exists()
+    assert "OMP_NUM_THREADS" in sub_envs[-1]
+    fail_jarredou["flag"] = False
 
-    monkeypatch.setattr(jarredou, "separate_drum_kit", split)
+    cancel_jarredou["flag"] = True
+    studio.set_status(name, "running", 50)
+    studio._separate_stems_thread(name)
+    assert name not in studio.JOBS
+    cancel_jarredou["flag"] = False
+
     studio.set_status(name, "done", 100)
     assert media.post("/api/separate-stems", json={"name": name}).json()["cached"] is False
     assert media.get("/api/stem-status", params={"name": name}).json()["complete"]
@@ -150,7 +179,7 @@ def test_drum_stem_jobs_separate_once_and_cover_failures_and_cache_reuse(media, 
     assert media.get("/api/stem", params={"name": name, "stem": "unknown"}).status_code == 400
     assert media.post("/api/separate-stems", json={"name": name}).json()["cached"] is True
     studio._separate_stems_thread(name)
-    assert calls == ["demucs", "jarredou"]
+    assert [kind for kind, _ in calls] == ["demucs", "jarredou", "jarredou", "jarredou"]
 
 
 def test_remove_drums_from_bgm_persists_and_selects_no_drums_audio_on_export(media, monkeypatch):

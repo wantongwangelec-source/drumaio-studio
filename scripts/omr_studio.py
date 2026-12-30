@@ -3072,6 +3072,54 @@ def _compute_peak_envelope(wav_path: Path, bins_per_sec: int):
     return (peaks * 255.0).round().astype(np.uint8).tobytes(), duration
 
 
+def _extract_subprocess_error(raw: str, fallback: str) -> str:
+    lines = [line.strip() for line in (raw or "").splitlines() if line.strip()]
+    # Skip tqdm progress updates when picking a human-readable error tail.
+    filtered = [
+        line for line in lines
+        if "it/s]" not in line and "s/it]" not in line and "iB/s]" not in line
+    ]
+    return filtered[-1] if filtered else (lines[-1] if lines else fallback)
+
+
+def _stem_compute_device() -> str:
+    try:
+        from drummer_adt.separate_drums import _pick_device
+        return _pick_device()
+    except Exception:
+        return "cpu"
+
+
+def _run_stem_subprocess(module, args, *, name, ctrl, model_dir):
+    """Run heavy drum separation in a cancellable subprocess so memory is freed on exit."""
+    sidecar_src = str(CODE_ROOT / "sidecar" / "src")
+    existing_pp = os.environ.get("PYTHONPATH", "")
+    pp_parts = [sidecar_src] + ([existing_pp] if existing_pp else [])
+    sub_env = {
+        "PYTHONPATH": os.pathsep.join(pp_parts),
+        "AUDIO_SEPARATOR_MODEL_DIR": model_dir,
+    }
+    if _stem_compute_device() == "cpu" and not os.environ.get("DRUMAIO_CPU_THREADS", "").strip():
+        cap = str(max(1, min(8, (os.cpu_count() or 1) // 2)))
+        sub_env.setdefault("OMP_NUM_THREADS", cap)
+        sub_env.setdefault("MKL_NUM_THREADS", cap)
+        sub_env.setdefault("OPENBLAS_NUM_THREADS", cap)
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as err_file:
+        try:
+            _run_cancellable_subprocess(
+                [PY, "-m", module, *[str(a) for a in args]],
+                name=name,
+                ctrl=ctrl,
+                env=sub_env,
+                stderr=err_file,
+                check=True,
+            )
+        except subprocess.CalledProcessError as exc:
+            err_file.seek(0)
+            detail = _extract_subprocess_error(err_file.read(), f"{module} failed (exit {exc.returncode})")
+            raise RuntimeError(detail) from exc
+
+
 def _separate_stems_thread(name, drums_only=False, ctrl=None, demucs_only=False):
     """Background: Demucs drum separation -> Jarredou 6-stem split. Reports
     progress via set_status so pollJob can show it. Output wavs land in
@@ -3090,8 +3138,6 @@ def _separate_stems_thread(name, drums_only=False, ctrl=None, demucs_only=False)
         _model_dir = str(Path(_tempfile.gettempdir()) / "audio-separator-models")
         Path(_model_dir).mkdir(parents=True, exist_ok=True)
         os.environ["AUDIO_SEPARATOR_MODEL_DIR"] = _model_dir
-        from drummer_adt.separate_drums import separate_drums
-        from drummer_adt.separate_drum_kit import separate_drum_kit
 
         sdir = song_dir(name)
         sdir.mkdir(parents=True, exist_ok=True)
@@ -3103,7 +3149,13 @@ def _separate_stems_thread(name, drums_only=False, ctrl=None, demucs_only=False)
             if not src.exists():
                 set_status(name, "失败：缺少音频", 0, error="no audio")
                 return
-            separate_drums(src, drums_wav, no_drums_output_path=no_drums_wav)
+            _run_stem_subprocess(
+                "drummer_adt.separate_drums",
+                [src.resolve(), drums_wav.resolve(), "--no-drums-output", no_drums_wav.resolve()],
+                name=name,
+                ctrl=active,
+                model_dir=_model_dir,
+            )
 
         check_job_cancelled(name, active)
         if drums_only or demucs_only:
@@ -3126,7 +3178,13 @@ def _separate_stems_thread(name, drums_only=False, ctrl=None, demucs_only=False)
             set_status(name, "完成", 100)
             return
         marker.unlink(missing_ok=True)
-        separate_drum_kit(drums_wav, kit)
+        _run_stem_subprocess(
+            "drummer_adt.separate_drum_kit",
+            [drums_wav.resolve(), kit.resolve()],
+            name=name,
+            ctrl=active,
+            model_dir=_model_dir,
+        )
         check_job_cancelled(name, active)
         marker.touch()
         try:

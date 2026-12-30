@@ -103,19 +103,49 @@ export const PerformanceScoreSystem = memo(function PerformanceScoreSystem({
   }, [measures, drums, spacingMode, print]);
   useLayoutEffect(() => {
     if (print || (!restPosition && !readPosition) || !cursor.current) return;
+    const cursorEl = cursor.current;
+    const hostEl = host.current;
+    let hostWidth = hostEl?.offsetWidth ?? 0;
+    let lastPx = Number.NaN;
+    let lastLeft = "";
+    const observer =
+      readPosition && hostEl && typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => {
+            hostWidth = hostEl.offsetWidth;
+          })
+        : null;
+    if (observer && hostEl) observer.observe(hostEl);
     let frame = 0;
     const draw = () => {
       const current = readPosition?.() ?? restPosition;
       const index = current ? measures.findIndex((bar) => current.bar >= bar.startBar && current.bar <= bar.endBar) : -1;
-      if (index >= 0 && current && cursor.current && metrics.current[index]) {
+      if (index >= 0 && current && metrics.current[index]) {
         const measure = measures[index];
         const cell = snapCursorCell(current.cell, 16 / measure.meter[1], cursorStep, measureOnsets?.[index]);
-        cursor.current.style.left = `${scoreCursorX(measure, metrics.current[index], current.bar, cell) * 100 / SCORE_SYSTEM_WIDTH}%`;
+        const rawX = scoreCursorX(measure, metrics.current[index], current.bar, cell);
+        if (readPosition && hostWidth > 0) {
+          const px = (rawX * hostWidth) / SCORE_SYSTEM_WIDTH;
+          if (!(Math.abs(px - lastPx) < 0.5)) {
+            lastPx = px;
+            if (cursorEl.style.left !== "0px") cursorEl.style.left = "0px";
+            cursorEl.style.transform = `translate3d(${(px - 8).toFixed(1)}px, 0, 0)`;
+          }
+        } else {
+          const nextLeft = `${rawX * 100 / SCORE_SYSTEM_WIDTH}%`;
+          if (nextLeft !== lastLeft) {
+            lastLeft = nextLeft;
+            if (cursorEl.style.transform) cursorEl.style.transform = "";
+            cursorEl.style.left = nextLeft;
+          }
+        }
       }
       if (readPosition) frame = requestAnimationFrame(draw);
     };
     draw();
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      observer?.disconnect();
+    };
   }, [measures, measureOnsets, restPosition, readPosition, spacingMode, cursorStep, print]);
 
   let x = 0;

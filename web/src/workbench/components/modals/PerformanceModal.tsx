@@ -113,27 +113,21 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
     pendingBarFocus.current = null;
     scoreHost.current?.querySelector<HTMLButtonElement>(`[data-performance-bar="${bar}"]`)?.focus({ preventScroll: true });
   }, [systems]);
+  const activeSystemStart = activeSystem?.[0].startBar ?? -1;
   useLayoutEffect(() => {
-    if (!playing || mode !== "score" || !activeSystem || !readPlaybackTime) return;
+    if (!playing || mode !== "score" || activeSystemStart < 0) return;
     const body = scoreHost.current?.closest<HTMLElement>(".wb-performance-body");
-    const system = body?.querySelector<HTMLElement>(`[data-system-start="${activeSystem[0].startBar}"]`);
+    const system = body?.querySelector<HTMLElement>(`[data-system-start="${activeSystemStart}"]`);
     if (!body || !system) return;
-    const start = starts[activeSystem[0].startBar];
-    const end = starts[activeSystem[activeSystem.length - 1].endBar + 1];
     const systemTop = system.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
-    const scrollSpan = system.offsetHeight + 8;
-    const halfViewport = body.clientHeight / 2;
-    let frame = 0;
-    const follow = () => {
-      const time = readPlaybackTime();
-      if (time === undefined) return;
-      const progress = Math.min(1, Math.max(0, (time - start) / (end - start)));
-      body.scrollTop = Math.max(0, systemTop + scrollSpan * progress - halfViewport);
-      frame = requestAnimationFrame(follow);
-    };
-    frame = requestAnimationFrame(follow);
-    return () => cancelAnimationFrame(frame);
-  }, [activeSystem, mode, playing, readPlaybackTime, starts]);
+    const targetTop = Math.max(0, systemTop + system.offsetHeight / 2 - body.clientHeight / 2);
+    if (Math.abs(body.scrollTop - targetTop) < 8) return;
+    if (typeof body.scrollTo === "function") {
+      body.scrollTo({ top: targetTop, behavior: "smooth" });
+    } else {
+      body.scrollTop = targetTop;
+    }
+  }, [activeSystemStart, mode, playing]);
 
   const nearestBreak = (bar: number) => song.systemBreaks.reduce(
     (nearest, start) => start > 1 && start <= bar + 1 ? Math.max(nearest, start - 1) : nearest, -1,
@@ -166,7 +160,7 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
       cursorStep={cursorStep} print={print} />
   );
 
-  return <ModalDialog open wide hideCloseButton className="wb-performance-modal" bodyClassName="wb-performance-body"
+  return <ModalDialog open wide hideCloseButton className="wb-performance-modal" backdropClassName="wb-performance-backdrop" bodyClassName="wb-performance-body"
     onOpenChange={(open) => { if (!open) onClose(); }} closeLabel={tPair(lang, "返回", "Back")}
     title={<span className="wb-sr-only">{`${tr(lang, "performancePrint")} — ${song.scoreTitle || song.name}`}</span>}
     headerExtra={<>

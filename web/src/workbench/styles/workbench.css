@@ -606,6 +606,7 @@ button.wb-brand-title:hover:not(:disabled) {
 }
 
 .wb-song-item {
+  position: relative;
   height: 58px;
   min-height: 58px;
   padding: 7px 10px;
@@ -635,6 +636,37 @@ button.wb-brand-title:hover:not(:disabled) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.wb-song-author.is-job-stage {
+  color: var(--color-primary);
+}
+
+.wb-song-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-primary);
+  line-height: 1;
+}
+
+.wb-song-progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: color-mix(in srgb, var(--color-primary) 14%, transparent);
+  pointer-events: none;
+}
+
+.wb-song-progress-fill {
+  height: 100%;
+  background: var(--color-primary);
+  transition: width 0.25s ease;
 }
 
 .wb-song-rename-author-row {
@@ -1889,6 +1921,22 @@ button.wb-brand-title:hover:not(:disabled) {
   color: var(--warning-text);
 }
 
+.wb-bar-system-break {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--ui-radius-control, 6px);
+  color: var(--color-secondary);
+  background: color-mix(in srgb, var(--color-secondary) 13%, var(--card-bg));
+  border: 1px solid color-mix(in srgb, var(--color-secondary) 24%, transparent);
+}
+
+.wb-bar-system-break:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-secondary) 24%, var(--card-bg));
+  border-color: color-mix(in srgb, var(--color-secondary) 46%, transparent);
+  color: var(--color-secondary);
+}
+
 .wb-bar-bpm-wrap {
   display: inline-flex;
   align-items: center;
@@ -2213,6 +2261,11 @@ button.wb-brand-title:hover:not(:disabled) {
   color: var(--color-text);
 }
 
+.wb-performance-backdrop {
+  backdrop-filter: none;
+  background: rgba(15, 23, 42, 0.56);
+}
+
 .wb-performance-modal .wb-modal-head {
   min-height: 48px;
   padding: 6px 14px;
@@ -2413,6 +2466,8 @@ button.wb-brand-title:hover:not(:disabled) {
 
 .wb-performance-stage .wb-print-system {
   margin-bottom: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 168px;
 }
 
 .wb-performance-stage .wb-score-header {
@@ -2573,6 +2628,7 @@ button.wb-brand-title:hover:not(:disabled) {
   inset-block: 0;
   width: 16px;
   transform: translateX(-50%);
+  will-change: transform;
   background: rgba(248, 222, 116, .44);
   pointer-events: none;
   z-index: 4;
@@ -3606,6 +3662,7 @@ button.wb-brand-title:hover:not(:disabled) {
 
 /* Bottom-Pinned Unified Composer Card (Codex / Antigravity style) */
 .wb-agent-composer-wrap {
+  position: relative;
   flex-shrink: 0;
   padding: 6px 12px 12px;
   background: linear-gradient(
@@ -3698,6 +3755,7 @@ button.wb-brand-title:hover:not(:disabled) {
 .wb-agent-composer-left {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 5px;
   min-width: 0;
   flex: 1;
@@ -3706,6 +3764,7 @@ button.wb-brand-title:hover:not(:disabled) {
 .wb-agent-composer-right {
   display: inline-flex;
   align-items: center;
+  gap: 5px;
   flex-shrink: 0;
 }
 
@@ -3740,6 +3799,173 @@ button.wb-brand-title:hover:not(:disabled) {
   border-color: var(--color-primary);
   background: color-mix(in srgb, var(--color-primary) 12%, var(--ui-surface-muted));
   color: var(--color-text);
+}
+
+.wb-agent-config-perm {
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ui-border-subtle);
+}
+
+.wb-agent-config-save-row {
+  padding-top: 4px;
+}
+
+.wb-agent-ctx-ring-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--ui-border-subtle);
+  background: var(--ui-surface-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.wb-agent-ctx-ring-btn:hover,
+.wb-agent-ctx-ring-btn.active {
+  background: var(--ui-surface-hover);
+  border-color: var(--color-border);
+}
+
+.wb-agent-ctx-ring-track {
+  stroke: color-mix(in srgb, var(--color-border) 65%, transparent);
+}
+
+.wb-agent-ctx-ring-fill {
+  stroke: var(--color-primary);
+  transition: stroke-dashoffset 0.2s ease, stroke 0.2s ease;
+}
+
+.wb-agent-ctx-ring-btn.warn .wb-agent-ctx-ring-fill {
+  stroke: var(--warning-text, #d97706);
+}
+
+.wb-agent-ctx-ring-btn.danger .wb-agent-ctx-ring-fill {
+  stroke: var(--color-danger, #dc2626);
+}
+
+.wb-agent-ctx-popover {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(100% + 2px);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  background: var(--ui-surface-elevated);
+  box-shadow: var(--ui-shadow-popover);
+}
+
+.wb-agent-ctx-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-agent-ctx-balance {
+  padding-top: 8px;
+  border-top: 1px solid var(--ui-border-subtle);
+}
+
+.wb-agent-ctx-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.wb-agent-ctx-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wb-agent-ctx-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.wb-agent-ctx-refresh:hover:not(:disabled) {
+  background: var(--ui-surface-hover);
+  color: var(--color-text);
+}
+
+.wb-agent-quota-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.wb-agent-quota-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.wb-agent-quota-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+}
+
+.wb-agent-ctx-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--ui-surface-muted);
+  overflow: hidden;
+}
+
+.wb-agent-ctx-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--color-primary);
+  transition: width 0.2s ease;
+}
+
+.wb-agent-ctx-bar-fill.warn {
+  background: var(--warning-text, #d97706);
+}
+
+.wb-agent-ctx-bar-fill.danger {
+  background: var(--color-danger, #dc2626);
+}
+
+.wb-agent-ctx-total {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+}
+
+.wb-agent-ctx-grid {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 3px 10px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
 }
 
 .wb-agent-model-pill-text {

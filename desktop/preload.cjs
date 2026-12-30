@@ -57,6 +57,7 @@ contextBridge.exposeInMainWorld('drumaio', {
   writeAgentSettings: patch => ipcRenderer.invoke('agent-settings-write', patch),
   detectLocalClis: () => ipcRenderer.invoke('agent-detect-clis'),
   discoverCliModels: payload => ipcRenderer.invoke('agent-discover-cli-models', payload),
+  readCliUsage: payload => ipcRenderer.invoke('agent-read-cli-usage', payload),
   sendAgentMessage: payload => ipcRenderer.invoke('agent-send', payload),
   cancelAgentRun: runId => ipcRenderer.invoke('agent-cancel', runId),
   onAgentEvent: callback => subscribe('agent-event', callback),
