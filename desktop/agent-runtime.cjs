@@ -513,6 +513,17 @@ function buildCliSpawnSpec(command, args, { platform = process.platform, env = p
   };
 }
 
+const WIN_CMD_MAX = 8000; // cmd.exe refuses lines above 8191 characters, and escaping makes a space four of them.
+
+/** Use the first prompt that fits. Only Windows batch shims have a limit this low. */
+function planCliSpawn(command, makeArgs, prompts, options) {
+  for (const systemPrompt of prompts) {
+    const spec = buildCliSpawnSpec(command, makeArgs(systemPrompt), options);
+    if (!spec.options.windowsVerbatimArguments || [spec.command, ...spec.args].join(' ').length <= WIN_CMD_MAX) return spec;
+  }
+  throw new Error('This conversation is too long for the CLI on Windows. Start a new conversation, or use the API provider. / 对话太长，Windows 下无法传给该 CLI。请新建对话，或改用 API。');
+}
+
 const CLI_EFFORT_SUPPORT = Object.freeze({
   claude: ['low', 'medium', 'high', 'xhigh', 'max'],
   codex: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
@@ -1705,7 +1716,18 @@ function resolveStdioScriptPath(codeRoot, isPackaged) {
   return devPath;
 }
 
-async function buildSystemPrompt(activeSkills, skillsManager) {
+/** `compact` leaves out what the MCP tool list already describes, and names active skills instead of quoting them. */
+async function buildSystemPrompt(activeSkills, skillsManager, { compact = false } = {}) {
+  if (compact) {
+    const skills = Array.isArray(activeSkills) && activeSkills.length ? [`Active skills: ${activeSkills.join(', ')}. Read each with read_skill before you start.`] : [];
+    return [
+      'You are the built-in AI assistant for Drumaio Studio, a drum score workbench connected live via the drumaio MCP server. Use its tools for everything; no filesystem or shell tools are needed. The app handles approval and Undo.',
+      'Keep rational tuplets exact. Never overwrite tuplet-covered cells with grid hits.',
+      'Proofreading levels: read_skill "arrangement-proofreading" or "exact-restoration" when asked for one. For a whole-song transcription, read_skill "drum-transcription-method". You choose the tools, order and depth. Tool calls are not limited.',
+      'Do not present a guess as something you saw or heard, and do not discard notes just to clear a finding. State what you inferred and could not verify.',
+      ...skills,
+    ].join('\n\n');
+  }
   const sections = [
     'You are the built-in AI assistant for Drumaio Studio, a bilingual drum score workbench connected live via the drumaio MCP server.',
     'You have full control over the entire Drumaio Studio workbench via drumaio MCP tools — no filesystem or shell tools are needed or available (Drumaio Studio automatically handles user approval prompts and Undo history).',
@@ -2242,14 +2264,15 @@ function createAgentRuntime({
       }
 
       const prompt = formatCliPrompt(text, history);
+      const compactPrompt = await buildSystemPrompt(settings.activeSkills, skillsManager, { compact: true });
       const useSysPromptFile = !hasCustomArgs && preset === 'claude' && Boolean(systemPrompt.trim());
       if (useSysPromptFile) {
         sysPromptPath = join(dataRoot, `tmp-sysprompt-${safeId}.txt`);
         await writeFile(sysPromptPath, systemPrompt.trim(), { encoding: 'utf8', mode: 0o600 });
       }
       const promptViaStdin = !hasCustomArgs && preset === 'claude' && prompt.length > 4000;
-      const args = resolvePresetArgs(preset, settings.cliArgs, prompt, mcpConfigPath, {
-        systemPrompt,
+      const makeArgs = (instructions) => resolvePresetArgs(preset, settings.cliArgs, prompt, mcpConfigPath, {
+        systemPrompt: instructions,
         ...(sysPromptPath ? { systemPromptFile: sysPromptPath } : {}),
         ...(promptViaStdin ? { promptViaStdin: true } : {}),
         mcpServerEntry,
@@ -2290,7 +2313,7 @@ function createAgentRuntime({
           DRUMAIO_MCP_CONFIG: mcpConfigPath,
           ...extraEnv,
         };
-        const spawnSpec = buildCliSpawnSpec(command, args, {
+        const spawnSpec = planCliSpawn(command, makeArgs, [systemPrompt, compactPrompt], {
           platform: process.platform,
           env: spawnEnv,
         });
@@ -2453,6 +2476,8 @@ module.exports = {
   pickPreferredCliPath,
   buildCliSearchDirs,
   buildEnrichedCliEnv,
+  buildSystemPrompt,
+  planCliSpawn,
   buildCliSpawnSpec,
   decodeCliOutput,
   buildCliModelEffortArgs,

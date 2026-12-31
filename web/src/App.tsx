@@ -2650,6 +2650,8 @@ export const App: React.FC = () => {
         if (action === "timbre") return studioApi.compareTimbre(target, options.startBar, options.endBar);
         if (action === "groove") return studioApi.matchGroove(target, first, last, options.lang ?? languageTag(langRef.current));
         if (action === "spectrogram") return studioApi.spectrogram(target, first, options.endBar ?? first, options.stem ?? "mix");
+        if (action === "evidence") return studioApi.barEvidence(target, first, options.endBar ?? first);
+        action satisfies "check"; // A new tool must be handled above. It must not be answered with a check.
         return studioApi.checkScore(target, who).then((result) => ({ ...result, player: who }));
       },
       setPlaybackSettings: (patch) => {
@@ -3005,6 +3007,13 @@ export const App: React.FC = () => {
     }
   }, [lang, persistCurrentSong, refreshVersions, reportError, runningLevel]);
 
+  // Closing the dock before it took the task over cancels the start. Otherwise the level would stay "running".
+  useEffect(() => {
+    if (agentDockOpen || !agentTask) return;
+    setAgentTask(null);
+    setRunningLevel(null);
+  }, [agentDockOpen, agentTask]);
+
   const finishAgentLevel = useCallback(async (task: AgentTask, ok: boolean) => {
     setRunningLevel(null);
     // A stopped or failed pass keeps its edits in the editor. Only a finished one becomes a version.
@@ -3019,14 +3028,24 @@ export const App: React.FC = () => {
 
   const restoreVersion = useCallback(async (version: ScoreVersion["version"]) => {
     const cur = songRef.current;
-    if (!cur || !(await confirmDiscardIfDirty())) return;
+    if (!cur || runningLevel) return;
+    const sure = await requestConfirm({
+      title: tPair(lang, "恢复这个版本", "Bring back this version"),
+      message: tPair(lang, "当前曲谱会被这个版本替换，之后做的修改（包括已保存的）都会丢失，且不能撤销。",
+        "This version replaces the current score. Every later edit is lost, saved ones included, and this cannot be undone."),
+      confirmLabel: tPair(lang, "替换", "Replace"),
+      cancelLabel: tPair(lang, "保留当前", "Keep current"),
+      danger: true,
+    });
+    if (!sure || songRef.current?.name !== cur.name) return;
     try {
+      await saveChainRef.current; // A save still on its way must not land on top of the restored version.
       await studioApi.changeVersion(cur.name, "restore", version);
       await loadSongByName(cur.name, true);
     } catch (e) {
       reportError(e);
     }
-  }, [confirmDiscardIfDirty, loadSongByName, reportError]);
+  }, [lang, loadSongByName, reportError, requestConfirm, runningLevel]);
 
   /** Loop one beat of the recording or of the chart, so a disputed stroke can be judged by ear. */
   const compareBeat = useCallback((bar: number, cell: number, only: "recording" | "score", stem: string) => {

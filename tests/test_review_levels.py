@@ -85,6 +85,28 @@ def test_versions_are_saved_listed_and_restored(media):
     assert post(action="save", version="../x").status_code == 400
 
 
+def test_versions_of_a_replaced_transcription_are_not_offered(media):
+    d = put(doc(), "Snare", 4)
+    store("Swap", d)
+    body = {"name": "Swap", "grid": d["grid"], "total": 1, "bpm": 120, "offsetMs": 0, "ts": 4, "meter": [4, 4], "barBpm": {}, "bars": [{}]}
+    media.post("/api/save", json=body)
+    post = lambda action: media.post("/api/versions", json={"name": "Swap", "action": action, "version": "before-detail"})
+    listed = lambda: [v["version"] for v in media.get("/api/versions", params={"name": "Swap"}).json()["versions"]]
+    assert post("save").json()["ok"] and listed() == ["before-detail"]
+    source = studio.song_dir("Swap") / "omr_grid.json"
+    first = source.read_bytes()
+    # A new author does not make it another transcription.
+    source.write_text(json.dumps({**json.loads(first), "author": "Someone"}), encoding="utf-8")
+    assert listed() == ["before-detail"]
+    source.write_text(json.dumps(put(json.loads(first), "Kick", 2)), encoding="utf-8")
+    current = (studio.song_dir("Swap") / "annotated_grid.json").read_bytes()
+    assert listed() == [] and post("restore").status_code == 404
+    assert (studio.song_dir("Swap") / "annotated_grid.json").read_bytes() == current
+    source.write_bytes(first)
+    assert listed() == ["before-detail"] and post("restore").json()["ok"]
+    assert "versionOf" not in json.loads((studio.song_dir("Swap") / "annotated_grid.json").read_text(encoding="utf-8"))
+
+
 def test_evidence_lists_heard_and_written_strokes_with_exact_beats(tmp_path):
     stem, soft = quiet_and_loud(tmp_path)
     d = put(song(), "Snare", 14)

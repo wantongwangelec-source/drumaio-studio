@@ -8,6 +8,7 @@ corrected grid for downstream ADT packaging:
 Run (in the OMR venv, from repo root):
   .venv-adt/Scripts/python.exe scripts/omr_studio.py     # serves http://127.0.0.1:8731
 """
+import hashlib
 import sys, json, time, os, stat, asyncio, threading, subprocess, base64, zipfile, re, tempfile, urllib.parse, shutil, uuid, platform
 from statistics import median
 sys.path.insert(0, "scripts")
@@ -3529,13 +3530,31 @@ def _machine_changes(name):
 VERSIONS = ("before-arrange", "arrange", "before-detail", "detail")
 
 
+def _transcription_id(name):
+    """Identifies the notes a song was imported with, so a version never comes back over a different transcription."""
+    try:
+        doc = json.loads((song_dir(name) / "omr_grid.json").read_text(encoding="utf-8"))
+        return hashlib.sha256(json.dumps([doc.get("grid"), doc.get("barTuplets")], sort_keys=True).encode()).hexdigest()
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def _read_version(name, path):
+    """The score kept in a version file, or None when it is missing, damaged or from an earlier transcription."""
+    try:
+        kept = json.loads(path.read_text(encoding="utf-8"))
+        return kept["score"] if kept["versionOf"] == _transcription_id(name) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 @app.get("/api/versions")
 def list_versions(name: str):
     name = valid_name(name)
     if not name:
         return JSONResponse({"error": "名称不合法"}, status_code=400)
     found = [(v, song_dir(name) / "versions" / f"{v}.json") for v in VERSIONS]
-    return {"versions": [{"version": v, "savedAt": int(p.stat().st_mtime * 1000)} for v, p in found if p.is_file()]}
+    return {"versions": [{"version": v, "savedAt": int(p.stat().st_mtime * 1000)} for v, p in found if _read_version(name, p)]}
 
 
 @app.post("/api/versions")
@@ -3545,14 +3564,18 @@ async def change_version(req: Request):
     name, version, action = valid_name(d.get("name")), d.get("version"), d.get("action")
     if not name or version not in VERSIONS or action not in ("save", "restore"):
         return JSONResponse({"error": "Invalid version request"}, status_code=400)
-    from scripts.omr_studio_import import atomic_write
+    from scripts.omr_studio_import import atomic_write, encoded
     current, kept = song_dir(name) / "annotated_grid.json", song_dir(name) / "versions" / f"{version}.json"
-    source, target = (current, kept) if action == "save" else (kept, current)
-    if not source.is_file():
-        return JSONResponse({"error": "请先保存曲谱 / Save the score first" if action == "save" else "没有这个版本 / No such version"},
-                            status_code=409 if action == "save" else 404)
-    target.parent.mkdir(exist_ok=True)
-    atomic_write(target, source.read_bytes())
+    if action == "save":
+        if not current.is_file():
+            return JSONResponse({"error": "请先保存曲谱 / Save the score first"}, status_code=409)
+        kept.parent.mkdir(exist_ok=True)
+        atomic_write(kept, encoded({"versionOf": _transcription_id(name), "score": json.loads(current.read_text(encoding="utf-8"))}))
+    else:
+        score = _read_version(name, kept)
+        if score is None:
+            return JSONResponse({"error": "没有这个版本 / No such version"}, status_code=404)
+        atomic_write(current, encoded(score))
     return {"ok": True, "version": version}
 
 

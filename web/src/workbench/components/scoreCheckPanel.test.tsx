@@ -281,4 +281,7 @@ it("offers three levels, takes machine changes back exactly, and starts or rever
   expect(h.onRunLevel).toHaveBeenCalledWith("detail");
   fireEvent.click(screen.getByText("Before"));
   expect(h.onRestoreVersion).toHaveBeenCalledWith("before-arrange");
+  // Nothing may replace the score under a running Agent, whichever level it is on.
+  view.rerender(<ScoreCheckPanel {...panel(h, undone).props} runningLevel="detail" />);
+  expect(screen.queryByText("Before")).toBeNull();
 });

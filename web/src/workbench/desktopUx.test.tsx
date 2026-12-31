@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import React, { useState } from "react";
-import { act, render, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { App } from "../App";
 import { BarCard } from "./components/BarCard";
 import { BarSourceVideo } from "./components/BarSourceVideo";
@@ -4200,6 +4200,54 @@ describe("Marquee & selection blank-area dismiss", () => {
     await waitFor(() => expect(container.querySelector("#workbenchStatusBar")).toHaveTextContent("Only one tuplet fits a time range"));
     expect(container.querySelectorAll(".tuplet-row-overlay .tuplet-slot")).toHaveLength(3);
   });
+
+  it("answers each Agent score tool from its own endpoint, and asks before a version replaces the score", async () => {
+    localStorage.clear();
+    localStorage.setItem("drumaio.onboardingCompleted", "1");
+    localStorage.setItem("drumaio.language", "en");
+    const fixture = makeSongFixture();
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    const posted: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith("/api/videos")) return json({ videos: [{ name: fixture.name, bars: 2, annotated: true }] });
+      if (url.startsWith("/api/song")) return json(fixture);
+      if (url.startsWith("/api/versions") && !init?.body) return json({ versions: [{ version: "before-detail", savedAt: 1 }] });
+      if (init?.body) posted.push({ url, body: JSON.parse(String(init.body)) });
+      if (url.startsWith("/api/score-tools/")) {
+        return json({ ok: true, from: url, families: {}, edits: [], cells: [], tupletHits: [], counts: {}, summary: { error: 0, warning: 0, info: 0 },
+          findings: [], truncated: false, structure: { sections: [], fills: [] }, kit: { pieces: {}, toms: 0 }, layers: {} });
+      }
+      return json({ ok: true });
+    }));
+    let command: (cmd: Record<string, unknown>) => void = () => {};
+    const results: Array<Record<string, unknown>> = [];
+    vi.stubGlobal("drumaio", {
+      onWorkbenchCommand: (cb: typeof command) => { command = cb; return () => {}; },
+      sendWorkbenchCommandResult: (result: Record<string, unknown>) => { results.push(result); },
+    });
+    const { container } = render(<App />);
+    await waitFor(() => expect(container.querySelector(".wb-song-item")).toBeInTheDocument());
+    fireEvent.click(container.querySelector(".wb-song-item")!);
+    await waitFor(() => expect(container.querySelectorAll(".grid-cell").length).toBeGreaterThan(0));
+    for (const action of ["evidence", "check", "audio", "sticking", "simplify", "timbre", "groove", "spectrogram"]) {
+      command({ type: "score_tool", requestId: action, action, startBar: 1, endBar: 2, options: ["ghosts"] });
+      await waitFor(() => expect(results.some((r) => r.requestId === action)).toBe(true));
+      expect(JSON.stringify(results.find((r) => r.requestId === action))).toContain(`/api/score-tools/${action}`);
+    }
+    expect(posted.find((p) => p.url.endsWith("/evidence"))!.body).toMatchObject({ startBar: 1, endBar: 2 });
+
+    const restores = () => posted.filter((p) => p.url === "/api/versions" && p.body.action === "restore");
+    fireEvent.click(container.querySelector("#scoreCheckBtn")!);
+    fireEvent.click(await screen.findByText("Before"));
+    fireEvent.click(await screen.findByText("Keep current"));
+    await waitFor(() => expect(screen.queryByText("Keep current")).toBeNull());
+    expect(restores()).toHaveLength(0);
+    fireEvent.click(screen.getByText("Before"));
+    const keep = await screen.findByText("Keep current");
+    fireEvent.click(within(keep.closest<HTMLElement>('[role="alertdialog"], [role="dialog"]')!).getByText("Replace"));
+    await waitFor(() => expect(restores()).toHaveLength(1));
+  }, 15000);
 
   it("supports right-click context menu, Shift/drag re-selection, flam/sticking edits, and direct cancellation on tuplet cells", async () => {
     localStorage.clear();

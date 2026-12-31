@@ -110,3 +110,27 @@ test('stop ends a run that is waiting to retry', async () => {
   assert.ok(Date.now() - started < 5000);
   assert.ok(events.some((e) => e.type === 'done' || e.type === 'error'));
 });
+
+test('Windows batch shims get shorter instructions instead of failing on the command length limit', async () => {
+  const { buildSystemPrompt, buildCliSpawnSpec, planCliSpawn, resolvePresetArgs } = require('../desktop/agent-runtime.cjs');
+  const skills = { readSkill: async (id) => ({ name: id, content: 'Long skill text. '.repeat(400) }) };
+  const full = await buildSystemPrompt(['groove'], skills);
+  const compact = await buildSystemPrompt(['groove'], skills, { compact: true });
+  const entry = { command: 'C:\\Program Files\\Drumaio Studio\\node.exe', args: ['C:\\Program Files\\Drumaio Studio\\resources\\mcp-stdio.cjs'], env: { DRUMAIO_MCP_URL: 'http://127.0.0.1:43221/mcp', DRUMAIO_MCP_TOKEN: 'x'.repeat(64) } };
+  const levelText = '请对工作台里打开的《Faint》做第三层校对：逐处还原录音。'.repeat(6);
+  const makeArgs = (preset) => (systemPrompt) => resolvePresetArgs(preset, '', levelText, 'C:\\mcp.json', { systemPrompt, mcpServerEntry: entry });
+  const windows = { platform: 'win32', env: { ComSpec: 'cmd.exe' } };
+  for (const preset of ['codex', 'gemini', 'opencode', 'qwen', 'kimi']) {
+    const args = makeArgs(preset);
+    assert.ok(buildCliSpawnSpec('C:\\npm\\cli.cmd', args(full), windows).args.join(' ').length > 8191, preset);
+    const spec = planCliSpawn('C:\\npm\\cli.cmd', args, [full, compact], windows);
+    assert.ok([spec.command, ...spec.args].join(' ').length < 8191, preset);
+    assert.match(spec.args.join(' '), /exact-restoration/);
+    // Every other launcher keeps the full text.
+    assert.deepEqual(planCliSpawn('/usr/bin/cli', args, [full, compact], { platform: 'linux', env: {} }).args, args(full));
+    assert.deepEqual(planCliSpawn('C:\\npm\\cli.exe', args, [full, compact], windows).args, args(full));
+  }
+  assert.match(compact, /read_skill/);
+  assert.match(compact, /groove/);
+  assert.throws(() => planCliSpawn('C:\\npm\\cli.cmd', () => ['x'.repeat(9000)], [full, compact], windows), /too long.*太长/s);
+});

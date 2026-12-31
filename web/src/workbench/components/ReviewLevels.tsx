@@ -51,7 +51,7 @@ export function ReviewLevels({ lang, song, versions, running, onRun, onRestore, 
             </Button>
           </div>
           <small>{note}</small>
-          {running !== level && (has(`before-${level}`) || has(level)) && (
+          {running === null && (has(`before-${level}`) || has(level)) && (
             <div className="wb-score-check-row">
               {has(`before-${level}`) && <Button size="xs" variant="ghost" onClick={() => onRestore(`before-${level}`)}>{label("回到校对前", "Before")}</Button>}
               {has(level) && <Button size="xs" variant="ghost" onClick={() => onRestore(level)}>{label("回到校对后", "After")}</Button>}

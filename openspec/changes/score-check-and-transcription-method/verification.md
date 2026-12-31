@@ -37,3 +37,11 @@ The songs, stems and results stay outside the repository. Audio came from the do
 - Machine rules on ADT output of the five songs: limb conflicts 6/6 and yielding cymbals 12/12 agreed with the charts, restored snares 26/31. Rejected as automatic: removing unheard snares 27/57 and kicks 9/13, adding kicks 2/11, unifying bars 28/55, downbeat crashes 6/8.
 - Result on the five songs: snare F1 0.903 to 0.907, hats 0.842 to 0.845, kick unchanged. Playing errors fell from 10 to 4 and warnings from 7 to 0. The gain in this level is mainly a playable chart.
 - Both Agent levels ran end to end in the packaged app from their buttons, with a scripted stand-in for the model and real tools: skill, comparison, evidence, group correction, judgement, save, versions and both restores. Quality with a real model was not measured.
+
+## Code review before release
+The first `v0.5.13` tag was withdrawn before anything was published. Its Windows build failed, and the review found four more defects besides that one, all introduced in this change:
+- `get_bar_evidence` on the open song returned a playing check. The packaged run above missed it because the scripted model ignored tool results. Every score tool is now tested through the app against its own endpoint, and an unhandled tool no longer compiles.
+- CLI Agents started through a Windows batch shim failed: the longer instructions passed the `cmd.exe` limit. They now get shorter instructions when the full text does not fit. Tested by command length on all systems, not with real CLIs on Windows.
+- Versions from before a replaced transcription could overwrite the new one. They are now tied to the transcription they were made from.
+- Restoring a version dropped later saved edits without asking, and was possible while the other Agent level ran.
+- Closing the Agent dock before it accepted a level left that level shown as running.
