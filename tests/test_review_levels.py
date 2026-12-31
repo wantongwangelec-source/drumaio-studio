@@ -130,3 +130,83 @@ def test_coverage_counts_what_the_recording_supports(tmp_path):
 def test_an_agent_decision_is_stored_apart_from_the_users(media):
     assert studio._audio_review({"missing:Snare:2:9": "agent", "extra:Kick:1:0": "kept", "extra:Kick:1:1": "robot"}) == {
         "missing:Snare:2:9": "agent", "extra:Kick:1:0": "kept"}
+
+
+@pytest.fixture
+def recognise(monkeypatch):
+    """Run the ADT pipeline with a stand-in recogniser that writes one kick at the given cell."""
+    import sys, types
+
+    def go(name, cell, bpm=120):
+        grid = [[0] * 16 for _ in DRUMS]
+        grid[DRUMS.index("Kick")][cell] = 1
+
+        def run(audio, out, **_):
+            if cell < 0:
+                raise RuntimeError("no luck")
+            return {"pattern": {"bars": 1, "bpm": bpm, "timeSignature": [4, 4], "grid": grid}, "_meta": {"first_downbeat_sec": 0}}
+        monkeypatch.setitem(sys.modules, "drummer_adt.pipeline", types.SimpleNamespace(run_pipeline=run))
+        studio.song_dir(name).mkdir(parents=True, exist_ok=True)
+        studio.audio_mp3(name).write_bytes(b"x")
+        studio.run_adt_pipeline(name, studio.audio_mp3(name))
+    return go
+
+
+def kicks(client, name):
+    out = client.get("/api/song", params={"name": name}).json()
+    row = out["bars"][0]["grid"][DRUMS.index("Kick")]
+    return [c for c, v in enumerate(row) if v], out["tempo"]["bpm"]
+
+
+def edit_and_save(client, name, cell, bpm):
+    d = put(doc(), "Kick", cell)
+    assert client.post("/api/save", json={"name": name, "grid": d["grid"], "total": 1, "bpm": bpm, "offsetMs": 0, "ts": 4,
+                                          "meter": [4, 4], "barBpm": {}, "bars": [{}]}).status_code == 200
+
+
+def test_recognising_again_shows_the_result_and_swaps_with_the_saved_score(media, recognise):
+    listed = lambda: [v["version"] for v in media.get("/api/versions", params={"name": "Again"}).json()["versions"]]
+    swap = lambda: media.post("/api/swap-previous-score", json={"name": "Again"})
+    recognise("Again", 1)
+    assert listed() == [] and swap().status_code == 404
+    edit_and_save(media, "Again", 5, 99)
+    first = media.get("/api/song", params={"name": "Again"}).json()["transcribedAt"]
+    recognise("Again", 9)
+    assert kicks(media, "Again")[0] == [9]
+    assert media.get("/api/song", params={"name": "Again"}).json()["transcribedAt"] > first
+    assert listed() == ["previous"]
+    recognise("Again", 10)  # The unedited result in between is not worth losing the saved score for.
+    assert kicks(media, "Again")[0] == [10]
+    assert swap().json()["ok"] and kicks(media, "Again") == ([5], 99)
+    assert swap().json()["ok"] and kicks(media, "Again")[0] == [10]
+
+
+def test_a_failed_recognition_leaves_the_saved_score(media, recognise):
+    recognise("Fail", 1)
+    edit_and_save(media, "Fail", 5, 99)
+    recognise("Fail", -1)
+    assert kicks(media, "Fail") == ([5], 99)
+    assert media.get("/api/versions", params={"name": "Fail"}).json()["versions"] == []
+
+
+def test_recognition_ignores_the_saved_tempo(media):
+    d = put(doc(), "Kick", 0)
+    store("Tempo", d)
+    edit_and_save(media, "Tempo", 0, 99)
+    assert studio.get_tempo("Tempo")["bpm"] == 99
+    assert studio._from_scratch(lambda name: studio.get_tempo(name)["bpm"])("Tempo") is None
+    assert studio.get_tempo("Tempo")["bpm"] == 99
+
+
+def test_an_imported_document_comes_back_with_its_source(media, recognise):
+    from scripts.omr_studio_import import create_score
+    grid = put(doc(), "Kick", 3)["grid"]
+    pattern = {"id": "x", "name": "Doc", "bpm": 90, "timeSignature": [4, 4], "bars": 1, "drums": DRUMS, "grid": grid, "createdAt": 0, "updatedAt": 0}
+    create_score(studio, "Doc", "a.dmo", {"format": "dmo", "pattern": pattern, "document": {"pattern": pattern, "custom": 7}, "raw": b"{}"})
+    source = studio.song_dir("Doc") / "document_source.json"
+    kept = source.read_bytes()
+    recognise("Doc", 9)
+    assert kicks(media, "Doc")[0] == [9] and studio.grid_source("Doc") == "adt" and not source.exists()
+    assert media.post("/api/swap-previous-score", json={"name": "Doc"}).json()["ok"]
+    assert kicks(media, "Doc") == ([3], 90) and studio.grid_source("Doc") == "score"
+    assert json.loads(source.read_bytes()) == json.loads(kept)

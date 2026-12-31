@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { AgentTask } from "../editor/levels";
+import type { AgentDraft, AgentTask } from "../editor/levels";
 import {
   AlertCircle,
   ArrowRight,
@@ -160,6 +160,9 @@ export interface AgentDockProps {
   task?: AgentTask | null;
   onTaskStart?: (task: AgentTask) => void;
   onTaskEnd?: (task: AgentTask, ok: boolean) => void;
+  /** Text for the composer. The user reads it and sends it. */
+  draft?: AgentDraft | null;
+  onDraftTaken?: () => void;
   onSaveCliSettings?: (
     patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs" | "cliModel" | "cliEffort">,
   ) => Promise<AgentPublicSettings | void>;
@@ -501,6 +504,8 @@ export const AgentDock: React.FC<AgentDockProps> = ({
   task,
   onTaskStart,
   onTaskEnd,
+  draft,
+  onDraftTaken,
 }) => {
   const bridge = bridgeProp ?? getDefaultBridge();
 
@@ -1146,6 +1151,19 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     onTaskStart?.(task);
     void handleSendMessage(task.text, true).then((ok) => onTaskEnd?.(task, ok));
   });
+
+  const takenDraft = useRef({ id: "", text: "" });
+  useEffect(() => {
+    if (!draft || takenDraft.current.id === draft.id) return;
+    const previous = takenDraft.current.text;
+    takenDraft.current = draft;
+    setActiveTab("chat");
+    setConfigExpanded(false);
+    // Replace an earlier suggestion, but never what the user typed.
+    setPromptText((typed) => (typed.trim() && typed !== previous ? `${typed.trimEnd()}\n\n${draft.text}` : draft.text));
+    onDraftTaken?.();
+    requestAnimationFrame(() => composerInputRef.current?.focus());
+  }, [draft, onDraftTaken]);
 
   const handleCancelRun = async () => {
     if (!activeRunId || !bridge?.cancelAgentRun) return;
@@ -2410,7 +2428,11 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                   {settings.provider === "external-mcp" ? (
                     <div className="wb-agent-mcp-notice">
                       <span className="wb-agent-mcp-notice-text">
-                        {tPair(
+                        {promptText.trim() ? tPair(
+                          lang,
+                          "提示词已准备好，但仅外部 MCP 模式不能在这里对话。改选 API 或本机 CLI 后，它会出现在输入框里。",
+                          "The prompt is ready, but External MCP Only mode cannot chat here. Choose the API or a local CLI and it will appear in the composer.",
+                        ) : tPair(
                           lang,
                           "当前为仅外部 MCP 模式，点击右侧按钮前往「连接与权限」复制配置或一键 Prompt。",
                           "External MCP Only mode is active. Open Connect & Safety to copy your MCP config or agent prompt.",

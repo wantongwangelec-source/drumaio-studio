@@ -41,6 +41,14 @@ export function ReviewLevels({ lang, song, versions, running, onRun, onRestore, 
             : reverted.length > 0 ? label("自动修正已撤回", "Corrections taken back")
             : song.source === "adt" ? label("已校对，没有需要自动修正的", "Checked, nothing to correct") : label("听音识别时自动进行", "Runs when audio is transcribed")}
         </small>
+        {running === null && has("previous") && (
+          <div className="wb-score-check-row">
+            <Button id="swapPrevious" size="xs" variant="ghost" onClick={() => onRestore("previous")}
+              title={label("当前这份会留作备份，可以再换回来", "The current score is kept, so you can swap again")}>
+              {label("换回上一份鼓谱", "Swap back the previous score")}
+            </Button>
+          </div>
+        )}
       </div>
       {levels.map(([level, name, note, number]) => (
         <div key={level}>

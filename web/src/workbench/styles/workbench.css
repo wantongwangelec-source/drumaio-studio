@@ -5275,12 +5275,27 @@ button.wb-brand-title:hover:not(:disabled) {
   height: 20px;
   padding: 0 7px;
   border-radius: 999px;
-  border: 1px solid var(--warning-border);
-  background: var(--warning-bg);
-  color: var(--warning-text);
+  border: 1px solid var(--ui-border-subtle);
+  background: transparent;
+  color: var(--color-text);
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
+}
+
+.wb-notices-icon-btn:hover:not(:disabled) {
+  background: var(--ui-surface-muted);
+}
+
+.wb-notices-icon-btn[aria-expanded="true"],
+.wb-notices-icon-btn[data-listening] {
+  border-color: var(--color-primary);
+}
+
+.wb-notices-icon-btn[data-pending] {
+  border-color: var(--warning-border);
+  background: var(--warning-bg);
+  color: var(--warning-text);
 }
 
 .wb-notices-icon-btn span + span {
@@ -5288,33 +5303,10 @@ button.wb-brand-title:hover:not(:disabled) {
   padding-inline-start: 5px;
 }
 
-.wb-notices-icon-btn:hover:not(:disabled) {
+.wb-notices-icon-btn[data-pending]:hover:not(:disabled) {
   background: color-mix(in srgb, var(--warning-border) 22%, var(--warning-bg));
   border-color: var(--warning-text);
   color: var(--warning-text);
-}
-
-.wb-notices-popover {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  left: 0;
-  margin: 0;
-  width: min(520px, 80vw);
-  max-height: 260px;
-  overflow: auto;
-  z-index: 60;
-  box-shadow: var(--ui-shadow-popover, 0 10px 30px rgba(0, 0, 0, 0.22));
-}
-
-/* The score and status text already truncate independently. Don't clip the
-   review popover at the 30px status bar boundary. */
-.wb-statusbar-left:has(.wb-notices-popover) {
-  overflow: visible;
-}
-
-.wb-notices-popover:has(.wb-expert) {
-  max-height: min(540px, 70vh);
-  white-space: normal;
 }
 
 .wb-expert {
@@ -6691,18 +6683,34 @@ button.wb-brand-title:hover:not(:disabled) {
   color: #566981;
 }
 
-/* Score check: docked beside the score so each finding can be judged against its bar. */
+/* Score check: floats above its status bar button and stays open while the score is edited. */
 .wb-score-check {
+  position: fixed;
+  bottom: 38px;
+  left: 14px;
+  z-index: 60;
   display: flex;
   flex-direction: column;
-  flex: 0 0 340px;
-  min-width: 0;
-  min-height: 0;
-  border-left: 1px solid var(--ui-border-subtle);
+  width: min(380px, calc(100vw - 28px));
+  max-height: min(640px, calc(100vh - 176px));
+  overflow: auto;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: 10px;
   background: var(--ui-surface-canvas);
+  box-shadow: var(--ui-shadow-popover, 0 10px 30px rgba(0, 0, 0, 0.22));
   color: var(--color-text);
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
+}
+
+/* The popover scrolls as one, so a long section never squeezes the others. */
+.wb-score-check > * {
+  flex-shrink: 0;
+}
+
+.wb-score-check > .ui-tabs-root {
+  flex: none;
+  overflow: visible;
 }
 
 .wb-score-check > header,
@@ -6713,10 +6721,22 @@ button.wb-brand-title:hover:not(:disabled) {
 }
 
 .wb-score-check > header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   justify-content: space-between;
   height: 40px;
+  background: inherit;
   padding: 0 8px 0 14px;
   border-bottom: 1px solid var(--ui-border-subtle);
+}
+
+/* A long suggestion list scrolls by itself, so the levels and checks stay in reach. */
+.wb-score-check > .wb-notices {
+  margin: 10px 12px;
+  padding: 9px 10px;
+  max-height: 280px;
+  overflow: auto;
 }
 
 .wb-score-check .ui-tabs-panel {
@@ -6810,12 +6830,6 @@ button.wb-brand-title:hover:not(:disabled) {
   line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-@media (max-width: 1100px) {
-  .wb-score-check {
-    flex-basis: 290px;
-  }
 }
 
 .wb-score-check .ui-tabs-list {

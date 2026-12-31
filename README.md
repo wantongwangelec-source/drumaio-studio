@@ -36,7 +36,7 @@ On first launch the app automatically prepares Python and dependencies in its pr
 
 ## Score Check / 扒谱检查
 
-Open **Check** in the toolbar. Everything runs locally without a model, and every edit can be undone. / 点工具栏「检查」。全部在本地运行，不需要模型，修改都可撤销。
+Open **Check** at the bottom left. Transcription notices and suggested edits are in the same panel. Everything runs locally without a model, and every edit can be undone. / 点左下角「检查」，识谱提示和校对建议也在同一面板。全部在本地运行，不需要模型，修改都可撤销。
 
 - **Three levels / 三层校对**: machine rules run at every audio transcription. An Agent can then proofread the arrangement, or settle every disputed stroke against the recording. The score before each Agent pass is kept. / 听音识别后自动做机器校对；可再让 Agent 做编曲校对，或逐处对照录音还原。每次 Agent 校对前的谱都会保留。
 - **Playing / 演奏**: finds strokes two hands and two feet cannot play, and offers a fix where only one answer makes sense. / 找出两手两脚打不了的音，答案唯一时给出修复。

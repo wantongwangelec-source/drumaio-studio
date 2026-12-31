@@ -12,7 +12,6 @@ import {
   Gauge,
   Image as ImageIcon,
   Layers,
-  ListChecks,
   Loader2,
   Metronome,
   Minus,
@@ -104,10 +103,6 @@ export interface EditorToolbarProps {
   onOpenFullScore: () => void;
   onOpenPerformance: () => void;
   onOpenPractice?: () => void;
-  onToggleScoreCheck?: () => void;
-  scoreCheckOpen?: boolean;
-  /** The backing is limited to one frequency band. */
-  listenFocused?: boolean;
   practiceActive?: boolean;
   onOpenScoreInfo?: () => void;
   onAttachAudio: (file: File) => void;
@@ -182,9 +177,6 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
   onOpenFullScore,
   onOpenPerformance,
   onOpenPractice,
-  onToggleScoreCheck,
-  scoreCheckOpen,
-  listenFocused,
   practiceActive,
   onAttachAudio,
   onReplaceScore,
@@ -807,14 +799,6 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
             active={practiceActive} title={tPair(lang, "练习", "Practice")} onClick={onOpenPractice}>
             <Repeat2 size={12} aria-hidden="true" />
             <span className="wb-btn-label">{tPair(lang, "练习", "Practice")}</span>
-          </Button>}
-          {onToggleScoreCheck && <Button id="scoreCheckBtn" size="sm" variant="toggle" disabled={!hasSong}
-            active={scoreCheckOpen || listenFocused} aria-pressed={Boolean(scoreCheckOpen)}
-            title={listenFocused ? tPair(lang, "扒谱检查（正在只听一个频段）", "Score check (one listening band active)")
-              : tPair(lang, "扒谱检查：演奏、结构、听辨、编排", "Score check: playing, structure, listening, arranging")}
-            onClick={onToggleScoreCheck}>
-            <ListChecks size={12} aria-hidden="true" />
-            <span className="wb-btn-label">{tPair(lang, "检查", "Check")}</span>
           </Button>}
         </div>
 

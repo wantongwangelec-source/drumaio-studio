@@ -1,0 +1,5 @@
+- [x] Tests for replacing, keeping, swapping, failure, imported documents and saved tempo.
+- [x] Backend commit and swap, open song reload.
+- [x] One Check entry and popover.
+- [x] Agent prompt for transcribing again.
+- [x] Full suites and packaged launch.

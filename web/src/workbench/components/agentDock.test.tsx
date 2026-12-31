@@ -1343,6 +1343,24 @@ describe("Work started from the workbench", () => {
     expect(vi.mocked(bridge.sendAgentMessage!).mock.calls[0][0]).toMatchObject({ text: "Do level 2", history: [] });
   });
 
+  it("puts a prepared prompt in the composer without sending it or losing typed text", async () => {
+    const { bridge } = createMockBridge();
+    const settings = await bridge.readAgentSettings!();
+    const onDraftTaken = vi.fn();
+    const dock = (draft: { id: string; text: string } | null) =>
+      <AgentDock lang="en" bridge={bridge} externalSettings={settings} draft={draft} onDraftTaken={onDraftTaken} />;
+    const view = render(dock({ id: "1", text: "First song" }));
+    const box = screen.getByLabelText("Agent Prompt") as HTMLTextAreaElement;
+    await waitFor(() => expect(box.value).toBe("First song"));
+    expect(onDraftTaken).toHaveBeenCalledTimes(1);
+    view.rerender(dock({ id: "2", text: "Second song" }));
+    await waitFor(() => expect(box.value).toBe("Second song"));
+    fireEvent.change(box, { target: { value: "My own words" } });
+    view.rerender(dock({ id: "3", text: "Third song" }));
+    await waitFor(() => expect(box.value).toBe("My own words\n\nThird song"));
+    expect(bridge.sendAgentMessage).not.toHaveBeenCalled();
+  });
+
   it("explains why external MCP mode cannot run a level", async () => {
     const { bridge } = createMockBridge({ settings: { provider: "external-mcp" } });
     const onTaskEnd = vi.fn();

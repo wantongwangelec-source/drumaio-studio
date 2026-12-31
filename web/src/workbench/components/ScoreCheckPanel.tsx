@@ -47,6 +47,8 @@ interface Props {
   onOffset: (offsetMs: number) => void;
   onSeparate: () => void;
   onClose: () => void;
+  /** Notices and suggestions from the transcription, shown before the checks. */
+  children?: React.ReactNode;
 }
 
 const SEVERITY: Record<ScoreFinding["severity"], [string, string]> = {
@@ -122,13 +124,14 @@ export function ScoreCheckPanel(props: Props) {
   });
 
   return (
-    <aside className="wb-score-check" id="scoreCheckPanel" aria-label={label("扒谱检查", "Score check")}>
+    <aside className="wb-score-check no-print" id="scoreCheckPanel" aria-label={label("扒谱检查", "Score check")}>
       <header>
         <strong>{label("扒谱检查", "Score check")}</strong>
         <Button size="icon" variant="ghost" aria-label={label("关闭", "Close")} onClick={props.onClose}>
           <X size={14} aria-hidden="true" />
         </Button>
       </header>
+      {props.children}
       <ReviewLevels lang={lang} song={song} versions={props.versions} running={props.runningLevel}
         onRun={props.onRunLevel} onRestore={props.onRestoreVersion} onEdit={onEdit} />
       <TabsRoot value={tab} onValueChange={setTab}>

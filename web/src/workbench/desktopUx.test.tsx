@@ -832,8 +832,8 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     const { container, findByText } = render(<App />);
     const click = (selector: string) => fireEvent.click(document.querySelector(selector)!);
     fireEvent.click(await findByText("DemoBeat"));
-    await waitFor(() => expect(container.querySelector("#noticesToggle")).toHaveTextContent(/练习编配|Practice/));
-    click("#noticesToggle");
+    await waitFor(() => expect(container.querySelector("#scoreCheckBtn")).toHaveTextContent(/练习编配|Practice/));
+    click("#scoreCheckBtn");
     click("#expertSelectAll");
     click("#expertApply");
     expect(document.querySelector("#confirmActionModal")).toHaveTextContent(/1 处|1 position/);
@@ -883,9 +883,9 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     stubFetchWithWarnings([], song);
     const { container, findByText } = render(<App />);
     fireEvent.click(await findByText("DemoBeat"));
-    await waitFor(() => expect(container.querySelector("#noticesToggle")).toBeInTheDocument());
-    expect(container.querySelector("#noticesToggle")).toHaveTextContent(/编配可回退|Revert practice/i);
-    fireEvent.click(container.querySelector("#noticesToggle")!);
+    await waitFor(() => expect(container.querySelector("#scoreCheckBtn")).toBeInTheDocument());
+    expect(container.querySelector("#scoreCheckBtn")).toHaveTextContent(/编配可回退|Revert practice/i);
+    fireEvent.click(container.querySelector("#scoreCheckBtn")!);
     fireEvent.click(container.querySelector("#practiceTab")!);
     expect(container.querySelector(".wb-practice-section")).toHaveTextContent(/拍手|handclaps/i);
     expect(container.querySelector("#practiceRevert")).toBeDisabled();
@@ -908,10 +908,10 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     fireEvent.click(await findByText("DemoBeat"));
     const rows = () => container.querySelectorAll(".wb-expert-row");
     const click = (selector: string) => fireEvent.click(document.querySelector(selector)!);
-    await waitFor(() => expect(container.querySelector("#noticesToggle")).toBeInTheDocument());
-    expect(container.querySelector("#noticesToggle")).toHaveTextContent("校对建议 2");
-    expect(container.querySelector("#noticesToggle")).toHaveAttribute("title", expect.stringContaining("校对建议"));
-    click("#noticesToggle");
+    await waitFor(() => expect(container.querySelector("#scoreCheckBtn")).toBeInTheDocument());
+    expect(container.querySelector("#scoreCheckBtn")).toHaveTextContent("校对建议 2");
+    expect(container.querySelector("#scoreCheckBtn")).toHaveAttribute("title", expect.stringContaining("校对建议"));
+    click("#scoreCheckBtn");
     expect(container.querySelector(".wb-expert-head strong")).toHaveTextContent("校对建议");
     expect(rows()).toHaveLength(2);
     expect(rows()[0]).toHaveTextContent(/底鼓|Kick/);
@@ -951,9 +951,11 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     await waitFor(() => expect(rows()).toHaveLength(2));
     click("#expertSelectAll");
     click("#expertKeep");
-    expect(container.querySelector("#noticesToggle")).toBeNull();
+    expect(container.querySelector("#notices")).toBeNull();
+    expect(container.querySelector("#scoreCheckBtn")).not.toHaveAttribute("data-pending");
     click("#undoEdit");
-    expect(container.querySelector("#noticesToggle")).toBeInTheDocument();
+    expect(container.querySelector("#notices")).toBeInTheDocument();
+    expect(container.querySelector("#scoreCheckBtn")).toHaveAttribute("data-pending");
   });
 
   it("discards expert confirmation if the document changes under the dialog", async () => {
@@ -967,9 +969,9 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     stubFetchWithWarnings(["ADT timing [2]"], song);
     const { container, findByText } = render(<App />);
     fireEvent.click(await findByText("DemoBeat"));
-    await waitFor(() => expect(container.querySelector("#noticesToggle")).toBeInTheDocument());
+    await waitFor(() => expect(container.querySelector("#scoreCheckBtn")).toBeInTheDocument());
     const click = (selector: string) => fireEvent.click(document.querySelector(selector)!);
-    click("#noticesToggle");
+    click("#scoreCheckBtn");
     click(".wb-notice-item .wb-notice-fix-btn");
     click("#expertSelectAll");
     click("#expertApply");
@@ -994,9 +996,9 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     stubFetchWithWarnings(["warning 1", "warning 2"], song);
     const { container, findByText } = render(<App />);
     fireEvent.click(await findByText("DemoBeat"));
-    await waitFor(() => expect(container.querySelector("#noticesToggle")).toBeInTheDocument());
-    expect(container.querySelector("#noticesToggle")).toHaveTextContent("1 suggested edit");
-    fireEvent.click(container.querySelector("#noticesToggle")!);
+    await waitFor(() => expect(container.querySelector("#scoreCheckBtn")).toBeInTheDocument());
+    expect(container.querySelector("#scoreCheckBtn")).toHaveTextContent("1 suggested edit");
+    fireEvent.click(container.querySelector("#scoreCheckBtn")!);
     expect(container.querySelector(".wb-expert-head strong")).toHaveTextContent("Suggested edits");
     fireEvent.click(container.querySelector(".wb-notices-head .wb-notice-fix-btn")!);
     expect(container.querySelectorAll(".wb-notice-item")).toHaveLength(0);
@@ -1011,8 +1013,8 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     stubFetchWithWarnings(["ADT timing [2]", "ADT hi-hat [1]"], song);
     const { container, findByText } = render(<App />);
     fireEvent.click(await findByText("DemoBeat"));
-    await waitFor(() => expect(container.querySelector("#noticesToggle")).toBeInTheDocument());
-    fireEvent.click(container.querySelector("#noticesToggle")!);
+    await waitFor(() => expect(container.querySelector("#scoreCheckBtn")).toBeInTheDocument());
+    fireEvent.click(container.querySelector("#scoreCheckBtn")!);
     expect(container.querySelector("#notices")).toHaveTextContent(/核对节拍|Check timing/);
     expect(container.querySelector("#notices")).toHaveTextContent(/核对踩镲|Check hi-hat/);
     expect(container.querySelector("#notices")).not.toHaveTextContent(/一键修复|Quick fix|Fix all/);
@@ -1023,7 +1025,7 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     expect(container.querySelector(".wb-jump-chip")).toHaveTextContent("#1");
   });
 
-  it("collapses #notices into statusbar #noticesToggle and expands bar-jump popover on click", async () => {
+  it("keeps notices and checks behind one status bar button, in one panel", async () => {
     localStorage.clear();
     stubFetchWithWarnings(["1 个小节节奏识别损坏：[2]", "检测到 2 个连音符"]);
     const { container, findByText } = render(<App />);
@@ -1031,9 +1033,9 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     fireEvent.click(await findByText("DemoBeat"));
     await waitFor(() => expect(container.querySelectorAll(".wb-bar-card").length).toBe(2));
 
-    // Notices sit collapsed behind #noticesToggle in bottom-left #workbenchStatusBar by default
+    // Notices sit collapsed behind #scoreCheckBtn in bottom-left #workbenchStatusBar by default
     const statusBar = container.querySelector("#workbenchStatusBar")!;
-    const toggleBtn = statusBar.querySelector("#noticesToggle") as HTMLButtonElement;
+    const toggleBtn = statusBar.querySelector("#scoreCheckBtn") as HTMLButtonElement;
     expect(toggleBtn).toBeInTheDocument();
     expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
     expect(container.querySelector("#notices .wb-notices-list")).not.toBeInTheDocument();
@@ -1043,6 +1045,8 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     const notices = container.querySelector("#notices")!;
     expect(notices).toBeInTheDocument();
     expect(notices.querySelector(".wb-notices-list")).toBeInTheDocument();
+    expect(notices.closest("#scoreCheckPanel")).toContainElement(container.querySelector("#reviewLevels"));
+    expect(container.querySelectorAll("#scoreCheckBtn")).toHaveLength(1);
 
     // Clicking bar-jump chip #2 focuses bar 2
     const jumpChip = notices.querySelector(".wb-jump-chip") as HTMLButtonElement;
@@ -4201,6 +4205,46 @@ describe("Marquee & selection blank-area dismiss", () => {
     expect(container.querySelectorAll(".tuplet-row-overlay .tuplet-slot")).toHaveLength(3);
   });
 
+  it.each([false, true])("shows a finished recognition of the open song, and asks first when there are unsaved edits (dirty=%s)", async (dirty) => {
+    localStorage.clear();
+    localStorage.setItem("drumaio.onboardingCompleted", "1");
+    localStorage.setItem("drumaio.language", "en");
+    const fixture = makeSongFixture();
+    let at = 1000;
+    let loads = 0;
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("/api/videos")) return json({ videos: [{ name: fixture.name, bars: 2, hasAudio: true, processed: true, transcribedAt: at }] });
+      if (url.startsWith("/api/song?")) { loads++; return json({ ...fixture, transcribedAt: at }); }
+      if (url.startsWith("/api/process")) at = 2000;
+      return json({ ok: true });
+    }));
+    const { container } = render(<App />);
+    await waitFor(() => expect(container.querySelector(".wb-song-item")).toBeInTheDocument());
+    fireEvent.click(container.querySelector(".wb-song-item")!);
+    await waitFor(() => expect(container.querySelectorAll(".grid-cell").length).toBeGreaterThan(0));
+    await act(async () => {});
+    expect(loads).toBe(1);
+    if (dirty) {
+      const bpm = container.querySelector("#bpmIn") as HTMLInputElement;
+      fireEvent.focus(bpm);
+      fireEvent.change(bpm, { target: { value: "135" } });
+      fireEvent.blur(bpm);
+      expect(container.querySelector(".wb-hud-dirty")).toBeInTheDocument();
+    }
+    fireEvent.click(container.querySelector(".wb-song-menu-btn")!);
+    fireEvent.click(screen.getByRole("menuitem", { name: /ADT/ }));
+    if (dirty) {
+      fireEvent.click(await screen.findByText("Keep editing"));
+      await act(async () => {});
+      expect(loads).toBe(1);
+      expect((container.querySelector("#bpmIn") as HTMLInputElement).value).toBe("135");
+    } else {
+      await waitFor(() => expect(loads).toBe(2));
+    }
+  });
+
   it("answers each Agent score tool from its own endpoint, and asks before a version replaces the score", async () => {
     localStorage.clear();
     localStorage.setItem("drumaio.onboardingCompleted", "1");
@@ -4592,7 +4636,15 @@ describe("Marquee & selection blank-area dismiss", () => {
     fireEvent.click(container.querySelector(".wb-song-menu-btn")!);
     expect(getByRole("menuitem", { name: /重新识别（AI 扒谱）|Re-run Recognition \(AI\)/ })).toBeInTheDocument();
     expect(queryByRole("menuitem", { name: /视觉/ })).toBeNull();
-    fireEvent.keyDown(window, { key: "Escape" });
+    // It prepares a prompt in the Agent panel instead of opening a dialog.
+    fireEvent.click(getByRole("menuitem", { name: /重新识别（AI 扒谱）|Re-run Recognition \(AI\)/ }));
+    const composer = await waitFor(() => {
+      const el = container.querySelector<HTMLTextAreaElement>(".wb-agent-composer textarea");
+      expect(el?.value).toContain("DemoBeat");
+      return el!;
+    });
+    expect(composer.value).toMatch(/route: omr[\s\S]*route: adt/);
+    expect(document.querySelector("#aiImportModal")).toBeNull();
 
     // Image upload opens AIImportModal directly
     const img = new File(["png"], "sheet.png", { type: "image/png" });

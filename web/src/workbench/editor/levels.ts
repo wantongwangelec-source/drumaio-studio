@@ -1,4 +1,4 @@
-import type { SongPayload } from "../api/client";
+import type { LibrarySongItem, SongPayload } from "../api/client";
 import type { CellEdit } from "./scoreTools";
 import { findCoveringTuplet } from "../../drummer-shared/utils/specialNotes";
 
@@ -17,6 +17,55 @@ export function levelPrompt(level: AgentLevel, song: string, zh: boolean): strin
   return level === "arrange"
     ? `Do level 2 proofreading of the open song "${song}": judge the whole chart as arrangement and as playing, and correct it. Start with read_skill("${skill}"); the steps and depth are yours to choose. Save at the end and report by section what you changed, what you inferred and what is left for exact restoration.`
     : `Do level 3 proofreading of the open song "${song}": restore the recording stroke by stroke. Settle every dispute from compare_score_audio by correcting it, judging it, or listing it as open. Start with read_skill("${skill}"). Save during the work. Report coverage before and after, what you restored and which bars stay uncertain. Do not call anything confirmed that is not.`;
+}
+
+/** Text put into the Agent composer without being sent. */
+export interface AgentDraft { id: string; text: string }
+
+/** Ask the Agent to look at what a song has, suggest a way to transcribe it again, and settle it in the chat. */
+export function retranscribePrompt(item: LibrarySongItem, zh: boolean): string {
+  const pdf = item.scoreFormat === "pdf" || Boolean(item.hasPdf);
+  const sources = [
+    ...(item.hasVideo ? [zh ? "视频" : "video"] : []),
+    ...(pdf ? [zh ? "PDF 鼓谱" : "PDF score"] : []),
+    ...(item.hasAudio ? [zh ? "音频" : "audio"] : []),
+  ];
+  const lines = zh ? [
+    `请重新扒《${item.name}》的鼓谱。`,
+    `已有素材：${sources.join("、")}。`,
+    "",
+    "先不要改谱，也不要启动识别：",
+    `1. 用 get_song_media 和 get_song 查看素材和现有鼓谱${item.hasVideo ? "，用 get_song_media_excerpt 看几帧画面，判断里面有没有鼓谱" : ""}。`,
+    "2. 告诉我你的判断：现有鼓谱主要有什么问题，推荐用哪种方式，为什么，还有哪些选择。",
+    "3. 等我确认后再开始。需要我决定的地方直接问我。",
+    "",
+    "可以考虑的方式：",
+    ...(item.hasVideo || pdf ? ["- OMR 识谱：适合画面或 PDF 里有清楚的鼓谱（process_video，route: omr）。"] : []),
+    ...(item.hasVideo || !pdf ? ["- ADT 音频扒谱：适合没有鼓谱、只有录音（process_video，route: adt）。"] : []),
+    "- 保留现有鼓谱，由你对照素材逐段校对修改。",
+    ...(pdf ? ["", "注意：PDF 页面不能直接查看，只能用 get_bar_images 看识谱后切出的小节图。"] : []),
+    ...(item.annotated ? ["", "注意：这首歌有已保存的鼓谱。重新识别会换成新结果，旧谱自动备份，我可以在「检查」里换回来。如果现有鼓谱改改就好，优先直接修改。"] : []),
+    "",
+    "确认后，整首扒谱的步骤可参考 read_skill(\"drum-transcription-method\")。完成后说明改了什么、哪些是推断、哪些没法确认。",
+  ] : [
+    `Transcribe the drums of "${item.name}" again.`,
+    `Available sources: ${sources.join(", ")}.`,
+    "",
+    "Do not edit the score or start recognition yet:",
+    `1. Look at the sources and the current score with get_song_media and get_song${item.hasVideo ? ", and check a few frames with get_song_media_excerpt to see whether they show notation" : ""}.`,
+    "2. Tell me what is wrong with the current score, which approach you recommend and why, and what else is possible.",
+    "3. Start after I confirm. Ask me about anything I need to decide.",
+    "",
+    "Possible approaches:",
+    ...(item.hasVideo || pdf ? ["- OMR: for clear drum notation in the picture or PDF (process_video, route: omr)."] : []),
+    ...(item.hasVideo || !pdf ? ["- ADT: for a recording without notation (process_video, route: adt)."] : []),
+    "- Keep the current score and correct it section by section against the sources.",
+    ...(pdf ? ["", "Note: PDF pages cannot be viewed directly. get_bar_images shows the bars that recognition cut out."] : []),
+    ...(item.annotated ? ["", "Note: this song has a saved score. Recognition replaces it with the new result and keeps the old one, which I can swap back under Check. If the current score only needs corrections, prefer editing it."] : []),
+    "",
+    "Once confirmed, read_skill(\"drum-transcription-method\") has steps for a whole song. At the end, tell me what changed, what you inferred and what you could not verify.",
+  ];
+  return lines.join("\n");
 }
 
 /** Machine changes that still stand, and those already taken back. Cells edited since then belong to the user. */

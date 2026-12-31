@@ -1011,7 +1011,7 @@ function createToolRegistry({
     },
     {
       name: 'process_video',
-      description: 'Trigger or re-run OMR / ADT / auto recognition for an existing song. Monitor progress via get_job_status.',
+      description: 'Trigger or re-run OMR / ADT / auto recognition for an existing song. The result replaces the shown score; a saved score is kept as a backup the user can swap back. Monitor progress via get_job_status.',
       category: 'library.write',
       inputSchema: {
         type: 'object',

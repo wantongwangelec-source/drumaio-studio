@@ -35,6 +35,8 @@ export interface LibrarySongItem {
   trimToDrums?: boolean;
   bars?: number | null;
   updatedAt?: number | null;
+  /** When recognition last replaced the score. */
+  transcribedAt?: number | null;
   job?: VideoJobStatus | null;
 }
 
@@ -164,6 +166,7 @@ export interface SongPayload {
   hasFullScore: boolean;
   source?: string;
   reviewStatus?: string;
+  transcribedAt?: number | null;
   warnings: string[];
   expertReview?: ExpertReview;
   /** Changes the machine level made at import, relative to the raw transcription. */
@@ -490,6 +493,7 @@ function readSongPayload(raw: Record<string, unknown>, name: string, metaHint?: 
       expertDecisions: (raw.expertDecisions as ExpertDecisions) ?? {},
     } : {}),
     ...(raw.machineReview ? { machineReview: raw.machineReview as { changes: MachineChange[] } } : {}),
+    transcribedAt: typeof raw.transcribedAt === "number" ? raw.transcribedAt : null,
     trimToDrums: Boolean(raw.trimToDrums),
     scoreTitle: String(raw.scoreTitle || name),
     subtitle: String(raw.subtitle || ""),
@@ -497,7 +501,8 @@ function readSongPayload(raw: Record<string, unknown>, name: string, metaHint?: 
   };
 }
 
-export interface ScoreVersion { version: "before-arrange" | "arrange" | "before-detail" | "detail"; savedAt: number }
+/** `previous` is the score that the last recognition replaced. */
+export interface ScoreVersion { version: "before-arrange" | "arrange" | "before-detail" | "detail" | "previous"; savedAt: number }
 
 /** The live document as the local score tools read it, including edits that are not saved yet. */
 function scoreToolBody(song: SongPayload) {
@@ -517,6 +522,7 @@ export const studioApi = {
     (await getJson<{ versions: ScoreVersion[] }>(`/api/versions?name=${encodeURIComponent(name)}`)).versions ?? [],
   changeVersion: (name: string, action: "save" | "restore", version: ScoreVersion["version"]) =>
     postJson<{ ok: boolean }>("/api/versions", { name, action, version }),
+  swapPreviousScore: (name: string) => postJson<{ ok: boolean }>("/api/swap-previous-score", { name }),
   spectrogram: (song: SongPayload, startBar: number, endBar: number, stem: string) =>
     postJson<SpectrogramResult>("/api/score-tools/spectrogram", { ...scoreToolBody(song), startBar, endBar, stem }),
   checkScoreAudio: (song: SongPayload) => postJson<AudioCheckResult>("/api/score-tools/audio", scoreToolBody(song)),

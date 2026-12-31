@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ChevronLeft, ChevronRight, Loader2, Radio, X } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, ListChecks, Loader2, Radio, X } from "lucide-react";
 import {
   CELL_ACCENT,
   CELL_DOUBLE_32,
@@ -69,7 +69,7 @@ import { ExpertReviewPanel, expertConfirmation } from "./workbench/components/Ex
 import { applyScoreEdits, applySections, type ScoreEdits, type ScoreSection } from "./workbench/editor/scoreTools";
 import { inLayer, layerCss, layerStatus, markLayer, type Layer } from "./workbench/editor/layers";
 import { sanitizePlayer, type Player } from "./workbench/editor/player";
-import { levelPrompt, type AgentLevel, type AgentTask } from "./workbench/editor/levels";
+import { levelPrompt, retranscribePrompt, type AgentDraft, type AgentLevel, type AgentTask } from "./workbench/editor/levels";
 import { keepAsWritten } from "./workbench/editor/audioReview";
 import { ScoreCheckPanel } from "./workbench/components/ScoreCheckPanel";
 import { applyExpertSelection, availableExpertChanges, expertKey, type ExpertAction } from "./workbench/editor/expertReview";
@@ -512,7 +512,6 @@ export const App: React.FC = () => {
     const saved = typeof localStorage !== "undefined" ? localStorage.getItem("drumaio.cursorStep") : null;
     return isCursorStepMode(saved) ? saved : "sixteenth";
   });
-  const [noticesExpanded, setNoticesExpanded] = useState(false);
   const { expertGroups, practiceCount, appliedPracticeCount } = useMemo(() => {
     const groups = availableExpertChanges(song);
     return {
@@ -523,6 +522,7 @@ export const App: React.FC = () => {
   }, [song]);
   const hasExpertReview = expertGroups.pending.length + expertGroups.applied.length > 0;
   const correctionCount = expertGroups.pending.length - practiceCount;
+  const hasNotices = Boolean(song) && (song!.reviewStatus === "candidate" || song!.warnings.length > 0 || hasExpertReview);
   const [dragActive, setDragActive] = useState(false);
   const [barJumpDraft, setBarJumpDraft] = useState("");
   const [portalRoot, setPortalRoot] = useState<HTMLDivElement | null>(null);
@@ -595,6 +595,7 @@ export const App: React.FC = () => {
   const handledLanImportsRef = useRef<Set<string>>(new Set());
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [agentDockOpen, setAgentDockOpen] = useState(false);
+  const [agentDraft, setAgentDraft] = useState<AgentDraft | null>(null);
   const [agentTask, setAgentTask] = useState<AgentTask | null>(null);
   const [runningLevel, setRunningLevel] = useState<AgentLevel | null>(null);
   const [versions, setVersions] = useState<ScoreVersion[]>([]);
@@ -909,7 +910,7 @@ export const App: React.FC = () => {
   }, []);
 
   const handleInspectWarning = useCallback(() => {
-    setNoticesExpanded(true);
+    setScoreCheckOpen(true);
   }, []);
 
   const applyLibraryPreferences = useCallback((raw: Record<string, unknown>) => {
@@ -1508,7 +1509,6 @@ export const App: React.FC = () => {
         setTrackedImportName((cur) => (cur === name ? null : cur));
         tutorialDemoActiveRef.current = false;
         replaceCurrentSong(loaded);
-        setNoticesExpanded(false);
         setSelectedCell(null);
         setCursorPos(null);
         setMarquee(null);
@@ -3029,6 +3029,19 @@ export const App: React.FC = () => {
   const restoreVersion = useCallback(async (version: ScoreVersion["version"]) => {
     const cur = songRef.current;
     if (!cur || runningLevel) return;
+    if (version === "previous") {
+      if (!(await confirmDiscardIfDirty()) || songRef.current?.name !== cur.name) return;
+      try {
+        await saveChainRef.current;
+        await studioApi.swapPreviousScore(cur.name);
+        await loadSongByName(cur.name, true);
+        void refreshVersions(cur.name);
+        setStatusText(tPair(lang, "已换回上一份鼓谱，刚才那份留作备份", "Swapped. The other score is kept as the backup"));
+      } catch (e) {
+        reportError(e);
+      }
+      return;
+    }
     const sure = await requestConfirm({
       title: tPair(lang, "恢复这个版本", "Bring back this version"),
       message: tPair(lang, "当前曲谱会被这个版本替换，之后做的修改（包括已保存的）都会丢失，且不能撤销。",
@@ -3045,7 +3058,31 @@ export const App: React.FC = () => {
     } catch (e) {
       reportError(e);
     }
-  }, [lang, loadSongByName, reportError, requestConfirm, runningLevel]);
+  }, [confirmDiscardIfDirty, lang, loadSongByName, refreshVersions, reportError, requestConfirm, runningLevel]);
+
+  // Recognition finished for the open song. Show it, or a later save would put the old score back over it.
+  const seenTranscription = useRef("");
+  useEffect(() => {
+    const listed = songs.find((item) => item.name === song?.name);
+    if (!song || !listed?.transcribedAt || listed.transcribedAt <= (song.transcribedAt ?? 0)) return;
+    if (listed.job && listed.job.pct < 100 && !listed.job.error) return;
+    const key = `${song.name}:${listed.transcribedAt}`;
+    if (seenTranscription.current === key) return;
+    seenTranscription.current = key;
+    void (async () => {
+      const dirtyNow = docRevRef.current !== savedRevRef.current;
+      if (dirtyNow && !(await requestConfirm({
+        title: tPair(lang, "重新识别已完成", "Recognition finished"),
+        message: tPair(lang, "打开新结果会丢失当前未保存的修改。继续编辑当前鼓谱的话，保存后会替换新结果。",
+          "Opening the new result discards your unsaved edits. If you keep editing this score, saving it replaces the new result."),
+        confirmLabel: tPair(lang, "打开新结果", "Open new result"),
+        cancelLabel: tPair(lang, "继续编辑当前鼓谱", "Keep editing"),
+      }))) return;
+      if (songRef.current?.name !== listed.name) return;
+      await loadSongByName(listed.name, true);
+      void refreshVersions(listed.name);
+    })();
+  }, [lang, loadSongByName, refreshVersions, requestConfirm, song, songs]);
 
   /** Loop one beat of the recording or of the chart, so a disputed stroke can be judged by ear. */
   const compareBeat = useCallback((bar: number, cell: number, only: "recording" | "score", stem: string) => {
@@ -3103,7 +3140,6 @@ export const App: React.FC = () => {
         ? (cur.warnings[warningIndex] !== undefined ? [cur.warnings[warningIndex]] : [])
         : cur.warnings;
       if (!targets.length) return;
-      const remainingCount = warningIndex !== undefined ? Math.max(0, cur.warnings.length - 1) : 0;
       const barNums = new Set<number>();
       for (const text of targets) {
         for (const n of extractWarningBarNumbers(text, cur.total)) barNums.add(n - 1);
@@ -3134,9 +3170,8 @@ export const App: React.FC = () => {
           : [];
         return { ...prev, grid: nextGrid, bars: nextBars, warnings: nextWarnings };
       });
-      if (remainingCount === 0 && !hasExpertReview) setNoticesExpanded(false);
     },
-    [mutateSong, hasExpertReview],
+    [mutateSong],
   );
 
   const insertBarAtOffset = useCallback(
@@ -4547,6 +4582,15 @@ export const App: React.FC = () => {
   const openSongContextMenu = useCallback(
     (item: LibrarySongItem, e: React.MouseEvent) => {
       const running = Boolean(item.job && item.job.pct < 100 && !item.job.error);
+      const rerunWithAgent = {
+        id: "s-rerun-ai",
+        label: tPair(lang, "重新识别（AI 扒谱）", "Re-run Recognition (AI)"),
+        disabled: running,
+        onSelect: () => {
+          setAgentDraft({ id: `retranscribe-${Date.now()}`, text: retranscribePrompt(item, isChinese(lang)) });
+          setAgentDockOpen(true);
+        },
+      };
       const rerunItems = item.hasVideo
         ? [
             {
@@ -4567,16 +4611,7 @@ export const App: React.FC = () => {
                 void studioApi.processVideo(item.name, 8, "adt").then(() => refreshLibrary());
               },
             },
-            {
-              id: "s-rerun-ai",
-              label: tPair(lang, "重新识别（AI 扒谱）", "Re-run Recognition (AI)"),
-              disabled: running,
-              onSelect: () => {
-                setAiImportInitialFile(null);
-                setAiImportSeed({ sourceSong: item.name, scoreName: item.name, forceVision: false });
-                setModal("aiImport");
-              },
-            },
+            rerunWithAgent,
           ]
         : item.scoreFormat === "pdf" || item.hasPdf
           ? [
@@ -4589,16 +4624,7 @@ export const App: React.FC = () => {
                   void studioApi.processVideo(item.name, 8, "omr").then(() => refreshLibrary());
                 },
               },
-              {
-                id: "s-rerun-ai",
-                label: tPair(lang, "重新识别（AI 扒谱）", "Re-run Recognition (AI)"),
-                disabled: running,
-                onSelect: () => {
-                  setAiImportInitialFile(null);
-                  setAiImportSeed({ sourceSong: item.name, scoreName: item.name, forceVision: false });
-                  setModal("aiImport");
-                },
-              },
+              rerunWithAgent,
             ]
           : item.hasAudio
             ? [
@@ -4611,16 +4637,7 @@ export const App: React.FC = () => {
                     void studioApi.processVideo(item.name, 8, "adt").then(() => refreshLibrary());
                   },
                 },
-                {
-                  id: "s-rerun-ai",
-                  label: tPair(lang, "重新识别（AI 扒谱）", "Re-run Recognition (AI)"),
-                  disabled: running,
-                  onSelect: () => {
-                    setAiImportInitialFile(null);
-                    setAiImportSeed({ sourceSong: item.name, scoreName: item.name, forceVision: false });
-                    setModal("aiImport");
-                  },
-                },
+                rerunWithAgent,
               ]
             : [];
       const isCurrentSong = songRef.current?.name === item.name;
@@ -5270,6 +5287,99 @@ export const App: React.FC = () => {
 
           <main className="wb-workspace" id="workspace">
 
+        {scoreCheckOpen && song && (
+          <ScoreCheckPanel
+            key={song.name}
+            lang={lang}
+            song={song}
+            selectedBar={selectedCell?.bar}
+            playRate={playRate}
+            listenFocus={listenFocus}
+            onListenFocus={setListenFocus}
+            selectedCell={selectedCell?.cell}
+            layer={layer}
+            layerSolo={layerSolo}
+            onLayer={setLayer}
+            onLayerSolo={setLayerSolo}
+            onLayerDone={(id, done) => mutateSong((p) => markLayer(p, id, done))}
+            player={player}
+            onPlayer={handleChangePlayer}
+            onPlayRate={setPlayRate}
+            onJump={jumpToStroke}
+            onAudition={auditionBarAt}
+            onEdit={handleScoreEdits}
+            versions={versions}
+            runningLevel={runningLevel}
+            onRunLevel={(level) => void startAgentLevel(level)}
+            onRestoreVersion={(version) => void restoreVersion(version)}
+            onKeep={(items) => mutateSong((p) => keepAsWritten(p, items))}
+            onCompareBeat={compareBeat}
+            onSections={handleApplySections}
+            onMark={setSectionMark}
+            onOffset={(offsetMs) => mutateSong((p) => ({ ...p, offsetMs }))}
+            onSeparate={separateCurrentStems}
+            onClose={toggleScoreCheck}
+          >
+            {hasNotices && (
+              <div className="wb-notices" id="notices">
+              {hasExpertReview && (
+                <ExpertReviewPanel key={song.name} lang={lang} groups={expertGroups}
+                  onJump={jumpToExpertChange} onAction={handleExpertAction} />
+              )}
+              {(song.warnings.length > 0 || song.reviewStatus === "candidate") && (
+                <div className="wb-notices-head">
+                  <div className="wb-notices-summary">
+                    <AlertTriangle size={14} aria-hidden="true" />
+                    {song.reviewStatus === "candidate" && <strong>{tr(lang, "candidateWarning")}</strong>}
+                    {song.warnings.length > 0 && (
+                      <span>
+                        {tPair(
+                          lang,
+                          `共 ${song.warnings.length} 条识谱提示`,
+                          `${song.warnings.length} diagnostic notice(s)`,
+                        )}
+                      </span>
+                    )}
+                  </div>
+                  {song.warnings.length > 1 && !song.warnings.some(isAdtReview) && (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      className="wb-notice-fix-btn"
+                      onClick={() => handleQuickFixWarning()}
+                    >
+                      {tPair(lang, "全部一键修复", "Fix all")}
+                    </Button>
+                  )}
+                </div>
+              )}
+              {song.warnings.length > 0 && (
+                <div className="wb-notices-list">
+                  {song.warnings.map((w, i) => (
+                    <div key={i} className="wb-notice-item">
+                      <span className="wb-notice-bullet" aria-hidden="true">•</span>
+                      <span className="wb-notice-text">
+                        {renderWarningWithBarJumps(reviewLabel(w, lang), song.total, jumpToBar)}
+                      </span>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        className="wb-notice-fix-btn"
+                        onClick={() => handleQuickFixWarning(i)}
+                      >
+                        {isAdtReview(w)
+                          ? tPair(lang, "已复核", "Reviewed")
+                          : tPair(lang, "一键修复", "Quick fix")}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              </div>
+            )}
+          </ScoreCheckPanel>
+        )}
+
         <section className="wb-main">
           <EditorToolbar
             lang={lang}
@@ -5365,9 +5475,6 @@ export const App: React.FC = () => {
             onOpenFullScore={() => setModal("fullScore")}
             onOpenPerformance={() => setModal("performance")}
             onOpenPractice={() => setModal("practice")}
-            onToggleScoreCheck={toggleScoreCheck}
-            scoreCheckOpen={scoreCheckOpen}
-            listenFocused={Boolean(listenFocus) || Boolean(layer)}
             practiceActive={Boolean(song?.loopRange || practice.metronome || practice.countIn || practice.queue?.length)}
             onAttachAudio={handleAttachAudioToCurrentSong}
             onReplaceScore={handleReplaceScoreOnCurrentSong}
@@ -5604,41 +5711,6 @@ export const App: React.FC = () => {
         </section>
 
         {layer && song && <style>{layerCss(song.drums, layer)}</style>}
-        {scoreCheckOpen && song && (
-          <ScoreCheckPanel
-            key={song.name}
-            lang={lang}
-            song={song}
-            selectedBar={selectedCell?.bar}
-            playRate={playRate}
-            listenFocus={listenFocus}
-            onListenFocus={setListenFocus}
-            selectedCell={selectedCell?.cell}
-            layer={layer}
-            layerSolo={layerSolo}
-            onLayer={setLayer}
-            onLayerSolo={setLayerSolo}
-            onLayerDone={(id, done) => mutateSong((p) => markLayer(p, id, done))}
-            player={player}
-            onPlayer={handleChangePlayer}
-            onPlayRate={setPlayRate}
-            onJump={jumpToStroke}
-            onAudition={auditionBarAt}
-            onEdit={handleScoreEdits}
-            versions={versions}
-            runningLevel={runningLevel}
-            onRunLevel={(level) => void startAgentLevel(level)}
-            onRestoreVersion={(version) => void restoreVersion(version)}
-            onKeep={(items) => mutateSong((p) => keepAsWritten(p, items))}
-            onCompareBeat={compareBeat}
-            onSections={handleApplySections}
-            onMark={setSectionMark}
-            onOffset={(offsetMs) => mutateSong((p) => ({ ...p, offsetMs }))}
-            onSeparate={separateCurrentStems}
-            onClose={toggleScoreCheck}
-          />
-        )}
-
         {(agentDockOpen || hasRightWidgets) && (
           <>
             <div
@@ -5674,6 +5746,8 @@ export const App: React.FC = () => {
                   externalDetectedClis={detectedClis}
                   onRefreshClis={handleRefreshClis}
                   onSaveCliSettings={handleSaveAICliSettings}
+                  draft={agentDraft}
+                  onDraftTaken={() => setAgentDraft(null)}
                   task={agentTask}
                   onTaskStart={() => setAgentTask(null)}
                   onTaskEnd={(task, ok) => void finishAgentLevel(task, ok)}
@@ -6386,21 +6460,28 @@ export const App: React.FC = () => {
         <div className="wb-statusbar-left">
           {/* System status area (like an OS status bar): one LED for the app's state, the key
               facts that are always worth seeing, and the current progress / result / failure. */}
-          {song && (song.reviewStatus === "candidate" || song.warnings.length > 0 || hasExpertReview) && (
+          {/* One entry for everything about checking the score. It turns amber when something waits for the user. */}
+          {song && (
             <div className="wb-notices-anchor">
               <button
-                id="noticesToggle"
+                id="scoreCheckBtn"
                 type="button"
                 className="wb-notices-icon-btn"
-                aria-expanded={noticesExpanded}
+                data-pending={hasNotices || undefined}
+                data-listening={Boolean(listenFocus || layer) || undefined}
+                aria-expanded={scoreCheckOpen}
+                aria-controls="scoreCheckPanel"
                 title={hasExpertReview
-                  ? tPair(lang, "查看识谱提示、校对建议与可回退的修改", "Review notices, suggested edits and changes you can revert")
+                  ? tPair(lang, "扒谱检查：查看识谱提示、校对建议与可回退的修改", "Score check: notices, suggested edits and changes you can revert")
                   : song.warnings.length > 0
-                    ? tPair(lang, `共 ${song.warnings.length} 条识谱提示（点击查看详情）`, `${song.warnings.length} diagnostic notice(s) (click for details)`)
-                    : tr(lang, "candidateWarning")}
-                onClick={() => setNoticesExpanded((v) => !v)}
+                    ? tPair(lang, `扒谱检查：共 ${song.warnings.length} 条识谱提示`, `Score check: ${song.warnings.length} diagnostic notice(s)`)
+                    : song.reviewStatus === "candidate"
+                      ? tr(lang, "candidateWarning")
+                      : tPair(lang, "扒谱检查：三层校对、演奏、结构、听辨、编排", "Score check: proofreading levels, playing, structure, listening, arranging")}
+                onClick={toggleScoreCheck}
               >
-                <AlertTriangle size={12} aria-hidden="true" />
+                {hasNotices ? <AlertTriangle size={12} aria-hidden="true" /> : <ListChecks size={12} aria-hidden="true" />}
+                <span>{tPair(lang, "检查", "Check")}</span>
                 {song.warnings.length > 0 && (
                   <span>{tPair(lang, `${song.warnings.length} 条待修订`, `${song.warnings.length} to review`)}</span>
                 )}
@@ -6414,65 +6495,8 @@ export const App: React.FC = () => {
                 {!appliedPracticeCount && !expertGroups.pending.length && expertGroups.applied.length > 0 && (
                   <span>{tPair(lang, `已应用 ${expertGroups.applied.length} · 可回退`, `${expertGroups.applied.length} edits · Revert`)}</span>
                 )}
-                {!hasExpertReview && !song.warnings.length && <span>!</span>}
+                {!hasExpertReview && !song.warnings.length && song.reviewStatus === "candidate" && <span>!</span>}
               </button>
-              {noticesExpanded && (
-                <div className="wb-notices wb-notices-popover" id="notices">
-                  {hasExpertReview && (
-                    <ExpertReviewPanel key={song.name} lang={lang} groups={expertGroups}
-                      onJump={jumpToExpertChange} onAction={handleExpertAction} />
-                  )}
-                  {(song.warnings.length > 0 || song.reviewStatus === "candidate") && (
-                    <div className="wb-notices-head">
-                      <div className="wb-notices-summary">
-                        <AlertTriangle size={14} aria-hidden="true" />
-                        {song.reviewStatus === "candidate" && <strong>{tr(lang, "candidateWarning")}</strong>}
-                        {song.warnings.length > 0 && (
-                          <span>
-                            {tPair(
-                              lang,
-                              `共 ${song.warnings.length} 条识谱提示`,
-                              `${song.warnings.length} diagnostic notice(s)`,
-                            )}
-                          </span>
-                        )}
-                      </div>
-                      {song.warnings.length > 1 && !song.warnings.some(isAdtReview) && (
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          className="wb-notice-fix-btn"
-                          onClick={() => handleQuickFixWarning()}
-                        >
-                          {tPair(lang, "全部一键修复", "Fix all")}
-                        </Button>
-                      )}
-                    </div>
-                  )}
-                  {song.warnings.length > 0 && (
-                    <div className="wb-notices-list">
-                      {song.warnings.map((w, i) => (
-                        <div key={i} className="wb-notice-item">
-                          <span className="wb-notice-bullet" aria-hidden="true">•</span>
-                          <span className="wb-notice-text">
-                            {renderWarningWithBarJumps(reviewLabel(w, lang), song.total, jumpToBar)}
-                          </span>
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            className="wb-notice-fix-btn"
-                            onClick={() => handleQuickFixWarning(i)}
-                          >
-                            {isAdtReview(w)
-                              ? tPair(lang, "已复核", "Reviewed")
-                              : tPair(lang, "一键修复", "Quick fix")}
-                          </Button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
           )}
           <span

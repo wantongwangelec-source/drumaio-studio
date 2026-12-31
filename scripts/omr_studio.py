@@ -8,6 +8,8 @@ corrected grid for downstream ADT packaging:
 Run (in the OMR venv, from repo root):
   .venv-adt/Scripts/python.exe scripts/omr_studio.py     # serves http://127.0.0.1:8731
 """
+import contextvars
+import functools
 import hashlib
 import sys, json, time, os, stat, asyncio, threading, subprocess, base64, zipfile, re, tempfile, urllib.parse, shutil, uuid, platform
 from statistics import median
@@ -691,6 +693,89 @@ def _pad_grid_to_drums(grid):
     return rows
 
 
+# The song this thread is recognising again. Its saved score must not steer the new result.
+_RECOGNISING = contextvars.ContextVar("recognising", default=None)
+
+
+def _from_scratch(pipeline):
+    @functools.wraps(pipeline)
+    def run(name, *args, **kwargs):
+        token = _RECOGNISING.set(name)
+        try:
+            return pipeline(name, *args, **kwargs)
+        finally:
+            _RECOGNISING.reset(token)
+    return run
+
+
+_SCORE_STATE_FILES = ("annotated_grid.json", "omr_grid.json", "beats.json", "document_source.json", "document_studio.json")
+_SCORE_STATE_MANIFEST = ("source", "scoreFormat", "scoreFilename", "scoreWarnings", "bars", "bpm", "ts", "reviewStatus",
+                         "annotatedGrid", "grid", "audioState")
+
+
+def _score_state(name):
+    """Everything that makes up the shown score, so it can be brought back as it was."""
+    manifest = read_manifest(name)
+    files = {}
+    for filename in _SCORE_STATE_FILES:
+        path = song_dir(name) / filename
+        files[filename] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return {"name": name, "audio": manifest.get("audioUpdatedAt"), "files": files,
+            "manifest": {k: manifest.get(k) for k in _SCORE_STATE_MANIFEST}}
+
+
+def _apply_score_state(name, state):
+    from scripts.omr_studio_import import atomic_write, encoded
+    for filename in _SCORE_STATE_FILES:
+        doc, path = state["files"].get(filename), song_dir(name) / filename
+        if filename == "beats.json" and state.get("audio") != read_manifest(name).get("audioUpdatedAt"):
+            continue  # Measured on audio that has been replaced since.
+        if doc is None:
+            path.unlink(missing_ok=True)
+            continue
+        if state["name"] != name and doc.get("scoreTitle") == state["name"]:
+            doc = {**doc, "scoreTitle": name}
+        atomic_write(path, encoded(doc))
+    write_manifest(name, **state["manifest"], transcribedAt=int(time.time() * 1000))
+
+
+def _previous_score_path(name):
+    return song_dir(name) / "versions" / "previous.json"
+
+
+def _previous_score(name):
+    try:
+        state = json.loads(_previous_score_path(name).read_text(encoding="utf-8"))
+        return state if state["files"]["omr_grid.json"] or state["files"]["annotated_grid.json"] else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _commit_recognition(name, payload, beats=None, **manifest):
+    """Show a new recognition. A score the user saved or imported is kept, and can be swapped back."""
+    from scripts.omr_studio_import import IMPORT_LOCK, atomic_write, encoded
+    from scripts.omr_studio_original import capture_score
+    sdir = song_dir(name)
+    with IMPORT_LOCK:
+        before = _score_state(name)
+        # An untouched machine result can be made again, so it never replaces a kept score.
+        if before["files"]["annotated_grid.json"] or before["files"]["document_source.json"]:
+            capture_score(sdir, name)
+            _previous_score_path(name).parent.mkdir(exist_ok=True)
+            atomic_write(_previous_score_path(name), encoded(before))
+        try:
+            atomic_write(sdir / "omr_grid.json", encoded(payload))
+            if beats is not None:
+                atomic_write(sdir / "beats.json", encoded(beats))
+            for filename in ("annotated_grid.json", "document_source.json", "document_studio.json"):
+                (sdir / filename).unlink(missing_ok=True)
+            write_manifest(name, **manifest, annotatedGrid=None, transcribedAt=int(time.time() * 1000))
+        except OSError:
+            _apply_score_state(name, before)
+            raise
+
+
+@_from_scratch
 def run_adt_pipeline(name, audio_path, trim_to_drums=None, ctrl=None):
     """Audio → drummer_adt pipeline → omr_grid.json-shaped payload so
     the SAME editor/annotation flow applies. Rows are padded to len(DRUMS)."""
@@ -776,8 +861,7 @@ def run_adt_pipeline(name, audio_path, trim_to_drums=None, ctrl=None):
                     "offsetMs": -int(round(payload["_meta"]["first_downbeat_sec"] * 1000)),
                 }
         grid_payload = _machine_review(name, grid_payload, pat["bpm"], (payload.get("_meta") or {}).get("first_downbeat_sec") or 0)
-        (sdir / "omr_grid.json").write_text(
-            json.dumps(grid_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        beats = None
         # Reuse the pipeline's beat-tracker output for the editor's tempo
         # fields (bpm / per-bar anchors) — but the OFFSET must be the
         # pipeline's OWN grid anchor (_meta.first_downbeat_sec, the
@@ -801,10 +885,8 @@ def run_adt_pipeline(name, audio_path, trim_to_drums=None, ctrl=None):
                 beats["drum_onset_ms"] = beats["first_downbeat_ms"]
             elif "drum_onset_ms" not in beats:
                 beats["drum_onset_ms"] = _first_drum_onset_ms(audio_path)
-            (sdir / "beats.json").write_text(
-                json.dumps(beats, ensure_ascii=False, indent=2), encoding="utf-8")
-        write_manifest(
-            name, source="adt", bars=int(pat["bars"]),
+        _commit_recognition(
+            name, grid_payload, beats, source="adt", bars=int(pat["bars"]),
             mp3=str(Path(audio_mp3(name)).relative_to(ROOT)) if audio_mp3(name).exists() else None,
             grid=str((sdir / "omr_grid.json").relative_to(ROOT)),
             reviewStatus="pending",
@@ -879,6 +961,7 @@ def run_auto_pipeline(name, mp4_path, step, ctrl=None):
         run_adt_pipeline(name, mp3)
 
 
+@_from_scratch
 def run_pipeline(name, mp4_path, step, ctrl=None):
     active = ctrl if ctrl is not None else _ensure_job_control(name)
     try:
@@ -996,10 +1079,8 @@ def run_pipeline(name, mp4_path, step, ctrl=None):
                         **({"barBpm": section_bar_bpm, "barBpmMode": "section-aligned"} if section_bar_bpm else {}),
                         **({"grooveFeel": groove_feel} if groove_feel != "straight" else {}),
                         "refine": {"audio_state": audio_diag}}
-        (sdir / "omr_grid.json").write_text(
-            json.dumps(grid_payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        write_manifest(
-            name,
+        _commit_recognition(
+            name, grid_payload,
             source="omr_studio",
             step=step,
             bars=total,
@@ -1056,6 +1137,7 @@ def render_pdf_pages(pdf_path, frames_dir, max_pages=48):
     return rendered
 
 
+@_from_scratch
 def run_pdf_omr_pipeline(name, pdf_path, ctrl=None):
     """PDF sheet -> page PNGs -> paged row/bar crop -> Audiveris OMR -> omr_grid.json."""
     active = ctrl if ctrl is not None else _ensure_job_control(name)
@@ -1121,11 +1203,8 @@ def run_pdf_omr_pipeline(name, pdf_path, ctrl=None):
             **({"bpm": _round_bpm(bpm_hint)} if bpm_hint else {}),
             **({"grooveFeel": groove_feel} if groove_feel != "straight" else {}),
         }
-        (sdir / "omr_grid.json").write_text(
-            json.dumps(grid_payload, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        write_manifest(
-            name,
+        _commit_recognition(
+            name, grid_payload,
             source="omr_studio",
             scoreFormat="pdf",
             bars=total,
@@ -1254,6 +1333,8 @@ def load_grid(name):
 
 def _stored_doc(name):
     """The stored grid document that `cells_per_bar` reads, or None."""
+    if _RECOGNISING.get() == name:
+        return None
     for filename in ("annotated_grid.json", "omr_grid.json"):
         path = song_dir(name) / filename
         if path.exists():
@@ -1447,7 +1528,7 @@ def get_tempo(name):
     ann = song_dir(name) / "annotated_grid.json"
     if not ann.exists() and grid_source(name) == "score":
         ann = song_dir(name) / "omr_grid.json"
-    if ann.exists():
+    if ann.exists() and _RECOGNISING.get() != name:
         try:
             d = json.loads(ann.read_text(encoding="utf-8"))
             if d.get("bpm"):
@@ -1865,6 +1946,7 @@ def _cached_song_summary(name: str, mp4, manifest: dict):
         "reviewStatus": review_status,
         "trimToDrums": bool(manifest.get("trimToDrums", False)),
         "updatedAt": manifest.get("updatedAt"),
+        "transcribedAt": manifest.get("transcribedAt"),
     }
     with _VIDEOS_SUMMARY_LOCK:
         _VIDEOS_SUMMARY_CACHE[name] = (sig, summary)
@@ -2808,6 +2890,7 @@ def song(name: str):
             "cellsPerBar": cpb, "hasAudio": has_audio(name),
             "hasVideo": root_video(name).is_file(),
             "copiedCount": len(copied),
+            "transcribedAt": manifest.get("transcribedAt"),
             "tempo": get_tempo(name), "barBpm": _bar_bpm(name),
             "trimToDrums": bool(manifest.get("trimToDrums", False)),
             "systemBreaks": _system_breaks(name),
@@ -3554,7 +3637,35 @@ def list_versions(name: str):
     if not name:
         return JSONResponse({"error": "名称不合法"}, status_code=400)
     found = [(v, song_dir(name) / "versions" / f"{v}.json") for v in VERSIONS]
-    return {"versions": [{"version": v, "savedAt": int(p.stat().st_mtime * 1000)} for v, p in found if _read_version(name, p)]}
+    listed = [(v, p) for v, p in found if _read_version(name, p)]
+    if _previous_score(name):
+        listed.append(("previous", _previous_score_path(name)))
+    return {"versions": [{"version": v, "savedAt": int(p.stat().st_mtime * 1000)} for v, p in listed]}
+
+
+@app.post("/api/swap-previous-score")
+async def swap_previous_score(req: Request):
+    """Bring back the score from before the last recognition. The current one takes its place, so nothing is lost."""
+    from scripts.omr_studio_import import IMPORT_LOCK, ImportFailure, assert_available, atomic_write, encoded
+    name = valid_name((await req.json()).get("name"))
+    if not name:
+        return JSONResponse({"error": "名称不合法"}, status_code=400)
+    with IMPORT_LOCK:
+        try:
+            assert_available(sys.modules[__name__], name)
+        except ImportFailure as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        previous = _previous_score(name)
+        if previous is None:
+            return JSONResponse({"error": "没有上一份鼓谱 / No previous score"}, status_code=404)
+        current = _score_state(name)
+        try:
+            _apply_score_state(name, previous)
+            atomic_write(_previous_score_path(name), encoded(current))
+        except OSError as exc:
+            _apply_score_state(name, current)
+            return JSONResponse({"error": str(exc)}, status_code=500)
+    return {"ok": True}
 
 
 @app.post("/api/versions")
