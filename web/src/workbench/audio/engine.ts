@@ -23,6 +23,7 @@ import {
   getCellVolumeMultiplier,
   getTupletHitVolumeMultiplier,
   rollSpanAt,
+  tupletCellState,
   tupletRangeOf,
 } from "../../drummer-shared/utils/specialNotes";
 import { studioApi, type GrooveFeel, type SongPayload } from "../api/client";
@@ -32,6 +33,16 @@ import { getDrumVolumeGain, sanitizeDrumMix, type DrumMixMap } from "../../drumm
 import { parseTechniqueKey, techniqueKey, type DrumTechnique } from "../../drummer-shared/domain/techniques";
 import { backingTimeline, backingTrackTime, scheduleBackingTrack } from "./sourceTimeline";
 export { backingTrackTime } from "./sourceTimeline";
+
+export type StrokeFilter = (drum: string, state: CellState, technique?: DrumTechnique) => boolean;
+export type ListenFocus = "" | "kick" | "snare" | "toms" | "cymbals";
+/** Bands that isolate one part of the kit by ear. They change what is heard, never the stored audio. */
+const FOCUS_FILTERS: Record<Exclude<ListenFocus, "">, Array<[BiquadFilterType, number]>> = {
+  kick: [["highpass", 40], ["lowpass", 120]],
+  snare: [["highpass", 150], ["lowpass", 5000]],
+  toms: [["highpass", 80], ["lowpass", 400]],
+  cymbals: [["highpass", 6000]],
+};
 
 const SHUFFLE_8_BEAT_OFFSETS = [0, 1 / 3, 2 / 3, 5 / 6] as const;
 
@@ -50,6 +61,10 @@ export interface PracticeOptions {
   backingStem?: string;
   backingStems?: string[];
   requireBacking?: boolean;
+  /** While auditioning one bar, repeat only `[first cell, length]` of it. */
+  loopCells?: [number, number];
+  /** Compare by ear: hear only the recording, or only the written part. */
+  only?: "recording" | "score";
   beforeStart?: () => void;
 }
 
@@ -127,6 +142,11 @@ export class WorkbenchAudioEngine {
   private activeBackingBuffer: AudioBuffer | null = null;
   private bgmSource: AudioBufferSourceNode | null = null;
   private bgmGain: GainNode | null = null;
+  private focus: ListenFocus = "";
+  private only: PracticeOptions["only"];
+  private strokeFilter: StrokeFilter | null = null;
+  private focusNodes: BiquadFilterNode[] = [];
+  private timeline: { cells: number[]; starts: number[] } | null = null;
 
   private rafId: number | null = null;
   private schedTimer: number | null = null;
@@ -307,6 +327,76 @@ export class WorkbenchAudioEngine {
     }
     this.bgmGain?.disconnect();
     this.bgmGain = null;
+    this.clearFocusNodes();
+  }
+
+  private clearFocusNodes(): void {
+    for (const node of this.focusNodes) node.disconnect();
+    this.focusNodes = [];
+  }
+
+  private connectBacking(ctx: AudioContext, gain: GainNode): void {
+    this.clearFocusNodes();
+    let from: AudioNode = gain;
+    for (const [type, frequency] of this.focus ? FOCUS_FILTERS[this.focus] : []) {
+      const filter = ctx.createBiquadFilter();
+      filter.type = type;
+      filter.frequency.value = frequency;
+      from.connect(filter);
+      this.focusNodes.push(filter);
+      from = filter;
+    }
+    from.connect(this.destination(ctx));
+  }
+
+  /** Limit the played score to some strokes, such as one transcription layer. The score is not changed. */
+  setStrokeFilter(filter: StrokeFilter | null): void {
+    this.strokeFilter = filter;
+  }
+
+  setListenFocus(focus: ListenFocus): void {
+    if (focus === this.focus) return;
+    this.focus = focus;
+    if (this.bgmGain && this.ctx) {
+      this.bgmGain.disconnect();
+      this.connectBacking(this.ctx, this.bgmGain);
+    }
+  }
+
+  private timelineOf(song: SongPayload): { cells: number[]; starts: number[] } {
+    const cells = barCellCounts(song);
+    return { cells, starts: computeBarStarts(song.total, song.bpm, song.barBpm || {}, song.ts, cells) };
+  }
+
+  /** Keep the sounding note under the playhead when bar lengths or tempo change mid-playback. */
+  private retime(song: SongPayload): void {
+    const old = this.timeline;
+    if (!this.isPlaying || !this.ctx || !old) return;
+    const next = this.timelineOf(song);
+    if (next.starts.length === old.starts.length && next.starts.every((t, i) => Math.abs(t - old.starts[i]) < 1e-9)
+        && next.cells.every((n, i) => n === old.cells[i])) return;
+    const lastBar = this.auditionBar ?? this.loopRange?.[1] ?? 0;
+    const move = (sec: number): number | null => {
+      const bar = Math.min(old.cells.length - 1, Math.max(0, old.starts.findIndex((_, i) => sec < old.starts[i + 1])));
+      let cell = old.cells.slice(0, bar).reduce((a, b) => a + b, 0)
+        + (sec - old.starts[bar]) / (old.starts[bar + 1] - old.starts[bar]) * old.cells[bar];
+      for (let i = 0; i < next.cells.length; i++) {
+        if (cell < next.cells[i]) return next.starts[i] + cell / next.cells[i] * (next.starts[i + 1] - next.starts[i]);
+        cell -= next.cells[i];
+      }
+      return null;
+    };
+    const position = move(this.getGridTime() ?? this.startGridSec);
+    if (position === null || lastBar >= next.cells.length) {
+      this.stop();
+      return;
+    }
+    // Strokes up to here are already queued. Do not queue them again on the new clock.
+    this.lastScheduledSec = Math.max(position - 0.001, move(this.lastScheduledSec) ?? position);
+    this.startGridSec = position;
+    this.startCtxTime = Math.max(this.ctx.currentTime, this.startCtxTime);
+    this.timeline = next;
+    if (this.activeBackingBuffer) this.startBgmAt(this.ctx, this.activeBackingBuffer, position, this.startCtxTime);
   }
 
   private startBgmBufferSource(
@@ -320,10 +410,12 @@ export class WorkbenchAudioEngine {
     src.buffer = buf;
     const g = ctx.createGain();
     g.gain.value = this.bgmVolume;
-    src.connect(g).connect(this.destination(ctx));
+    src.connect(g);
+    this.connectBacking(ctx, g);
     if (!scheduleBackingTrack(src, timeline, gridSec, whenCtx, this.rate)) {
       src.disconnect();
       g.disconnect();
+      this.clearFocusNodes();
       return;
     }
     this.trackSource(src);
@@ -356,7 +448,7 @@ export class WorkbenchAudioEngine {
     forceMedia = false,
   ): void {
     this.stopBgmOnly();
-    if (!this.song) return;
+    if (!this.song || this.only === "score") return;
     const { total, bpm, barBpm, ts, sourceTempo, offsetMs } = this.song;
     const cells = barCellCounts(this.song);
     const timeline = backingTimeline(computeBarStarts(total, bpm, barBpm, ts, cells), cells, sourceTempo, offsetMs);
@@ -371,7 +463,8 @@ export class WorkbenchAudioEngine {
       el.playbackRate = targetRate;
       const g = ctx.createGain();
       g.gain.value = this.bgmVolume;
-      node.connect(g).connect(this.destination(ctx));
+      node.connect(g);
+      this.connectBacking(ctx, g);
       this.bgmGain = g;
       this.bgmMediaActive = true;
       this.bgmMediaTimeline = timeline;
@@ -464,7 +557,9 @@ export class WorkbenchAudioEngine {
   setSong(song: SongPayload | null): void {
     const realign = song && song.name === this.song?.name &&
       (song.offsetMs !== this.song.offsetMs || song.sourceTempo !== this.song.sourceTempo);
+    const sameSong = song && song.name === this.song?.name;
     this.song = song;
+    if (sameSong) this.retime(song);
     if (!song || song.name !== this.bgmSongName) {
       this.bgmBuffer = null;
       this.revokeBgmBlobUrl();
@@ -820,6 +915,7 @@ export class WorkbenchAudioEngine {
     const stride = this.song.cellsPerBar;
     const bar = Math.floor(globalSub / stride);
     const technique = this.song.bars[bar]?.cellTechniques?.[techniqueKey(drum, globalSub % stride)];
+    if (this.only === "recording" || (this.strokeFilter && !this.strokeFilter(drum, state, technique))) return;
     const isGhost =
       state === CELL_GHOST ||
       state === CELL_GHOST_DOUBLE_32 ||
@@ -883,6 +979,7 @@ export class WorkbenchAudioEngine {
     if (!ctx) return;
 
     this.song = song;
+    this.only = practice.only;
     this.onTick = onTick;
     this.auditionBar = auditionBar;
     const range = practice.loopRange;
@@ -906,6 +1003,7 @@ export class WorkbenchAudioEngine {
 
     const barCells = barCellCounts(song);
     const barStarts = computeBarStarts(song.total, song.bpm, song.barBpm || {}, song.ts, barCells);
+    this.timeline = { cells: barCells, starts: barStarts };
     if (bgmBuf && this.canUsePitchPreservedMedia(ctx)) {
       const previewTimeline = backingTimeline(barStarts, barCells, song.sourceTempo, song.offsetMs);
       if (this.shouldPreservePitch(previewTimeline, this.rate)) {
@@ -917,7 +1015,19 @@ export class WorkbenchAudioEngine {
     const insideLoop = !loop || (fromBar >= loop[0] && fromBar <= loop[1]);
     const bi = auditionBar ?? (loop && !insideLoop ? loop[0] : Math.max(0, Math.min(song.total - 1, fromBar)));
     const feel = song.grooveFeel ?? "straight";
-    const from = auditionBar === null && insideLoop ? Math.max(0, Math.min(fromCell, barCells[bi] - 1)) : 0;
+    const width = barCells[bi];
+    const part = auditionBar !== null && practice.loopCells;
+    const loopCells = part && part[0] >= 0 && part[1] >= 1 && part[0] + part[1] <= width ? part : undefined;
+    /** Loop ends on the current clock, so a tempo edit moves them with the music. */
+    const loopEnds = (): [number, number] | undefined => {
+      if (!loop || !this.timeline) return undefined;
+      const { cells, starts } = this.timeline;
+      const [first, last] = [starts[loop[0]], starts[loop[1] + 1]];
+      if (!loopCells || cells[loop[0]] !== width) return [first, last];
+      const at = (cell: number) => first + (last - first) * cellOffsetInBeats(cell, this.song?.grooveFeel ?? "straight") / (width / 4);
+      return [at(loopCells[0]), at(loopCells[0] + loopCells[1])];
+    };
+    const from = loopCells ? loopCells[0] : auditionBar === null && insideLoop ? Math.max(0, Math.min(fromCell, barCells[bi] - 1)) : 0;
     const startSec = barStarts[bi] + (barStarts[bi + 1] - barStarts[bi]) *
       cellOffsetInBeats(from, feel) / (barCells[bi] / 4);
 
@@ -939,25 +1049,16 @@ export class WorkbenchAudioEngine {
       this.startBgmAt(ctx, bgmBuf, startSec, this.startCtxTime);
     }
 
-    const totalDur = barStarts[song.total];
     let loopPass = 0;
-    let cachedSong: SongPayload = song;
-    let cachedCells = barCells;
-    let cachedStarts = barStarts;
     const scheduleAhead = () => {
-      if (!this.isPlaying || gen !== this.playGeneration || !this.song || !this.ctx) return;
+      if (!this.isPlaying || gen !== this.playGeneration || !this.song || !this.ctx || !this.timeline) return;
       this.syncMediaBgm(this.ctx);
       const elapsed = (this.ctx.currentTime - this.startCtxTime) * this.rate;
       const nowGrid = this.startGridSec + elapsed;
-      const horizon = nowGrid + 0.18 * this.rate;
+      const ends = loopEnds();
+      const horizon = Math.min(nowGrid + 0.18 * this.rate, ends ? ends[1] - 1e-6 : Infinity);
       const s = this.song;
-      if (s !== cachedSong) {
-        cachedSong = s;
-        cachedCells = barCellCounts(s);
-        cachedStarts = computeBarStarts(s.total, s.bpm, s.barBpm || {}, s.ts, cachedCells);
-      }
-      const cells = cachedCells;
-      const starts = cachedStarts;
+      const { cells, starts } = this.timeline;
 
       for (let bi = loop?.[0] ?? 0; bi <= (loop?.[1] ?? s.total - 1); bi++) {
         const bStart = starts[bi];
@@ -1009,6 +1110,7 @@ export class WorkbenchAudioEngine {
             const when = this.startCtxTime + (hitSec - this.startGridSec) / this.rate;
             const approxGlobal = bi * s.cellsPerBar + r.start;
             for (const [drum, kind] of Object.entries(hit.drums || {})) {
+              if (this.only === "recording" || (this.strokeFilter && !this.strokeFilter(drum, tupletCellState(hit, drum)))) continue;
               const mul =
                 getTupletHitVolumeMultiplier(kind) *
                 dynamicsFactorAt(s.dynamics, approxGlobal, drum);
@@ -1031,12 +1133,13 @@ export class WorkbenchAudioEngine {
     scheduleAhead();
 
     const tick = () => {
-      if (!this.isPlaying || gen !== this.playGeneration || !this.ctx || !this.song) return;
+      if (!this.isPlaying || gen !== this.playGeneration || !this.ctx || !this.song || !this.timeline) return;
+      const { cells: barCells, starts: barStarts } = this.timeline;
       const elapsed = (this.ctx.currentTime - this.startCtxTime) * this.rate;
       let gridSec = this.startGridSec + Math.max(0, elapsed);
-      if (loop) {
-        const bStart = barStarts[loop[0]];
-        const bEnd = barStarts[loop[1] + 1];
+      const ends = loopEnds();
+      if (ends) {
+        const [bStart, bEnd] = ends;
         if (gridSec >= bEnd) {
           loopPass++;
           const ladder = auditionBar === null && practice.speedLadder;
@@ -1051,7 +1154,7 @@ export class WorkbenchAudioEngine {
             this.startBgmAt(this.ctx, bgmBuf, bStart, this.startCtxTime);
           }
         }
-      } else if (gridSec >= totalDur) {
+      } else if (gridSec >= barStarts[barCells.length]) {
         this.stop();
         practice.onEnd?.();
         return;

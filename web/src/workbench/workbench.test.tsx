@@ -321,6 +321,7 @@ describe("Desktop Workbench App & Contracts", () => {
       ],
       dynamics: [{ start: 16, len: 8, mode: "cresc" }],
       systemBreaks: [2],
+      sectionMarks: { "1": "A", "2": "B" },
       hasAudio: false,
       hasVideo: false,
       hasFullScore: false,
@@ -337,6 +338,10 @@ describe("Desktop Workbench App & Contracts", () => {
     expect(inserted.barBpm).toEqual({ "3": 140 });
     expect(inserted.dynamics).toEqual([{ start: 32, len: 8, mode: "cresc" }]);
     expect(inserted.systemBreaks).toEqual([3]);
+    expect(inserted.sectionMarks).toEqual({ "1": "A", "3": "B" });
+    // Deleting the opening bar leaves the section, so its mark moves to the next bar.
+    expect(deleteBarAt(inserted, 0).sectionMarks).toEqual({ "1": "A", "2": "B" });
+    expect(deleteBarAt(inserted, 2).sectionMarks).toEqual({ "1": "A" });
 
     const deleted = deleteBarAt(inserted, 1);
     expect(deleted.total).toBe(2);

@@ -2,7 +2,7 @@
 name: video-transcription-workflow
 description: End-to-end workflow for downloading Bilibili/YouTube drum videos, tracking asynchronous OMR/ADT transcription to completion, resolving clean song titles, and aligning live tempo drift.
 tags: [transcription, bilibili, youtube, omr, adt, tempo, workflow]
-recommendedTools: [get_capabilities, fetch_video_url, get_job_status, list_songs, open_song, get_song, align_song_tempo, rename_song]
+recommendedTools: [get_capabilities, fetch_video_url, get_job_status, list_songs, open_song, get_song, check_score, align_song_tempo, rename_song]
 ---
 
 # Video & Audio Transcription Workflow
@@ -21,5 +21,6 @@ Use this skill whenever the user provides a Bilibili or YouTube link (or asks to
    - Do **not** spam `list_songs` every second, do **not** call `get_song` before `done === true`, and do **not** abandon an active job while `pct` or `stage` is advancing.
 4. **Post-Transcription Quality Check**:
    - Once `done === true` and `error === null`, call `open_song({ name })` and `get_song({ name })`.
-   - Summarize bar count, detected BPM, any `warnings` / `copiedBars` / `rhythmBroken` bars, and whether section tempo alignment (`barBpm`) was applied.
-   - If the user reports backing track drift on a live/no-click recording, call `align_song_tempo({ name, apply: true })` and report the before/after max drift in milliseconds.
+   - Run `check_score()`. Summarize bar count, BPM, suggested sections, unplayable bars, any `warnings` / `copiedBars` / `rhythmBroken` bars, and whether section tempo alignment (`barBpm`) was applied.
+   - If the user reports backing drift on a live or no-click recording, call `align_song_tempo({ name, apply: true })` and report the before/after max drift in milliseconds.
+   - A finished job is a draft. If the user wants it corrected, continue with `drum-transcription-method`. Do not edit notes just to clear findings.

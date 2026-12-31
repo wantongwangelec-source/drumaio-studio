@@ -62,6 +62,10 @@ import type { CellTechniques, DrumTechnique } from "../../drummer-shared/domain/
 import type { LoopRange } from "../../drummer-shared/types/pattern";
 import type { SourceTempo } from "../audio/sourceTimeline";
 import type {
+  AudioCheckResult, GrooveResult, MachineChange, ScoreCheckResult, SimplifyOption, SimplifyResult, SpectrogramResult, StickingResult, TimbreResult,
+} from "../editor/scoreTools";
+import type { Player } from "../editor/player";
+import type {
   AgentCliPreset,
   AgentPublicSettings,
   AgentSettingsPatch,
@@ -148,6 +152,12 @@ export interface SongPayload {
   bars: BarMeta[];
   dynamics: PatternDynamics[];
   systemBreaks: number[];
+  /** Rehearsal marks by one-based bar, e.g. `{ "1": "A" }`. */
+  sectionMarks?: Record<string, string>;
+  /** Finished transcription layers, each with a fingerprint of its notes at that time. */
+  layerReview?: Record<string, string>;
+  /** Audio reports the user listened to and rejected. */
+  audioReview?: Record<string, "kept" | "agent">;
   loopRange?: LoopRange;
   hasAudio: boolean;
   hasVideo: boolean;
@@ -156,6 +166,8 @@ export interface SongPayload {
   reviewStatus?: string;
   warnings: string[];
   expertReview?: ExpertReview;
+  /** Changes the machine level made at import, relative to the raw transcription. */
+  machineReview?: { changes: MachineChange[] };
   expertDecisions?: ExpertDecisions;
   trimToDrums?: boolean;
   removeDrumsFromBgm?: boolean;
@@ -191,6 +203,9 @@ export interface SongSavePayload {
   subtitle: string;
   author: string;
   systemBreaks: number[];
+  sectionMarks: Record<string, string>;
+  layerReview: Record<string, string>;
+  audioReview: Record<string, "kept" | "agent">;
   loopRange?: LoopRange | null;
   warnings?: string[];
   expertDecisions?: ExpertDecisions;
@@ -364,7 +379,7 @@ export function buildSavePayload(song: SongPayload): SongSavePayload {
       ins: Boolean(b.ins),
       ...(b.tuplets?.length ? { tuplets: b.tuplets } : {}),
       cellTechniques: b.cellTechniques ?? {},
-      ...(b.sticking && Object.keys(b.sticking).length ? { sticking: b.sticking } : {}),
+      sticking: b.sticking ?? {},
       ...(b.meter ? { meter: b.meter } : {}),
       rhythmBroken: Boolean(b.rhythmBroken),
     })),
@@ -373,6 +388,9 @@ export function buildSavePayload(song: SongPayload): SongSavePayload {
     subtitle: song.subtitle,
     author: song.author,
     systemBreaks: song.systemBreaks,
+    sectionMarks: song.sectionMarks ?? {},
+    layerReview: song.layerReview ?? {},
+    audioReview: song.audioReview ?? {},
     loopRange: song.loopRange ?? null,
     warnings: song.warnings,
     ...(song.expertReview ? { expertDecisions: song.expertDecisions ?? {} } : {}),
@@ -457,6 +475,9 @@ function readSongPayload(raw: Record<string, unknown>, name: string, metaHint?: 
     bars,
     dynamics: (raw.dynamics as PatternDynamics[]) || [],
     systemBreaks: (raw.systemBreaks as number[]) || [],
+    sectionMarks: (raw.sectionMarks as Record<string, string>) || {},
+    layerReview: (raw.layerReview as Record<string, string>) || {},
+    audioReview: (raw.audioReview as Record<string, "kept" | "agent">) || {},
     loopRange: Array.isArray(raw.loopRange) && raw.loopRange.length === 2 ? raw.loopRange as LoopRange : undefined,
     hasAudio: Boolean(raw.hasAudio ?? metaHint?.hasAudio),
     hasVideo: Boolean(raw.hasVideo ?? metaHint?.hasVideo),
@@ -468,6 +489,7 @@ function readSongPayload(raw: Record<string, unknown>, name: string, metaHint?: 
       expertReview: raw.expertReview as ExpertReview,
       expertDecisions: (raw.expertDecisions as ExpertDecisions) ?? {},
     } : {}),
+    ...(raw.machineReview ? { machineReview: raw.machineReview as { changes: MachineChange[] } } : {}),
     trimToDrums: Boolean(raw.trimToDrums),
     scoreTitle: String(raw.scoreTitle || name),
     subtitle: String(raw.subtitle || ""),
@@ -475,7 +497,34 @@ function readSongPayload(raw: Record<string, unknown>, name: string, metaHint?: 
   };
 }
 
+export interface ScoreVersion { version: "before-arrange" | "arrange" | "before-detail" | "detail"; savedAt: number }
+
+/** The live document as the local score tools read it, including edits that are not saved yet. */
+function scoreToolBody(song: SongPayload) {
+  return { name: song.name, song: { ...buildSavePayload(song), drums: song.storageDrums ?? song.drums } };
+}
+
 export const studioApi = {
+  checkScore: (song: SongPayload, player?: Player) =>
+    postJson<ScoreCheckResult>("/api/score-tools/check", { ...scoreToolBody(song), player }),
+  compareTimbre: (song: SongPayload, startBar?: number, endBar?: number) =>
+    postJson<TimbreResult>("/api/score-tools/timbre", { ...scoreToolBody(song), startBar, endBar }),
+  matchGroove: (song: SongPayload, startBar: number, endBar: number, lang: string) =>
+    postJson<GrooveResult>("/api/score-tools/groove", { ...scoreToolBody(song), startBar, endBar, lang }),
+  barEvidence: (song: SongPayload, startBar: number, endBar: number) =>
+    postJson<Record<string, unknown>>("/api/score-tools/evidence", { ...scoreToolBody(song), startBar, endBar }),
+  listVersions: async (name: string) =>
+    (await getJson<{ versions: ScoreVersion[] }>(`/api/versions?name=${encodeURIComponent(name)}`)).versions ?? [],
+  changeVersion: (name: string, action: "save" | "restore", version: ScoreVersion["version"]) =>
+    postJson<{ ok: boolean }>("/api/versions", { name, action, version }),
+  spectrogram: (song: SongPayload, startBar: number, endBar: number, stem: string) =>
+    postJson<SpectrogramResult>("/api/score-tools/spectrogram", { ...scoreToolBody(song), startBar, endBar, stem }),
+  checkScoreAudio: (song: SongPayload) => postJson<AudioCheckResult>("/api/score-tools/audio", scoreToolBody(song)),
+  suggestSticking: (song: SongPayload, startBar: number, endBar: number, player?: Player) =>
+    postJson<StickingResult>("/api/score-tools/sticking", { ...scoreToolBody(song), startBar, endBar, player }),
+  simplifyScore: (song: SongPayload, options: SimplifyOption[], player?: Player) =>
+    postJson<SimplifyResult>("/api/score-tools/simplify", { ...scoreToolBody(song), options, player }),
+
   libraryBackupUrl: (preferences: Record<string, unknown>) =>
     `/api/library-backup?preferences=${encodeURIComponent(JSON.stringify(preferences))}`,
 

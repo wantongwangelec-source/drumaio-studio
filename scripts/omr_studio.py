@@ -774,6 +774,7 @@ def run_adt_pipeline(name, audio_path, trim_to_drums=None, ctrl=None):
                     "bpm": _round_bpm(pat["bpm"]), "barBpm": bar_bpm, "grooveFeel": groove_feel,
                     "offsetMs": -int(round(payload["_meta"]["first_downbeat_sec"] * 1000)),
                 }
+        grid_payload = _machine_review(name, grid_payload, pat["bpm"], (payload.get("_meta") or {}).get("first_downbeat_sec") or 0)
         (sdir / "omr_grid.json").write_text(
             json.dumps(grid_payload, ensure_ascii=False, indent=2), encoding="utf-8")
         # Reuse the pipeline's beat-tracker output for the editor's tempo
@@ -820,6 +821,23 @@ def run_adt_pipeline(name, audio_path, trim_to_drums=None, ctrl=None):
         set_status(name, "ADT 失败", 100, error=str(e))
     finally:
         _end_job(name, active)
+
+
+def _machine_review(name, payload, bpm, first_downbeat_sec):
+    """Apply the machine proofreading level to a new transcription. It must never cost the user the result."""
+    try:
+        from scripts.studio import machine_review
+        doc = {"drums": DRUMS, "grid": payload["grid"], "total": payload["total"], "bpm": bpm,
+               "meter": payload["timeSignature"], "barBpm": payload.get("barBpm") or {}, "grooveFeel": payload.get("grooveFeel"),
+               "offsetMs": -float(first_downbeat_sec) * 1000,
+               "bars": [{"tuplets": (payload.get("barTuplets") or {}).get(str(b), [])} for b in range(payload["total"])]}
+        snare = stem_wav(name, "snare")
+        reserved = [c for c in (payload.get("expertReview") or {}).get("changes", []) if not c.get("practice")]
+        grid, changes = machine_review.proofread(doc, {"snare": snare} if snare else {}, reserved)
+        return {**payload, "grid": grid, "machineReview": {"changes": changes}} if changes else payload
+    except Exception as exc:
+        _log_event("machine-review-skipped", name=name, error=type(exc).__name__)
+        return payload
 
 
 def run_auto_pipeline(name, mp4_path, step, ctrl=None):
@@ -1537,12 +1555,14 @@ def build_zip(name, grid, total, bpm_override=None, offset_override=None, bar_bp
     fdb = fdb_ms / 1000.0
     # ADT already validated its playback clock, including the decision to
     # stay steady. An explicit empty map must also survive manual edits.
-    if grid_source(name) == "adt" and bar_bpm is None:
+    # A saved OMR score is just as explicit: export the tempo map the editor plays.
+    edited = (song_dir(name) / "annotated_grid.json").exists()
+    if bar_bpm is None and (edited or grid_source(name) == "adt"):
         bar_bpm = _bar_bpm(name)
     overrides = {}
     try:
         downs = [d for d in (beats.get("downbeats") or []) if d >= fdb - 1e-3]
-        if downs and grid_source(name) == "omr":
+        if downs and grid_source(name) == "omr" and not edited:
             from drummer_adt.quantize import build_bar_starts
             from drummer_adt.pipeline import _compute_bar_bpm_overrides
             starts = build_bar_starts(bpm=bpm, bars=total, first_downbeat_sec=fdb,
@@ -1648,7 +1668,7 @@ def build_zip(name, grid, total, bpm_override=None, offset_override=None, bar_bp
         source = json.loads(original.read_text(encoding="utf-8"))
         source.pop("sourceTempo", None)
         original_pattern = dict(source.get("pattern", {}))
-        for key in ("barTimeSignatures", "barTuplets", "cellTechniques", "dynamics", "grooveFeel", "loopRange"):
+        for key in ("barTimeSignatures", "barTuplets", "cellTechniques", "sticking", "dynamics", "grooveFeel", "loopRange"):
             original_pattern.pop(key, None)
         backup = {**source, **backup, "pattern": {**original_pattern, **pat}}
     studio_meta = song_dir(name) / "document_studio.json"
@@ -1657,6 +1677,8 @@ def build_zip(name, grid, total, bpm_override=None, offset_override=None, bar_bp
     # Expert review is local project state. Export only the accepted music.
     metadata["score"].pop("expertDecisions", None)
     metadata["score"].pop("expertReview", None)
+    metadata["score"].pop("layerReview", None)
+    metadata["score"].pop("audioReview", None)
     backup["pattern"]["documentData"] = metadata
     out = Path(out_path) if out_path is not None else song_dir(name) / f"{name}.dmo"
     write_document(out, backup, metadata)
@@ -2497,7 +2519,18 @@ def _compute_song_section_tempo_map(name, *, grid=None, total=None, beats=None, 
     src = source or grid_source(name)
     tempo = get_tempo(name)
     bpm = float(base_bpm or tempo.get("bpm") or beats.get("bpm") or 120.0)
-    num = int(tempo.get("ts") or beats.get("time_signature_numerator") or 4)
+    # BPM counts quarter notes, so a 6/8 bar is three beats long, not six.
+    from scripts.studio.meter import bar_meters, quarter_notes_per_bar
+    doc = _stored_doc(name) or {}
+    if doc.get("timeSignature") is not None or doc.get("ts") is not None:
+        meters = bar_meters(doc, total)
+        if len({quarter_notes_per_bar(m) for m in meters}) > 1:
+            return {"barBpm": {}, "segments": [], "beforeMaxDriftMs": 0, "beforeMedianDriftMs": 0,
+                    "afterMaxDriftMs": 0, "afterMedianDriftMs": 0, "coveredBars": 0,
+                    "reason": "Bars of different length cannot be aligned automatically; the meter changes within the song / 含不同长度的小节，无法自动对齐"}
+        num = quarter_notes_per_bar(meters[0])
+    else:
+        num = int(tempo.get("ts") or beats.get("time_signature_numerator") or 4)
     if src == "adt":
         first_bar = 1
         anchor_sec = float(beats.get("first_downbeat_ms") or 0) / 1000.0
@@ -2539,6 +2572,8 @@ async def auto_tempo_map(req: Request):
         return JSONResponse({"ok": False, "error": "song not found"}, status_code=404)
     res = _compute_song_section_tempo_map(name)
     bar_bpm = {str(int(k)): _round_bpm(v) for k, v in (res.get("barBpm") or {}).items()}
+    # Without aligned downbeats there is nothing to apply. Keep the tempo map the user has.
+    apply_changes = apply_changes and bool(res.get("coveredBars"))
     if apply_changes:
         target = ann_path if ann_path.exists() else omr_path
         doc = json.loads(target.read_text(encoding="utf-8"))
@@ -2549,7 +2584,8 @@ async def auto_tempo_map(req: Request):
         else:
             doc.pop("barBpm", None)
             doc.pop("barBpmMode", None)
-        target.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+        from scripts.omr_studio_import import atomic_write, encoded
+        atomic_write(target, encoded(doc))
         write_manifest(name)
     return {"ok": True, "name": name, "applied": apply_changes, **res, "barBpm": bar_bpm}
 
@@ -2767,12 +2803,16 @@ def song(name: str):
             "source": source, "warnings": resolved_warnings,
             **({"expertReview": expert, "expertDecisions": (stored or {}).get("expertDecisions", {})}
                if expert and source == "adt" else {}),
+            **({"machineReview": machine} if source == "adt" and (machine := _machine_changes(name)) else {}),
             "cellsPerBar": cpb, "hasAudio": has_audio(name),
             "hasVideo": root_video(name).is_file(),
             "copiedCount": len(copied),
             "tempo": get_tempo(name), "barBpm": _bar_bpm(name),
             "trimToDrums": bool(manifest.get("trimToDrums", False)),
             "systemBreaks": _system_breaks(name),
+            "sectionMarks": _section_marks(name),
+            "layerReview": _layer_review((stored or {}).get("layerReview")),
+            "audioReview": _audio_review((stored or {}).get("audioReview")),
             "loopRange": stored.get("loopRange") if stored else None,
             "sourceTempo": source_tempo,
             "removeDrumsFromBgm": bool(stored.get("removeDrumsFromBgm", False)) if stored else False,
@@ -3472,6 +3512,131 @@ def _system_breaks(name):
     return []
 
 
+def _layer_review(value):
+    """Which transcription layers the user finished, each with a fingerprint of the notes at that time."""
+    layers = ("skeleton", "timeline", "fills", "ornaments", "dynamics")
+    return {k: value[k][:64] for k in layers if isinstance(value.get(k), str) and value[k]} if isinstance(value, dict) else {}
+
+
+def _machine_changes(name):
+    """What the machine level changed at import. Kept beside the original so it can be reviewed or taken back."""
+    try:
+        return json.loads((song_dir(name) / "omr_grid.json").read_text(encoding="utf-8")).get("machineReview")
+    except (OSError, ValueError):
+        return None
+
+
+VERSIONS = ("before-arrange", "arrange", "before-detail", "detail")
+
+
+@app.get("/api/versions")
+def list_versions(name: str):
+    name = valid_name(name)
+    if not name:
+        return JSONResponse({"error": "名称不合法"}, status_code=400)
+    found = [(v, song_dir(name) / "versions" / f"{v}.json") for v in VERSIONS]
+    return {"versions": [{"version": v, "savedAt": int(p.stat().st_mtime * 1000)} for v, p in found if p.is_file()]}
+
+
+@app.post("/api/versions")
+async def change_version(req: Request):
+    """Keep or bring back the saved score around an Agent pass."""
+    d = await req.json()
+    name, version, action = valid_name(d.get("name")), d.get("version"), d.get("action")
+    if not name or version not in VERSIONS or action not in ("save", "restore"):
+        return JSONResponse({"error": "Invalid version request"}, status_code=400)
+    from scripts.omr_studio_import import atomic_write
+    current, kept = song_dir(name) / "annotated_grid.json", song_dir(name) / "versions" / f"{version}.json"
+    source, target = (current, kept) if action == "save" else (kept, current)
+    if not source.is_file():
+        return JSONResponse({"error": "请先保存曲谱 / Save the score first" if action == "save" else "没有这个版本 / No such version"},
+                            status_code=409 if action == "save" else 404)
+    target.parent.mkdir(exist_ok=True)
+    atomic_write(target, source.read_bytes())
+    return {"ok": True, "version": version}
+
+
+def _audio_review(value):
+    """Reports the user listened to and rejected, such as ``missing:Snare:7:9``. They are not raised again."""
+    if not isinstance(value, dict):
+        return {}
+    return {k: v for k, v in list(value.items())[:20000]
+            if v in ("kept", "agent") and isinstance(k, str) and re.fullmatch(r"(missing|extra):[A-Za-z0-9 -]{2,20}:\d{1,4}:\d{1,2}", k)}
+
+
+_LISTENER_LOCK = threading.Lock()
+
+
+def _listen_again(drums_wav):
+    """Strokes the ADTOF model hears in the drum stem, by family. It cannot tell crash from ride."""
+    import pretty_midi
+    from drummer_adt.transcribe_drums import transcribe_drum_stem
+    names = {35: "kick", 38: "snare", 47: "toms", 42: "hh"}
+    with tempfile.TemporaryDirectory(prefix="listen-") as td:
+        midi = Path(td) / "drums.mid"
+        transcribe_drum_stem(drums_wav, midi)
+        out = {}
+        for instrument in pretty_midi.PrettyMIDI(str(midi)).instruments:
+            for note in instrument.notes:
+                if note.pitch in names:
+                    out.setdefault(names[note.pitch], []).append(round(float(note.start), 4))
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def second_listener(name):
+    """Cached second opinion for a song, or None when the model or the stem is not available."""
+    wav = _drums_wav_path(name)
+    if wav is None:
+        return None
+    stamp = [wav.stat().st_size, wav.stat().st_mtime_ns]
+    cache = song_dir(name) / "listener.json"
+    with _LISTENER_LOCK:
+        try:
+            saved = json.loads(cache.read_text(encoding="utf-8"))
+            if saved["stamp"] == stamp:
+                return saved["heard"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        try:
+            heard = _listen_again(wav)
+        except Exception as exc:  # The comparison is complete without it.
+            _log_event("second-listener-unavailable", name=name, error=type(exc).__name__)
+            return None
+        from scripts.omr_studio_import import atomic_write, encoded
+        atomic_write(cache, encoded({"stamp": stamp, "heard": heard}))
+        return heard
+
+
+_LISTENING = {}
+
+
+def second_opinion(name, wait=8.0):
+    """``(heard, pending)``. Loading the model can take a minute in a new environment, so never wait for it."""
+    with LOCK:
+        job = _LISTENING.get(name)
+        if job is None:
+            job = _LISTENING[name] = {"done": threading.Event(), "heard": None}
+
+            def listen():
+                try:
+                    job["heard"] = second_listener(name)
+                finally:
+                    with LOCK:
+                        _LISTENING.pop(name, None)
+                    job["done"].set()
+            threading.Thread(target=listen, daemon=True).start()
+    finished = job["done"].wait(wait)
+    return (job["heard"], False) if finished else (None, True)
+
+
+def _section_marks(name):
+    doc = _stored_doc(name) or {}
+    try:
+        return _notation_data.normalize_section_marks(doc.get("sectionMarks"), int(doc.get("total") or 0))
+    except (TypeError, ValueError):
+        return {}
+
+
 def _normalize_groove_feel(value):
     if value is None or value == "":
         return "straight"
@@ -3500,7 +3665,7 @@ def _write_annotated(name, grid, total, bpm=None, offsetMs=None, ts=None, barBpm
                      bars=None, dynamics=None, subtitle=None, author=None,
                      score_title=None, system_breaks=None, groove_feel=None, meter=None, loop_range=None,
                      source_tempo=_UNSET_SOURCE_TEMPO, warnings=None, remove_drums_from_bgm=None,
-                     expert_decisions=None):
+                     expert_decisions=None, section_marks=None, layer_review=None, audio_review=None):
     from scripts.studio.meter import bar_widths, checked_meter, grid_stride
     # The meter decides the grid stride: `ts` alone still means an x/4 meter, so older clients
     # keep working, while `meter` carries the note value (6/8 stays 6/8).
@@ -3614,12 +3779,12 @@ def _write_annotated(name, grid, total, bpm=None, offsetMs=None, ts=None, barBpm
             if "cellTechniques" in b:
                 entry["cellTechniques"] = validate_local_techniques(b["cellTechniques"], grid, DRUMS,
                                                                     bi, cpb, width)
-            if b.get("sticking"):
+            # An empty map is a decision to clear, distinct from a client that does not know the field.
+            if isinstance(b.get("sticking"), dict):
                 valid_hands = validate_local_sticking(
                     b["sticking"], grid, DRUMS, bi, cpb, width, entry.get("cellTechniques")
                 )
-                if valid_hands:
-                    entry["sticking"] = valid_hands
+                entry["sticking"] = valid_hands
             if "rhythmBroken" in b:
                 entry["rhythmBroken"] = bool(b.get("rhythmBroken"))
             legacy = b.get("dynamics")
@@ -3632,6 +3797,16 @@ def _write_annotated(name, grid, total, bpm=None, offsetMs=None, ts=None, barBpm
         payload["dynamics"] = _normalize_dynamics(flat, total, cpb)
     if system_breaks:
         payload["systemBreaks"] = _normalize_system_breaks(system_breaks)
+    reviewed = _layer_review(layer_review if layer_review is not None else (_stored_doc(name) or {}).get("layerReview"))
+    if reviewed:
+        payload["layerReview"] = reviewed
+    judged = _audio_review(audio_review if audio_review is not None else (_stored_doc(name) or {}).get("audioReview"))
+    if judged:
+        payload["audioReview"] = judged
+    marks = _notation_data.normalize_section_marks(
+        section_marks if section_marks is not None else (_stored_doc(name) or {}).get("sectionMarks"), total)
+    if marks:
+        payload["sectionMarks"] = marks
     loop = checked_loop_range(loop_range, total)
     if loop:
         payload["loopRange"] = loop
@@ -3673,7 +3848,9 @@ async def save(req: Request):
                                groove_feel=d.get("grooveFeel"), meter=d.get("meter"), loop_range=d.get("loopRange"),
                                source_tempo=d.get("sourceTempo", _UNSET_SOURCE_TEMPO),
                                warnings=d.get("warnings"), expert_decisions=d.get("expertDecisions"),
-                               remove_drums_from_bgm=d.get("removeDrumsFromBgm"))
+                               remove_drums_from_bgm=d.get("removeDrumsFromBgm"),
+                               section_marks=d.get("sectionMarks"), layer_review=d.get("layerReview"),
+                               audio_review=d.get("audioReview"))
     except ValueError as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
     write_manifest(name, annotatedGrid=str(ann.relative_to(ROOT)), reviewStatus="in_review")
@@ -3695,7 +3872,9 @@ async def export(req: Request):
                                groove_feel=d.get("grooveFeel"), meter=d.get("meter"), loop_range=d.get("loopRange"),
                                source_tempo=d.get("sourceTempo", _UNSET_SOURCE_TEMPO),
                                warnings=d.get("warnings"), expert_decisions=d.get("expertDecisions"),
-                               remove_drums_from_bgm=d.get("removeDrumsFromBgm"))
+                               remove_drums_from_bgm=d.get("removeDrumsFromBgm"),
+                               section_marks=d.get("sectionMarks"), layer_review=d.get("layerReview"),
+                               audio_review=d.get("audioReview"))
         out, info = build_zip(name, grid, total,
                               bpm_override=d.get("bpm"), offset_override=d.get("offsetMs"),
                               bar_bpm=d.get("barBpm"),

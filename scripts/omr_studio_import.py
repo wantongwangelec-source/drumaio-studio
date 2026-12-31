@@ -166,7 +166,7 @@ def score_payload(studio, result, name, offset=0):
         # Drummer's rule: 1..16 beats and a power-of-two denominator (2, 4, 8, 16). 6/8 stays 6/8.
         signature = checked_meter(p["timeSignature"], "拍号 / time signature")
         if (type(total) is not int or not 1 <= total <= 256 or isinstance(bpm, bool)
-                or not math.isfinite(bpm) or not 20 <= bpm <= 300):
+                or not math.isfinite(bpm) or not 20 <= bpm <= 360):
             raise ValueError("小节数或速度不合法")
         meters = pattern_bar_meters(signature, total, p.get("barTimeSignatures"))
         from scripts.performance import validate_performance, has_advanced_performance
@@ -213,13 +213,14 @@ def score_payload(studio, result, name, offset=0):
             raise ValueError("文件中没有可导入的鼓轨")
         bar_bpm = {}
         for k, v in (p.get("barBpmOverrides") or {}).items():
-            if not str(k).isdigit() or not 0 <= int(k) < total or not math.isfinite(v) or not 20 <= v <= 300:
+            if not str(k).isdigit() or not 0 <= int(k) < total or not math.isfinite(v) or not 20 <= v <= 360:
                 raise ValueError("小节速度不合法")
             bar_bpm[str(int(k) + 1)] = studio._round_bpm(v)
         groove_feel = studio._normalize_groove_feel(p.get("grooveFeel"))
         from scripts.studio.source_tempo import checked_source_tempo
         source_tempo = checked_source_tempo(result.get("sourceTempo"), total)
         loop = studio.checked_loop_range(p.get("loopRange"), total)
+        from scripts.studio.notation_data import normalize_section_marks
         layout = (result.get("studio") or {}).get("score") or {}
         metadata = studio._normalize_score_metadata(layout.get("subtitle", ""),
                                                     layout.get("author", "Drumaio"),
@@ -236,6 +237,7 @@ def score_payload(studio, result, name, offset=0):
                 **metadata,
                 "systemBreaks": [bar for bar in studio._normalize_system_breaks(layout.get("systemBreaks"))
                                  if 1 <= bar <= total],
+                "sectionMarks": normalize_section_marks(layout.get("sectionMarks"), total),
                 "warnings": list(result.get("warnings") or (result.get("studio") or {}).get("warnings") or []) + (["高级演奏数据已保留；当前网格不显示或播放这些附加事件。Advanced performance retained; additional attacks are not rendered or played by this editor."] if has_advanced_performance(p.get("performance")) else [])}
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise ImportFailure("鼓谱数据不合法：" + str(exc)) from exc

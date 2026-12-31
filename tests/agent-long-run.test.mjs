@@ -1,0 +1,112 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { createAgentRuntime } = require('../desktop/agent-runtime.cjs');
+
+/** `reply(body, n)` returns an assistant message, or `{ status, error, headers }`. */
+async function run(reply, callTool = async () => ({ ok: true }), { onStart } = {}) {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const body = JSON.parse(raw);
+      requests.push(body);
+      const out = reply(body, requests.length);
+      res.writeHead(out.status || 200, { 'Content-Type': 'application/json', ...out.headers });
+      res.end(JSON.stringify(out.status ? { error: { message: out.error } } : { choices: [{ message: out }] }));
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const events = [];
+  const runtime = createAgentRuntime({
+    agentSettings: { readInternal: async () => ({ provider: 'openai-compatible', endpoint: `http://127.0.0.1:${server.address().port}/v1`, model: 'm', key: '', activeSkills: [] }) },
+    toolRegistry: { listTools: () => [{ name: 'check_score', description: '', inputSchema: {} }, { name: 'get_job_status', description: '', inputSchema: {} }], callTool },
+    emitEvent: (e) => { events.push(e); onStart?.(e, runtime); },
+    retryBaseMs: 1,
+  });
+  try {
+    const result = await runtime.sendMessage({ text: 'go', history: [] }).catch((error) => ({ error }));
+    return { requests, events, result };
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+  }
+}
+const call = (name, args = {}, id = 'c') => ({ role: 'assistant', content: '', tool_calls: [{ id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
+const say = (content) => ({ role: 'assistant', content });
+const text = (events) => events.filter((e) => e.type === 'assistant-message').at(-1)?.text;
+
+test('a long transcription is not cut off by a round limit', async () => {
+  const { requests, events } = await run((_b, n) => (n <= 60 ? call('check_score', { startBar: n }) : say('done')));
+  assert.equal(requests.length, 61);
+  assert.equal(text(events), 'done');
+});
+
+test('an unproductive loop gets a hint, then a written summary instead of an error', async () => {
+  const { requests, events } = await run((b) => (b.tool_choice !== 'none' ? call('check_score', { same: 1 }) : say('stuck on bar 4')));
+  assert.equal(text(events), 'stuck on bar 4');
+  assert.ok(requests.length < 15);
+  assert.ok(requests.some((r) => r.messages.some((m) => m.role === 'user' && /same result/i.test(String(m.content)))));
+  assert.equal(events.some((e) => e.type === 'error'), false);
+});
+
+test('waiting for a background job is not a loop', async () => {
+  const { events } = await run((_b, n) => (n <= 30 ? call('get_job_status', { name: 'x' }) : say('ready')), async () => ({ pct: 40 }));
+  assert.equal(text(events), 'ready');
+});
+
+const excerpt = async () => ({ __mcpContent: [{ type: 'text', text: 'clip' }, { type: 'audio', data: 'QUJD', mimeType: 'audio/mpeg' }] });
+const hasAudio = (b) => b.messages.some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === 'input_audio'));
+
+test('audio clips reach models that can hear them', async () => {
+  const { requests } = await run((_b, n) => (n === 1 ? call('check_score') : say('heard')), excerpt);
+  const block = requests[1].messages.at(-1).content.find((c) => c.type === 'input_audio');
+  assert.deepEqual(block.input_audio, { data: 'QUJD', format: 'mp3' });
+});
+
+test('a model without audio is told so once and keeps working', async () => {
+  let rejected = 0;
+  const { requests, events } = await run((b, n) => {
+    if (hasAudio(b)) { rejected++; return { status: 404, error: 'No endpoints found that support input audio' }; }
+    return n <= 5 ? call('check_score', { n }) : say('ok');
+  }, excerpt);
+  assert.equal(text(events), 'ok');
+  assert.equal(rejected, 1);
+  assert.match(JSON.stringify(requests.at(-1).messages), /cannot hear audio/);
+});
+
+test('temporary failures are retried and permanent ones are not', async () => {
+  const ok = await run((_b, n) => (n < 3 ? { status: n === 1 ? 429 : 503, error: 'busy' } : say('fine')));
+  assert.equal(text(ok.events), 'fine');
+  const bad = await run(() => ({ status: 401, error: 'bad key' }));
+  assert.equal(bad.requests.length, 1);
+  assert.ok(bad.events.some((e) => e.type === 'error' && /401/.test(e.error)));
+});
+
+test('a full context drops old tool output, keeps recent work and continues', async () => {
+  const big = 'x'.repeat(5000);
+  let refused = 0;
+  const { requests, events } = await run((b, n) => {
+    if (JSON.stringify(b.messages).length > 60000) { refused++; return { status: 400, error: 'maximum context length exceeded' }; }
+    return n <= 30 ? call('check_score', { n }) : say('finished');
+  }, async (_n, a) => ({ n: a.n, big }));
+  assert.equal(text(events), 'finished');
+  assert.ok(refused >= 1);
+  const last = requests.at(-1).messages;
+  assert.match(last.find((m) => m.role === 'tool').content, /omitted/);
+  assert.ok(last.filter((m) => m.role === 'tool').at(-1).content.includes(big));
+  assert.equal(last.find((m) => m.role === 'user').content, 'go');
+});
+
+test('stop ends a run that is waiting to retry', async () => {
+  const started = Date.now();
+  const { events } = await run(() => ({ status: 429, error: 'busy', headers: { 'Retry-After': '30' } }), undefined, {
+    onStart: (e, runtime) => { if (e.status === 'retrying') runtime.cancelRun(e.runId); },
+  });
+  assert.ok(Date.now() - started < 5000);
+  assert.ok(events.some((e) => e.type === 'done' || e.type === 'error'));
+});

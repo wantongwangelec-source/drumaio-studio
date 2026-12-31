@@ -32,6 +32,7 @@ function audioHarness() {
   const buffers: ReturnType<typeof source>[] = [];
   const oscillators: ReturnType<typeof source>[] = [];
   const gains: { gain: ReturnType<typeof audioParam>; connect: ReturnType<typeof vi.fn> }[] = [];
+  const filters: { type: string; frequency: ReturnType<typeof audioParam>; connect: ReturnType<typeof vi.fn> }[] = [];
   const frames: FrameRequestCallback[] = [];
   const intervals: Array<() => void> = [];
   class Audio {
@@ -57,6 +58,11 @@ function audioHarness() {
       gains.push(gain);
       return gain;
     }
+    createBiquadFilter() {
+      const node = { type: "", frequency: audioParam(), Q: audioParam(), connect: vi.fn((n) => n), disconnect: vi.fn() };
+      filters.push(node);
+      return node;
+    }
   }
   vi.stubGlobal("AudioContext", Audio);
   vi.spyOn(window, "requestAnimationFrame").mockImplementation(cb => frames.push(cb));
@@ -66,7 +72,7 @@ function audioHarness() {
   );
   vi.spyOn(window, "clearInterval").mockImplementation(() => {});
   return {
-    buffers, oscillators, gains, frames, intervals,
+    buffers, oscillators, gains, filters, frames, intervals,
     get clock() { return Audio.current; },
   };
 }
@@ -786,6 +792,113 @@ it("aligns odd-eighth (7/8) shuffle-8 playback timing and cursor to true 3.5 qua
     expect(times).toHaveLength(2);
     // 1/3 of a quarter note at 120 BPM = 1/6 second (~0.1667s), not skewed by 3+2/3 denominator
     expect(times[1] - times[0]).toBeCloseTo(1 / 6, 4);
+  } finally {
+    engine.stop();
+  }
+});
+
+
+it("filters only the backing track for focused listening and can return to full range while playing", async () => {
+  const audio = audioHarness();
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([1]))));
+  const engine = new WorkbenchAudioEngine();
+  engine.setListenFocus("kick");
+  try {
+    await engine.start(score({ hasAudio: true }), 0, 0, vi.fn());
+    expect(audio.filters.map((f) => [f.type, f.frequency.value])).toEqual([["highpass", 40], ["lowpass", 120]]);
+    expect(audio.gains[0].connect).toHaveBeenLastCalledWith(audio.filters[0]);
+    expect(audio.filters[1].connect).toHaveBeenLastCalledWith(audio.clock.destination);
+    engine.setListenFocus("cymbals");
+    expect(audio.filters.slice(2).map((f) => [f.type, f.frequency.value])).toEqual([["highpass", 6000]]);
+    engine.setListenFocus("");
+    expect(audio.gains[0].connect).toHaveBeenLastCalledWith(audio.clock.destination);
+  } finally {
+    engine.stop();
+  }
+});
+
+it("keeps the musical position when the tempo is edited during playback", async () => {
+  const audio = audioHarness();
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([1]))));
+  const engine = new WorkbenchAudioEngine();
+  const onTick = vi.fn();
+  const bars = [1, 2, 3].map((bar) => ({ bar, imgBar: 0 }));
+  const song = score({ total: 3, bars, grid: [Array<CellState>(48).fill(CELL_OFF)], hasAudio: true });
+  try {
+    await engine.start(song, 0, 0, onTick);
+    audio.clock.currentTime = 0.04 + 2.5; // Bar 2, beat 2
+    audio.frames.at(-1)!(0);
+    expect(onTick).toHaveBeenLastCalledWith({ playing: true, barIndex: 1, cellIndex: 4, auditionBar: null });
+    engine.setSong({ ...song, bpm: 60 });
+    audio.clock.currentTime += 1.01; // One slower beat
+    audio.frames.at(-1)!(0);
+    expect(onTick).toHaveBeenLastCalledWith({ playing: true, barIndex: 1, cellIndex: 8, auditionBar: null });
+    // The backing restarts where the new timeline places this beat: 4 s + 1 beat.
+    expect(audio.buffers.length).toBeGreaterThanOrEqual(1);
+  } finally {
+    engine.stop();
+  }
+});
+
+it("stops instead of looping bars that no longer exist", async () => {
+  const audio = audioHarness();
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([1]))));
+  const engine = new WorkbenchAudioEngine();
+  const onTick = vi.fn();
+  const bars = [1, 2].map((bar) => ({ bar, imgBar: 0 }));
+  await engine.start(score({ total: 2, bars, grid: [Array<CellState>(32).fill(CELL_OFF)] }), 1, 0, onTick, 1);
+  engine.setSong(score());
+  expect(onTick).toHaveBeenLastCalledWith({ playing: false, barIndex: 0, cellIndex: 0, auditionBar: null });
+  expect(audio.frames.length).toBeGreaterThan(0);
+});
+
+it("loops one beat, keeps the other beats silent and restarts the backing at that beat", async () => {
+  const audio = audioHarness();
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([1]))));
+  const engine = new WorkbenchAudioEngine();
+  const trigger = vi.spyOn(engine as unknown as { triggerDrum(...a: unknown[]): void }, "triggerDrum").mockImplementation(() => {});
+  const row = Array<CellState>(16).fill(CELL_NORMAL);
+  const onTick = vi.fn();
+  try {
+    await engine.start(score({ grid: [row], hasAudio: true }), 0, 0, onTick, 0, { loopCells: [4, 4] });
+    expect(audio.buffers[0].start.mock.calls[0][1]).toBeCloseTo(0.5);
+    for (const t of [0.1, 0.2, 0.3, 0.4, 0.5]) { audio.clock.currentTime = t; audio.intervals.at(-1)!(); }
+    expect(trigger).toHaveBeenCalledTimes(4);
+    audio.clock.currentTime = 0.55;
+    audio.frames.at(-1)!(0);
+    expect(onTick).toHaveBeenLastCalledWith({ playing: true, barIndex: 0, cellIndex: 4, auditionBar: 0 });
+    expect(audio.buffers.at(-1)!.start.mock.calls[0][1]).toBeCloseTo(0.5);
+  } finally {
+    engine.stop();
+  }
+});
+
+it("plays only the strokes a layer filter accepts", async () => {
+  audioHarness();
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([1]))));
+  const engine = new WorkbenchAudioEngine();
+  const trigger = vi.spyOn(engine as unknown as { triggerDrum(...a: unknown[]): void }, "triggerDrum").mockImplementation(() => {});
+  engine.setStrokeFilter((drum) => drum === "Kick");
+  const row = [CELL_NORMAL, ...Array<CellState>(15).fill(CELL_OFF)] as CellState[];
+  try {
+    await engine.start(score({ drums: ["Kick", "Snare"], grid: [row, row] }), 0, 0, vi.fn());
+    expect(trigger.mock.calls.map((c) => c[1])).toEqual(["Kick"]);
+  } finally {
+    engine.stop();
+  }
+});
+
+it("plays only the recording or only the chart when comparing by ear", async () => {
+  const audio = audioHarness();
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([1]))));
+  const engine = new WorkbenchAudioEngine();
+  const trigger = vi.spyOn(engine as unknown as { triggerDrum(...a: unknown[]): void }, "triggerDrum").mockImplementation(() => {});
+  const song = score({ grid: [[CELL_NORMAL, ...Array<CellState>(15).fill(CELL_OFF)]], hasAudio: true });
+  try {
+    await engine.start(song, 0, 0, vi.fn(), 0, { loopCells: [0, 4], only: "recording" });
+    expect([audio.buffers.length, trigger.mock.calls.length]).toEqual([1, 0]);
+    await engine.start(song, 0, 0, vi.fn(), 0, { loopCells: [0, 4], only: "score" });
+    expect([audio.buffers.length, trigger.mock.calls.length]).toEqual([1, 1]);
   } finally {
     engine.stop();
   }

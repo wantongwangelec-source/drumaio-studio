@@ -1326,3 +1326,29 @@ describe("AgentDock", () => {
     expect(screen.queryByText("late stale response")).not.toBeInTheDocument();
   });
 });
+
+describe("Work started from the workbench", () => {
+  const task = { id: "arrange-1", level: "arrange" as const, song: "S", text: "Do level 2" };
+
+  it("sends a task once in a fresh context and reports how it ended", async () => {
+    const { bridge } = createMockBridge();
+    const onTaskStart = vi.fn(), onTaskEnd = vi.fn();
+    const settings = await bridge.readAgentSettings!();
+    const view = render(<AgentDock lang="en" bridge={bridge} externalSettings={null} task={task} onTaskStart={onTaskStart} onTaskEnd={onTaskEnd} />);
+    await act(async () => {});
+    expect(bridge.sendAgentMessage).not.toHaveBeenCalled(); // The stored provider is not known yet.
+    view.rerender(<AgentDock lang="en" bridge={bridge} externalSettings={settings} task={task} onTaskStart={onTaskStart} onTaskEnd={onTaskEnd} />);
+    await waitFor(() => expect(onTaskEnd).toHaveBeenCalledWith(task, true));
+    expect(bridge.sendAgentMessage).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(bridge.sendAgentMessage!).mock.calls[0][0]).toMatchObject({ text: "Do level 2", history: [] });
+  });
+
+  it("explains why external MCP mode cannot run a level", async () => {
+    const { bridge } = createMockBridge({ settings: { provider: "external-mcp" } });
+    const onTaskEnd = vi.fn();
+    render(<AgentDock lang="en" bridge={bridge} externalSettings={await bridge.readAgentSettings!()} task={task} onTaskEnd={onTaskEnd} />);
+    await waitFor(() => expect(onTaskEnd).toHaveBeenCalledWith(task, false));
+    expect(screen.getByText(/External MCP mode cannot start work here/)).toBeTruthy();
+    expect(bridge.sendAgentMessage).not.toHaveBeenCalled();
+  });
+});

@@ -204,24 +204,32 @@ def _cmd_parse_score(work_dir: Path) -> dict[str, Any]:
 
 
 def _cmd_run_adt(work_dir: Path) -> dict[str, Any]:
-    """Run local ADT draft only if drummer_adt sidecar is directly importable."""
-    try:
-        from drummer_adt.pipeline import transcribe_file  # type: ignore
-    except ImportError:
-        return {
-            'ok': False,
-            'error': 'Local ADT pipeline is not available in this subprocess environment; return {"action":"delegate_local_adt","reason":"..."} to let Drumaio run local ADT directly.',
-        }
-    src_path, filename = _find_source(work_dir)
-    audio_path = _resolve_inside(work_dir, 'audio.mp3')
-    target = audio_path if audio_path.is_file() else src_path
-    out_path = _resolve_inside(work_dir, 'adt_draft.json')
-    try:
-        res = transcribe_file(str(target))
-        out_path.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding='utf-8')
-        return {'ok': True, 'path': str(out_path), 'source': filename}
-    except Exception as exc:
-        return {'ok': False, 'error': str(exc)}
+    """Run the bundled ADT pipeline inside the work directory. Its output is a draft for review."""
+    from contextlib import redirect_stdout
+
+    # The pipeline logs to stdout, which this helper reserves for one JSON reply.
+    with redirect_stdout(sys.stderr):
+        from scripts import omr_studio as studio
+        try:
+            from drummer_adt.pipeline import run_pipeline
+        except ImportError as exc:
+            return {
+                'ok': False,
+                'error': f'Local ADT dependencies are not installed ({exc}); return {{"action":"delegate_local_adt","reason":"..."}} to let Drumaio run local ADT directly.',
+            }
+        src_path, filename = _find_source(work_dir)
+        audio_path = _resolve_inside(work_dir, 'audio.mp3')
+        target = audio_path if audio_path.is_file() else src_path
+        out_path = _resolve_inside(work_dir, 'adt_draft.json')
+        try:
+            res = run_pipeline(target, _resolve_inside(work_dir, 'adt/grid.json'), skip_separation=True,
+                               transcriber=studio._default_adt_transcriber(), workdir=_resolve_inside(work_dir, 'adt'))
+            out_path.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding='utf-8')
+        except Exception as exc:
+            return {'ok': False, 'error': str(exc)}
+    pattern = res.get('pattern') or {}
+    return {'ok': True, 'path': str(out_path), 'source': filename,
+            'bars': pattern.get('bars'), 'bpm': pattern.get('bpm')}
 
 
 def _cmd_validate_candidate(work_dir: Path, target_file: str) -> dict[str, Any]:
@@ -251,6 +259,7 @@ def _cmd_validate_candidate(work_dir: Path, target_file: str) -> dict[str, Any]:
         'bpm': pat['bpm'],
         'events': len(finalized['events']),
         'warnings': finalized['warnings'],
+        'playability': [f for f in desktop_api._candidate_check(finalized)['findings'] if f['severity'] != 'info'][:40],
     }
 
 

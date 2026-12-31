@@ -4150,6 +4150,57 @@ describe("Marquee & selection blank-area dismiss", () => {
     expect(cssRule(".wb-right-pane")).toMatch(/max-width:\s*min\(720px,\s*60vw\)/);
   });
 
+  it("opens the score check, and refuses a second tuplet in the same time range that could not be saved", async () => {
+    localStorage.clear();
+    localStorage.setItem("drumaio.onboardingCompleted", "1");
+    localStorage.setItem("drumaio.language", "en");
+    const fixture = makeSongFixture();
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    const checks: Array<{ song: { drums: string[]; bars: Array<{ tuplets?: unknown[] }> } }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith("/api/videos")) return json({ videos: [{ name: fixture.name, bars: 2, annotated: true }] });
+      if (url.startsWith("/api/song")) return json(fixture);
+      if (url === "/api/score-tools/check") {
+        checks.push(JSON.parse(String(init?.body)));
+        return json({ ok: true, summary: { error: 0, warning: 0, info: 0 }, findings: [], truncated: false,
+          structure: { sections: [], fills: [] }, kit: { pieces: {}, toms: 0 }, layers: {} });
+      }
+      return json({ ok: true });
+    }));
+    const { container } = render(<App />);
+    await waitFor(() => expect(container.querySelector(".wb-song-item")).toBeInTheDocument());
+    fireEvent.click(container.querySelector(".wb-song-item")!);
+    await waitFor(() => expect(container.querySelectorAll(".grid-cell").length).toBeGreaterThan(0));
+    fireEvent.click(container.querySelector("#scoreCheckBtn")!);
+    await waitFor(() => expect(container.querySelector("#scoreCheckSummary")).toHaveTextContent("No limb conflicts found"));
+    expect(checks[0].song.drums).toEqual(fixture.drums);
+
+    const selectAndConvert = async () => {
+      for (let i = 0; i < 3; i++) fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+      const bar = await waitFor(() => {
+        const el = container.querySelector("#marqueeActionBar");
+        expect(el).toBeInTheDocument();
+        return el!;
+      });
+      fireEvent.click(bar.querySelector('[data-action="tuplet3"]')!);
+    };
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    await selectAndConvert();
+    await waitFor(() => expect(container.querySelectorAll(".tuplet-row-overlay .tuplet-slot")).toHaveLength(3));
+    // The panel follows the unsaved edit.
+    await waitFor(() => expect(checks.at(-1)!.song.bars[0].tuplets).toHaveLength(1));
+    fireEvent.pointerDown(container.querySelector(".wb-main")!);
+    await waitFor(() => expect(container.querySelector("#marqueeActionBar")).not.toBeInTheDocument());
+
+    // The blank click cleared the selection: the first arrow selects the snare cell, the second moves to the kick.
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    await selectAndConvert();
+    await waitFor(() => expect(container.querySelector("#workbenchStatusBar")).toHaveTextContent("Only one tuplet fits a time range"));
+    expect(container.querySelectorAll(".tuplet-row-overlay .tuplet-slot")).toHaveLength(3);
+  });
+
   it("supports right-click context menu, Shift/drag re-selection, flam/sticking edits, and direct cancellation on tuplet cells", async () => {
     localStorage.clear();
     localStorage.setItem("drumaio.onboardingCompleted", "1");

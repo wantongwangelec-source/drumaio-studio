@@ -45,6 +45,7 @@ function makeSong(): SongPayload {
     ],
     dynamics: [{ start: 4, len: 8, mode: "cresc" }],
     systemBreaks: [2],
+    sectionMarks: { "1": "Intro", "2": "A" },
     loopRange: [0, 1],
     hasAudio: true,
     hasVideo: false,
@@ -96,6 +97,7 @@ describe("barlineShift", () => {
     expect(shifted.barBpm).toEqual({ "2": 102 });
     expect(shifted.sourceTempo?.barBpmOverrides).toEqual({ 2: 102 });
     expect(shifted.systemBreaks).toEqual([3]);
+    expect(shifted.sectionMarks).toEqual({ "2": "Intro", "3": "A" });
     expect(shifted.loopRange).toEqual([1, 2]);
   });
 

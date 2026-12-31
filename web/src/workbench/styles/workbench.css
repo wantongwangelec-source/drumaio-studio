@@ -6690,3 +6690,204 @@ button.wb-brand-title:hover:not(:disabled) {
   font-size: 12px;
   color: #566981;
 }
+
+/* Score check: docked beside the score so each finding can be judged against its bar. */
+.wb-score-check {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 340px;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--ui-border-subtle);
+  background: var(--ui-surface-canvas);
+  color: var(--color-text);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-score-check > header,
+.wb-score-check-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.wb-score-check > header {
+  justify-content: space-between;
+  height: 40px;
+  padding: 0 8px 0 14px;
+  border-bottom: 1px solid var(--ui-border-subtle);
+}
+
+.wb-score-check .ui-tabs-panel {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  padding: 8px 12px 16px;
+}
+
+.wb-score-check .ui-tabs-panel[hidden] {
+  display: none;
+}
+
+.wb-score-check-row {
+  flex-wrap: wrap;
+}
+
+.wb-score-check-row > output {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wb-score-check-row input[type="number"] {
+  width: 64px;
+}
+
+.wb-score-check h4 {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+}
+
+.wb-score-check p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.wb-score-check small {
+  color: var(--color-text-secondary);
+}
+
+.wb-score-check-list {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wb-score-check-list > li {
+  display: grid;
+  gap: 4px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--ui-border-subtle);
+}
+
+.wb-score-check-list em {
+  margin-left: auto;
+  font-style: normal;
+  color: var(--color-text-secondary);
+}
+
+.wb-score-check-list [data-severity="error"] em,
+.wb-score-check [role="alert"] {
+  color: var(--color-danger);
+}
+
+.wb-score-check-error {
+  padding: 8px 12px 0;
+}
+
+.wb-score-check-bars {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 0;
+}
+
+.wb-score-check summary {
+  cursor: pointer;
+}
+
+.wb-section-mark {
+  max-width: 96px;
+  padding: 0 5px;
+  overflow: hidden;
+  border: 1px solid currentColor;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 1100px) {
+  .wb-score-check {
+    flex-basis: 290px;
+  }
+}
+
+.wb-score-check .ui-tabs-list {
+  grid-template-columns: repeat(5, 1fr);
+}
+
+.wb-score-check details {
+  display: grid;
+  gap: 8px;
+}
+
+.wb-score-check details > * + * {
+  margin-top: 8px;
+}
+
+.wb-layer-done {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+}
+
+.wb-spectrogram {
+  display: block;
+  width: 100%;
+  min-height: 150px;
+  object-fit: fill;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: 6px;
+}
+
+.wb-spectrogram-open {
+  display: block;
+  width: 100%;
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+
+.wb-review-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: 8px;
+  background: var(--ui-surface-elevated);
+}
+
+.wb-review-card em {
+  margin-left: auto;
+  font-style: normal;
+  color: var(--color-text-secondary);
+}
+
+.wb-levels {
+  display: grid;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--ui-border-subtle);
+}
+
+.wb-levels b {
+  color: var(--color-text-secondary);
+}
+
+.wb-levels .wb-score-check-row > strong + button {
+  margin-left: auto;
+}
+
+.wb-levels small {
+  display: block;
+  padding-left: 15px;
+}

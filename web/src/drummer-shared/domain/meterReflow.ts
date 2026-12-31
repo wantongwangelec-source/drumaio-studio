@@ -39,6 +39,8 @@ export interface MeteredScore<Bar extends ReflowBar = ReflowBar> {
   bars: Bar[];
   dynamics: PatternDynamics[];
   systemBreaks: number[];
+  sectionMarks?: Record<string, string>;
+  audioReview?: Record<string, "kept" | "agent">;
   loopRange?: LoopRange;
   sourceTempo?: SourceTempo;
 }
@@ -156,20 +158,29 @@ function reflow<Bar extends ReflowBar, T extends MeteredScore<Bar>>(
     return [{ ...entry, start, len: end - start }];
   });
 
-  // A system break is a 1-based bar number meaning "break after this bar". It follows the END of
-  // its old bar: whichever new bar holds that bar's last column is where the break lands.
+  // System breaks and rehearsal marks are 1-based bars that OPEN a system or section. Each follows
+  // the first column of its old bar.
+  const openingBar = (oldBar: number) => barAt(newBars, oldStarts[oldBar]) + 1;
   const systemBreaks = [
     ...new Set(
       before.systemBreaks.flatMap((oneBased) => {
         const oldBar = oneBased - 1;
         if (!Number.isInteger(oneBased) || oldBar < 0 || oldBar >= before.total) return [];
-        return [barAt(newBars, oldStarts[oldBar + 1] - 1) + 1];
+        return [openingBar(oldBar)];
       }),
     ),
   ].sort((a, b) => a - b);
 
+  const sectionMarks: Record<string, string> = {};
+  for (const [key, text] of Object.entries(before.sectionMarks ?? {})) {
+    const oldBar = Number(key) - 1;
+    if (Number.isInteger(oldBar) && oldBar >= 0 && oldBar < before.total) sectionMarks[String(openingBar(oldBar))] ??= text;
+  }
+
   return {
     ...before,
+    ...(before.sectionMarks ? { sectionMarks } : {}),
+    ...(before.audioReview ? { audioReview: {} } : {}), // Positions are not comparable across meters.
     grid,
     total: newBars.length,
     ts: signature[0],

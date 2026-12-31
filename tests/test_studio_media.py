@@ -1137,9 +1137,7 @@ def test_song_media_inventory_bar_images_and_excerpt_endpoints(media, monkeypatc
     name = "MediaCheck"
     sdir = studio.song_dir(name)
     bars_dir = sdir / "bars"
-    stems_dir = sdir / "stems"
     bars_dir.mkdir(parents=True, exist_ok=True)
-    stems_dir.mkdir(parents=True, exist_ok=True)
 
     # Write a synthetic bar001.png (mapped from 1-based bar 1 via imgBar=1)
     bar_img = np.full((180, 1400, 3), 255, dtype=np.uint8)
@@ -1151,13 +1149,13 @@ def test_song_media_inventory_bar_images_and_excerpt_endpoints(media, monkeypatc
     # Write synthetic video/audio/stem placeholders
     studio.root_video(name).write_bytes(b"fake-mp4")
     studio.audio_mp3(name).write_bytes(b"fake-mp3")
-    (stems_dir / "drums.wav").write_bytes(b"fake-wav")
+    (sdir / "drums.wav").write_bytes(b"fake-wav")
 
-    # Write omr_grid.json with 2 bars (bar 1 has imgBar=1, bar 2 has no image)
+    # Write a saved grid with 2 bars (bar 1 has imgBar=1, bar 2 has no image)
     grid = [[0] * 32 for _ in studio.DRUMS]
     snare_idx = studio.DRUMS.index("Snare")
     grid[snare_idx][4] = 1
-    (sdir / "omr_grid.json").write_text(
+    (sdir / "annotated_grid.json").write_text(
         json.dumps(
             {
                 "name": name,
@@ -1166,12 +1164,12 @@ def test_song_media_inventory_bar_images_and_excerpt_endpoints(media, monkeypatc
                 "cellsPerBar": 16,
                 "bpm": 120,
                 "ts": 4,
-                "meter": [4, 4],
+                "timeSignature": [4, 4],
                 "offsetMs": 0,
                 "grid": grid,
                 "bars": [
                     {"bar": 1, "imgBar": 1, "img": True, "mr": 0, "ins": False, "tuplets": []},
-                    {"bar": 2, "imgBar": 0, "img": False, "mr": 0, "ins": False, "tuplets": []},
+                    {"bar": 2, "imgBar": 0, "img": False, "mr": 0, "ins": True, "tuplets": []},
                 ],
             }
         ),

@@ -85,6 +85,8 @@ export interface ScoreMeasure {
   dynamics?: NotationDynamic[];
   width: number;
   bpmChange?: number;
+  /** Rehearsal mark engraved in a box above the start of the bar. */
+  sectionMark?: string;
   showTimeSignature: boolean;
   isLastBar: boolean;
 }
@@ -1150,7 +1152,7 @@ export function renderScoreSystem(
   let x = SCORE_SYSTEM_INSET;
   let maxStaffBottom = 0;
   let systemUpperTop = Infinity;
-  const bpmLabels: Array<{ group: SVGGElement; x: number; bpm: number }> = [];
+  const bpmLabels: Array<{ group: SVGGElement; x: number; bpm?: number; mark?: string }> = [];
   const barStickingRows: Array<{ group: SVGGElement; columns: StickingColumnEntry[] }> = [];
   const metrics = measures.map((bar, index) => {
     const group: SVGGElement = ctx.openGroup("score-measure");
@@ -1184,8 +1186,11 @@ export function renderScoreSystem(
       number.setAttribute("fill", multi ? "#5c5952" : "#4a4842");
     }
     systemUpperTop = Math.min(systemUpperTop, measureUpperVisualTop(group, staffTopY));
+    if (bar.sectionMark) bpmLabels.push({ group, x: index === 0 ? SCORE_SYSTEM_INSET - 30 : x + 4, mark: bar.sectionMark });
     if (bar.bpmChange) {
-      const bpmX = index === 0 ? SCORE_SYSTEM_INSET : (multi ? x + 40 : x + 8);
+      const markWidth = bar.sectionMark ? sectionMarkWidth(bar.sectionMark) + 8 : 0;
+      const bpmX = Math.max(index === 0 ? SCORE_SYSTEM_INSET : (multi ? x + 40 : x + 8),
+        bar.sectionMark ? (index === 0 ? SCORE_SYSTEM_INSET - 30 : x + 4) + markWidth : 0);
       bpmLabels.push({ group, x: bpmX, bpm: bar.bpmChange });
     }
     ctx.closeGroup();
@@ -1202,6 +1207,10 @@ export function renderScoreSystem(
     const safeTop = Number.isFinite(systemUpperTop) ? systemUpperTop - 8 : SCORE_BPM_LABEL_Y;
     const bpmY = Math.min(SCORE_BPM_LABEL_Y, safeTop, bounds.top < 0 ? bounds.top - 4 : SCORE_BPM_LABEL_Y);
     for (const entry of bpmLabels) {
+      if (entry.mark) {
+        drawSectionMark(entry.group, entry.mark, entry.x, bpmY);
+        continue;
+      }
       const bpmLabel = addScoreLabel(entry.group, `♩ = ${entry.bpm}`, entry.x, bpmY, "vf-bpm-change");
       bpmLabel.setAttribute("data-y", bpmY.toFixed(2));
     }
@@ -1271,6 +1280,27 @@ function addScoreLabel(group: SVGElement, label: string, x: number, y: number, c
   text.textContent = label;
   group.appendChild(text);
   return text;
+}
+
+/** Wide scripts take about one em per character. Used to size the box without measuring text. */
+function sectionMarkWidth(text: string) {
+  return 10 + [...text].reduce((w, ch) => w + (ch.charCodeAt(0) > 0x2e7f ? 11 : 7.5), 0);
+}
+
+function drawSectionMark(group: SVGElement, text: string, x: number, y: number) {
+  const box = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+  box.setAttribute("class", "vf-section-mark-box");
+  box.setAttribute("x", String(x));
+  box.setAttribute("y", String(y - 10.5));
+  box.setAttribute("width", String(sectionMarkWidth(text)));
+  box.setAttribute("height", "14");
+  box.setAttribute("fill", "#ffffff");
+  box.setAttribute("stroke", "#1f1e1b");
+  box.setAttribute("stroke-width", "1.1");
+  group.appendChild(box);
+  const label = addScoreLabel(group, text, x + 5, y, "vf-section-mark");
+  label.setAttribute("font-weight", "700");
+  label.setAttribute("data-y", y.toFixed(2));
 }
 
 export function renderScoreLegend(container: HTMLElement, entries: ScoreLegendEntry[], width: number, height: number) {

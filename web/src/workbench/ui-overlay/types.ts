@@ -281,6 +281,10 @@ export interface WorkbenchCommand {
   requestId: string;
   type:
     | "get_workbench_state"
+    | "get_live_song"
+    | "score_tool"
+    | "review_layers"
+    | "judge_strokes"
     | "open_song"
     | "edit_cells"
     | "copy_bars"
@@ -337,6 +341,21 @@ export interface WorkbenchCommand {
   author?: string;
   systemBreaks?: number[];
   toggleSystemBreakBar?: number;
+  sectionMarks?: Record<string, string>;
+  applyFixes?: string[];
+  apply?: boolean;
+  endBar?: number;
+  options?: string[];
+  applySections?: boolean;
+  stem?: string;
+  player?: Partial<import("../editor/player").Player>;
+  show?: string;
+  solo?: boolean;
+  done?: string[];
+  reopen?: string[];
+  items?: Array<{ kind: "missing" | "extra"; drum: string; bar: number; cell: number }>;
+  auditionBeat?: number;
+  listenFocus?: string;
   sourceTempo?: { bpm: number; barBpmOverrides?: Record<string, number> } | null;
   trimToDrums?: boolean;
   cellIndex?: number;

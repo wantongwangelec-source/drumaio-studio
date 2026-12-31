@@ -12,7 +12,7 @@ import {
 } from "../../drummer-shared/types/pattern";
 import { barSteps, validMeter } from "../../drummer-shared/domain/meter";
 import { reflowSongMeter, setBarMeter } from "../../drummer-shared/domain/meterReflow";
-import { drumTechniques, techniqueKey, type DrumTechnique } from "../../drummer-shared/domain/techniques";
+import { drumTechniques, parseTechniqueKey, techniqueKey, type DrumTechnique } from "../../drummer-shared/domain/techniques";
 import {
   canHaveSticking,
   clearBarStickingAt,
@@ -23,7 +23,6 @@ import {
 } from "../../drummer-shared/domain/sticking";
 import { sanitizeDrumMix, type DrumMixMap } from "../../drummer-shared/domain/drumMix";
 import {
-  cleanTupletGrace,
   findCoveringTuplet,
   hasLossyTupletSourceStates,
   migrateRangeGridToTuplet,
@@ -35,6 +34,13 @@ import type { SongPayload } from "../api/client";
 import type { PlaybackState, PracticeOptions } from "../audio/engine";
 import { cloneTuplets, deleteBarAt, insertBarAfter, insertBarAt } from "../editor/history";
 import type { Lang } from "../i18n";
+import { keepAsWritten, reviewKey } from "../editor/audioReview";
+import {
+  applyScoreEdits, applySections, type AudioCheckResult, type AudioStroke, type ScoreCheckResult, type ScoreToolAction, type SimplifyResult, type StickingResult,
+} from "../editor/scoreTools";
+import { isLayer, layerStatus, markLayer, type Layer } from "../editor/layers";
+import type { Player } from "../editor/player";
+import type { ListenFocus } from "../audio/engine";
 import type { WorkbenchCommand } from "../ui-overlay/types";
 
 export interface WorkbenchViewSnapshot {
@@ -77,7 +83,7 @@ export interface WorkbenchCommandContext {
     barIndex?: number,
     cellIndex?: number,
   ) => void | Promise<void>;
-  auditionBar?: (barIndex: number) => void | Promise<void>;
+  auditionBar?: (barIndex: number, loopCells?: [number, number]) => void | Promise<void>;
   setPlaybackSettings?: (patch: { playRate?: number; drumVolume?: number; backingVolume?: number }) => void;
   updatePractice?: (patch: PracticeOptions, reset?: boolean) => void;
   configureDrumKit?: (patch: {
@@ -103,6 +109,13 @@ export interface WorkbenchCommandContext {
     goHome?: boolean;
     openModal?: string | null;
   }) => void;
+  /** Switch the backing to a separated stem ("" is the full mix). Throws when it is not separated yet. */
+  selectBackingStem?: (stem: string) => Promise<void>;
+  setListenFocus?: (focus: ListenFocus) => void;
+  setLayerView?: (layer: Layer | "", solo: boolean) => void;
+  scoreTool?: (action: ScoreToolAction, song: SongPayload, options: {
+    startBar?: number; endBar?: number; options?: string[]; stem?: string; lang?: string; player?: Partial<Player>;
+  }) => Promise<unknown>;
   persistCurrentSong: () => Promise<boolean>;
   undo: () => void;
   redo: () => void;
@@ -121,6 +134,47 @@ function assertValidBarIndex(barIndex: unknown, total: number, label = "barIndex
     throw new Error(`Invalid ${label}: ${String(barIndex)} (expected 0..${total - 1})`);
   }
   return barIndex;
+}
+
+/** The separator produces the drum split and six kit parts, nothing else. */
+const BACKING_STEMS = ["", "no_drums", "drums", "kick", "snare", "toms", "hh", "ride", "crash"];
+const LISTEN_FOCUS = ["", "kick", "snare", "toms", "cymbals"];
+
+type TupletHitInput = NonNullable<WorkbenchCommand["hits"]>[number];
+
+function toTupletHit(raw: TupletHitInput, count: number, drums: string[], rows?: string[]) {
+  const slot = Number(raw?.slot);
+  if (!Number.isInteger(slot) || slot < 0 || slot >= count) {
+    throw new Error(`Invalid tuplet slot ${String(raw?.slot)} (expected 0..${count - 1})`);
+  }
+  const entries = Object.entries(raw.drums ?? {});
+  if (!entries.length) throw new Error(`Tuplet slot ${slot} has no drum`);
+  for (const [drum, kind] of entries) {
+    if (!drums.includes(drum)) throw new Error(`Unknown drum '${drum}' in tuplet slot ${slot}`);
+    if (rows && !rows.includes(drum)) throw new Error(`Drum '${drum}' is outside the tuplet rows ${rows.join(", ")}`);
+    if (kind !== 1 && kind !== 2 && kind !== 3) throw new Error(`Invalid hit ${String(kind)} for ${drum} (expected 1, 2 or 3)`);
+  }
+  const grace = raw.graceDrums ?? [];
+  const badGrace = grace.find((drum) => raw.drums[drum] !== 1);
+  if (badGrace) throw new Error(`A tuplet flam needs a normal hit on '${badGrace}'`);
+  const sticking: Record<string, Hand> = {};
+  if (isValidHand(raw.sticking)) {
+    const drum = entries.map(([name]) => name).find((name) => canHaveSticking(name));
+    if (drum) sticking[drum] = raw.sticking;
+  } else {
+    for (const [drum, hand] of Object.entries(raw.sticking ?? {})) {
+      if (!(drum in raw.drums) || !canHaveSticking(drum) || !isValidHand(hand)) {
+        throw new Error(`Invalid sticking '${String(hand)}' for '${drum}' in tuplet slot ${slot}`);
+      }
+      sticking[drum] = hand;
+    }
+  }
+  return {
+    slot,
+    drums: { ...raw.drums } as Record<string, TupletHitKind>,
+    ...(grace.length ? { graceDrums: [...new Set(grace)] } : {}),
+    ...(Object.keys(sticking).length ? { sticking } : {}),
+  };
 }
 
 function normalizeDynamicsMode(raw: unknown): DynamicsMode | null {
@@ -166,6 +220,7 @@ export async function executeWorkbenchCommand(
               bars: song.bars,
               dynamics: song.dynamics,
               systemBreaks: song.systemBreaks,
+              sectionMarks: song.sectionMarks ?? {},
               loopRange: song.loopRange ?? null,
               sourceTempo: song.sourceTempo ?? null,
               scoreTitle: song.scoreTitle,
@@ -203,8 +258,115 @@ export async function executeWorkbenchCommand(
       if (typeof cmd.name !== "string" || cmd.name.trim() === "") {
         throw new Error("open_song requires a non-empty song name");
       }
-      await ctx.loadSongByName(cmd.name);
-      return { ok: true, name: ctx.getSong()?.name ?? cmd.name };
+      const wanted = cmd.name.trim();
+      await ctx.loadSongByName(wanted);
+      const opened = ctx.getSong()?.name;
+      if (opened !== wanted) {
+        throw new Error(`'${wanted}' was not opened (cancelled or failed to load); the editor still shows ${opened ? `'${opened}'` : "no song"}`);
+      }
+      return { ok: true, name: opened };
+    }
+
+    case "get_live_song": {
+      return { ...assertSongLoaded(ctx), dirty: ctx.getDirty(), live: true };
+    }
+
+    case "review_layers": {
+      assertSongLoaded(ctx);
+      const { show, done, reopen } = cmd;
+      for (const id of [...(done ?? []), ...(reopen ?? []), ...(show ? [show] : [])]) {
+        if (!isLayer(id)) throw new Error(`Unknown layer '${String(id)}' (expected skeleton, timeline, fills, ornaments or dynamics)`);
+      }
+      if (done?.length || reopen?.length) {
+        ctx.mutateSong((prev) => {
+          const closed = (done ?? []).reduce((s, id) => markLayer(s, id as Layer, true), prev);
+          return (reopen ?? []).reduce((s, id) => markLayer(s, id as Layer, false), closed);
+        }, true);
+      }
+      if (show !== undefined) ctx.setLayerView?.(show as Layer | "", cmd.solo === true);
+      return { ok: true, layers: layerStatus(assertSongLoaded(ctx)), ...(show !== undefined ? { showing: show, solo: cmd.solo === true } : {}) };
+    }
+
+    case "judge_strokes": {
+      const song = assertSongLoaded(ctx);
+      const items = cmd.items ?? [];
+      if (!items.length) throw new Error("judge_strokes requires items");
+      for (const item of items) {
+        const bar = assertValidBarIndex(item.bar - 1, song.total, "bar - 1");
+        const row = song.drums.indexOf(item.drum);
+        if (row < 0) throw new Error(`Unknown drum '${item.drum}'`);
+        if (!Number.isInteger(item.cell) || item.cell < 0 || item.cell >= barSteps(song, bar)) throw new Error(`Invalid cell ${String(item.cell)} in bar ${item.bar}`);
+        const written = Boolean(song.grid[row][bar * song.cellsPerBar + item.cell]);
+        if (written !== (item.kind === "extra")) {
+          throw new Error(`Bar ${item.bar} ${item.drum} cell ${item.cell} is ${written ? "written" : "empty"}, so it cannot be judged as '${item.kind}'`);
+        }
+      }
+      ctx.mutateSong((prev) => keepAsWritten(prev, items, "agent"), true);
+      return { ok: true, judged: items.length };
+    }
+
+    case "score_tool": {
+      const song = assertSongLoaded(ctx);
+      const action = cmd.action as ScoreToolAction;
+      if (!["check", "audio", "sticking", "simplify", "timbre", "groove", "spectrogram", "evidence"].includes(action)) throw new Error(`Unknown score tool '${String(cmd.action)}'`);
+      if (!ctx.scoreTool) throw new Error("Score tools are unavailable");
+      const result = await ctx.scoreTool(action, song, {
+        startBar: cmd.startBar, endBar: cmd.endBar, options: cmd.options, stem: cmd.stem, lang: cmd.lang, player: cmd.player,
+      });
+      const write = (update: (prev: SongPayload) => SongPayload) => {
+        // The result describes the score that was sent. Never apply it over an edit made meanwhile.
+        if (ctx.getSong() !== song) throw new Error("The score changed while it was being checked; run the check again");
+        ctx.mutateSong(update, true);
+      };
+      if (action === "check") {
+        const check = result as ScoreCheckResult;
+        const fixes = cmd.applyFixes ?? [];
+        const chosen = fixes.map((id) => {
+          const finding = check.findings.find((f) => f.id === id);
+          if (!finding?.fix) throw new Error(`No current fix '${id}'; run the check again and use its fix IDs`);
+          return finding.fix;
+        });
+        if (chosen.length || cmd.applySections) {
+          write((prev) => {
+            const fixed = applyScoreEdits(prev, {
+              cells: chosen.flatMap((f) => f.cells), techniques: chosen.flatMap((f) => f.techniques),
+            });
+            return cmd.applySections ? applySections(fixed, check.structure.sections, true) : fixed;
+          });
+        }
+        return { ...check, appliedFixes: fixes, sectionsApplied: cmd.applySections === true };
+      }
+      if (cmd.apply === true && action === "sticking") {
+        write((prev) => applyScoreEdits(prev, { sticking: (result as StickingResult).edits }));
+      }
+      if (cmd.apply === true && action === "simplify") {
+        const { cells, tupletHits } = result as SimplifyResult;
+        if (cells.length || tupletHits.length) write((prev) => applyScoreEdits(prev, { cells, tupletHits }));
+      }
+      if (action === "audio") {
+        // These were judged before, by the user or by an earlier pass. Do not raise them again.
+        const audio = result as AudioCheckResult;
+        let judged = 0;
+        const open = (kind: "missing" | "extra") => (stroke: AudioStroke) => {
+          const kept = stroke.drum && stroke.cell !== undefined
+            && Boolean(song.audioReview?.[reviewKey({ kind, drum: stroke.drum, bar: stroke.bar, cell: stroke.cell })]);
+          if (kept) judged++;
+          return !kept;
+        };
+        const families = Object.fromEntries(Object.entries(audio.families).map(([name, f]) =>
+          [name, { ...f, missing: f.missing.filter(open("missing")), extra: f.extra.filter(open("extra")) }]));
+        const bars = new Map<number, number>();
+        for (const f of Object.values(families)) {
+          for (const { bar } of [...f.missing, ...f.extra]) bars.set(bar, (bars.get(bar) ?? 0) + 1);
+        }
+        const coverage = audio.coverage && {
+          ...audio.coverage,
+          disputed: [...bars.values()].reduce((a, b) => a + b, 0),
+          bars: [...bars].map(([bar, disputes]) => ({ bar, disputes })).sort((a, b) => b.disputes - a.disputes || a.bar - b.bar),
+        };
+        return { ...audio, families, coverage, judged };
+      }
+      return { ...(result as object), ...(action === "sticking" || action === "simplify" ? { applied: cmd.apply === true } : {}) };
     }
 
     case "edit_cells": {
@@ -413,6 +575,9 @@ export async function executeWorkbenchCommand(
       if (!Array.isArray(meter) || meter.length !== 2 || !validMeter(meter)) {
         throw new Error(`Invalid time signature ${String(cmd.meter)}`);
       }
+      if (cmd.reflow === false) {
+        throw new Error("Meter changes always reflow: every note keeps its musical position and bar lines move. reflow:false is not supported");
+      }
       if (cmd.barIndex !== undefined) {
         const barIndex = assertValidBarIndex(cmd.barIndex, song.total);
         ctx.mutateSong((prev) => setBarMeter(prev, barIndex, meter), true);
@@ -517,9 +682,34 @@ export async function executeWorkbenchCommand(
         }
       }
 
+      const newHits = Array.isArray(cmd.hits) && count >= 2
+        ? cmd.hits.map((h) => toTupletHit(h, count, song.drums, rows)).sort((a, b) => a.slot - b.slot)
+        : undefined;
+      if (newHits?.some((h, i) => i > 0 && h.slot === newHits[i - 1].slot)) {
+        throw new Error("Each tuplet slot may appear once; put simultaneous drums in the same slot");
+      }
+      const covered = (song.bars[barIndex]?.tuplets ?? []).filter((t) => {
+        const r = tupletRangeOf(t, song.cellsPerBar);
+        return r && r.start < start + len && start < r.start + r.len;
+      });
+      const otherRows = covered.find((t) => t.rows?.length && rows && !t.rows.some((r) => rows.includes(r)));
+      if (otherRows) {
+        throw new Error(`Overlaps the tuplet on ${otherRows.rows!.join(", ")}; the document format allows one tuplet per time range. Combine both rows in one tuplet or choose another range`);
+      }
+      if (count >= 2 && !newHits && covered.some((t) => t.hits.length)) {
+        throw new Error("This range already holds a tuplet with notes; pass hits explicitly to replace it, or remove it first");
+      }
+      if (count >= 2 && !newHits && Object.keys(song.bars[barIndex]?.cellTechniques ?? {}).some((key) => {
+        const [drum, cell] = parseTechniqueKey(key);
+        return cell >= start && cell < start + len && (!rows || rows.includes(drum));
+      })) {
+        throw new Error("Clear drum techniques in this range before converting it to a tuplet");
+      }
+      let movedStrokes = 0;
+
       if (
         count >= 2 &&
-        !Array.isArray(cmd.hits) &&
+        !newHits &&
         hasLossyTupletSourceStates(song.grid, song.drums, barIndex, start, len, rows, song.cellsPerBar)
       ) {
         throw new Error("Range contains 32nd/flam/roll notes that cannot losslessly convert to a tuplet");
@@ -541,6 +731,7 @@ export async function executeWorkbenchCommand(
             const r = tupletRangeOf(tup, prev.cellsPerBar);
             if (!r) continue;
             for (const hit of tup.hits) {
+              if ((hit.slot * r.len) % tup.count !== 0) movedStrokes += Object.keys(hit.drums).length;
               const targetCell = Math.min(
                 r.start + r.len - 1,
                 Math.max(r.start, r.start + Math.round((hit.slot * r.len) / tup.count)),
@@ -557,33 +748,8 @@ export async function executeWorkbenchCommand(
 
         if (count >= 2) {
           let nextTuplet: PatternTuplet;
-          if (Array.isArray(cmd.hits)) {
-            nextTuplet = {
-              start,
-              len,
-              count,
-              ...(rows ? { rows } : {}),
-              hits: cmd.hits.map((h) => {
-                const drums = { ...(h.drums as Record<string, TupletHitKind>) };
-                let stickingMap: Record<string, Hand> | undefined;
-                if (isValidHand(h.sticking)) {
-                  const firstDrum = Object.keys(drums)[0];
-                  if (firstDrum) stickingMap = { [firstDrum]: h.sticking };
-                } else if (h.sticking && typeof h.sticking === "object") {
-                  const cleaned: Record<string, Hand> = {};
-                  for (const [d, hand] of Object.entries(h.sticking)) {
-                    if (d in drums && isValidHand(hand)) cleaned[d] = hand;
-                  }
-                  if (Object.keys(cleaned).length > 0) stickingMap = cleaned;
-                }
-                return cleanTupletGrace({
-                  slot: Number(h.slot),
-                  drums,
-                  ...(Array.isArray(h.graceDrums) ? { graceDrums: [...h.graceDrums] } : {}),
-                  ...(stickingMap ? { sticking: stickingMap } : {}),
-                });
-              }),
-            };
+          if (newHits) {
+            nextTuplet = { start, len, count, ...(rows ? { rows } : {}), hits: newHits };
           } else {
             nextTuplet = migrateRangeGridToTuplet(
               prev.grid,
@@ -610,7 +776,7 @@ export async function executeWorkbenchCommand(
         return { ...prev, grid: nextGrid, bars: nextBars };
       }, true);
 
-      return { ok: true, barIndex, start, len, count };
+      return { ok: true, barIndex, start, len, count, ...(count === 0 && cmd.restoreNotes ? { movedStrokes } : {}) };
     }
 
     case "edit_techniques": {
@@ -635,6 +801,9 @@ export async function executeWorkbenchCommand(
             throw new Error(
               `Technique '${tech}' is not supported for '${drum}' (allowed: ${allowed.join(", ") || "none"})`,
             );
+          }
+          if (!song.grid[song.drums.indexOf(drum)][barIndex * song.cellsPerBar + cell]) {
+            throw new Error(`There is no note at (${barIndex}, ${drum}, ${cell}); add it with edit_cells first`);
           }
         }
         validated.push({ barIndex, drum, cell, technique: tech as DrumTechnique | null });
@@ -708,6 +877,9 @@ export async function executeWorkbenchCommand(
           const tech = nextBars[barIndex].cellTechniques?.[techniqueKey(drum, cell)];
           if (!canHaveSticking(drum, tech)) {
             throw new Error(`Sticking is not allowed on '${drum}'${tech ? ` (${tech})` : ""}`);
+          }
+          if (state === CELL_OFF && handRaw) {
+            throw new Error(`There is no note at (${barIndex}, ${drum}, ${cell}); add it with edit_cells first`);
           }
           if (handRaw === null || handRaw === undefined || handRaw === "") {
             nextBars[barIndex].sticking = clearBarStickingAt(nextBars[barIndex].sticking, drum, cell);
@@ -811,8 +983,16 @@ export async function executeWorkbenchCommand(
 
     case "edit_score_layout": {
       const song = assertSongLoaded(ctx);
+      const marks = cmd.sectionMarks;
+      const badMark = marks && Object.entries(marks).find(([bar, text]) =>
+        !/^[1-9]\d*$/.test(bar) || Number(bar) > song.total || typeof text !== "string");
+      if (badMark) throw new Error(`Invalid section mark bar '${badMark[0]}' (expected 1..${song.total} with text)`);
       ctx.mutateSong((prev) => {
         const next = { ...prev };
+        if (marks) {
+          next.sectionMarks = Object.fromEntries(Object.entries(marks)
+            .map(([bar, text]) => [bar, text.trim().slice(0, 24)]).filter(([, text]) => text));
+        }
         if (typeof cmd.scoreTitle === "string") next.scoreTitle = cmd.scoreTitle.trim().slice(0, 120);
         if (typeof cmd.subtitle === "string") next.subtitle = cmd.subtitle.trim().slice(0, 120);
         if (typeof cmd.author === "string") next.author = cmd.author.trim().slice(0, 120);
@@ -847,7 +1027,8 @@ export async function executeWorkbenchCommand(
           next.trimToDrums = cmd.trimToDrums;
         }
         return next;
-      }, true);
+        // Titles and credits are not in editor snapshots. An Undo step that restores nothing would hide a real one.
+      }, Boolean(marks || cmd.systemBreaks || cmd.toggleSystemBreakBar !== undefined || cmd.sourceTempo !== undefined));
       return { ok: true, name: song.name };
     }
 
@@ -879,10 +1060,31 @@ export async function executeWorkbenchCommand(
         ctx.setPlaybackSettings?.(patch);
       }
 
+      if (cmd.listenFocus !== undefined) {
+        if (!LISTEN_FOCUS.includes(cmd.listenFocus)) {
+          throw new Error(`Invalid listenFocus '${cmd.listenFocus}' (expected ${LISTEN_FOCUS.filter(Boolean).join(", ")} or "")`);
+        }
+        ctx.setListenFocus?.(cmd.listenFocus as ListenFocus);
+      }
+
+      if (cmd.auditionBar === null && cmd.action === undefined) {
+        if (ctx.getPlayback().auditionBar !== null) await ctx.controlPlayback("stop");
+        return { ok: true, action: "audition", auditionBar: null };
+      }
+
       if (typeof cmd.auditionBar === "number") {
         const song = assertSongLoaded(ctx);
         const bi = assertValidBarIndex(cmd.auditionBar, song.total, "auditionBar");
-        if (ctx.auditionBar) await ctx.auditionBar(bi);
+        let loopCells: [number, number] | undefined;
+        if (cmd.auditionBeat !== undefined) {
+          const beats = Math.ceil(barSteps(song, bi) / 4);
+          if (!Number.isInteger(cmd.auditionBeat) || cmd.auditionBeat < 1 || cmd.auditionBeat > beats) {
+            throw new Error(`Invalid auditionBeat ${String(cmd.auditionBeat)} (expected 1..${beats})`);
+          }
+          const start = (cmd.auditionBeat - 1) * 4;
+          loopCells = [start, Math.min(4, barSteps(song, bi) - start)];
+        }
+        if (ctx.auditionBar) await ctx.auditionBar(bi, loopCells);
         else await ctx.controlPlayback("play", bi, 0);
         return { ok: true, action: "audition", auditionBar: bi };
       }
@@ -902,13 +1104,21 @@ export async function executeWorkbenchCommand(
         return { ok: true, action: resolvedAction };
       }
 
-      if (!hasSettings) {
-        throw new Error("set_playback requires action, auditionBar, playRate, drumVolume, or backingVolume");
+      if (!hasSettings && cmd.listenFocus === undefined) {
+        throw new Error("set_playback requires action, auditionBar, playRate, drumVolume, backingVolume, or listenFocus");
       }
       return { ok: true, ...(ctx.getPlaybackSettings?.() ?? {}) };
     }
 
     case "configure_practice": {
+      if (cmd.backingStem !== undefined) {
+        const stem = cmd.backingStem === "mix" ? "" : cmd.backingStem;
+        if (!BACKING_STEMS.includes(stem)) {
+          throw new Error(`Unknown stem '${String(cmd.backingStem)}' (expected "" for the full mix, ${BACKING_STEMS.filter(Boolean).join(", ")})`);
+        }
+        assertSongLoaded(ctx);
+        await ctx.selectBackingStem?.(stem);
+      }
       if (cmd.loopRange !== undefined) {
         const song = assertSongLoaded(ctx);
         if (cmd.loopRange === null) {
@@ -945,7 +1155,6 @@ export async function executeWorkbenchCommand(
       if (cmd.speedLadder !== undefined) patch.speedLadder = cmd.speedLadder ?? undefined;
       if (Array.isArray(cmd.queue)) patch.queue = cmd.queue;
       if (typeof cmd.repeatQueue === "boolean") patch.repeatQueue = cmd.repeatQueue;
-      if (typeof cmd.backingStem === "string") patch.backingStem = cmd.backingStem;
 
       ctx.updatePractice?.(patch, cmd.reset === true);
       return { ok: true, practice: ctx.getPractice?.() ?? patch, loopRange: ctx.getSong()?.loopRange ?? null };

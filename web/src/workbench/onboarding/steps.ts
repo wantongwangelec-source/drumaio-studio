@@ -316,8 +316,8 @@ export const ONBOARDING_STEPS: OnboardingStepDef[] = [
       },
       {
         text: {
-          zh: "挂载伴奏后可使用「分离鼓分轨」（Demucs AI），拆分出独立鼓轨（drums），用于听辨核对及后续动态鼓谱录屏",
-          en: "Once audio is attached, run Separate Stems (Demucs AI) to isolate the drum stem for verification and dynamic score video recording",
+          zh: "挂载伴奏后可使用「分离鼓分轨」（Demucs AI），拆分出独立鼓轨（drums）。再点「检查」可找出两只手打不了的音、段落和过门，并与录音核对",
+          en: "Once audio is attached, run Separate Stems (Demucs AI) to isolate the drum stem. Then open Check to find unplayable strokes, sections and fills, and compare the score with the recording",
         },
       },
     ],

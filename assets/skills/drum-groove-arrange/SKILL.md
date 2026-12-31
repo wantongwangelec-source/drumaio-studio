@@ -1,13 +1,13 @@
 ---
 name: drum-groove-arrange
-description: Compose, arrange, and refine complete drum grooves, fills, meters, tuplets, articulations, dynamics, and multi-bar structures in Drumaio Studio.
-tags: [groove, fills, arrangement, editing, composition]
-recommendedTools: [get_workbench_state, create_draft_song, list_rhythm_packs, edit_cells, copy_bars, edit_tuplet, edit_bar_meter, edit_techniques, edit_sticking, edit_dynamics, set_tempo, set_groove_feel, undo_editor]
+description: Compose, arrange, and simplify complete drum parts with playable limbs, sensible sticking, section growth, fills, meters, tuplets, articulations and dynamics.
+tags: [groove, fills, arrangement, editing, composition, simplify]
+recommendedTools: [get_workbench_state, create_draft_song, list_rhythm_packs, edit_cells, copy_bars, edit_tuplet, edit_bar_meter, edit_techniques, edit_sticking, edit_dynamics, edit_score_layout, set_tempo, set_groove_feel, check_score, suggest_sticking, simplify_score, export_song, undo_editor]
 ---
 
 # Drum Groove & Fill Arrangement
 
-Use this skill when creating a new drum score from scratch or built-in rhythm packs, or arranging grooves, fills, and song sections on the active score.
+Use this skill to write a part from scratch or built-in patterns, extend an existing score, or produce an easier version.
 
 ## CellState Reference (0–14)
 - `0`: Off
@@ -19,13 +19,23 @@ Use this skill when creating a new drum score from scratch or built-in rhythm pa
 - `10`: Accent, `11`: Accent double 32nd, `12`: Accent first 32nd, `13`: Accent second 32nd
 - `14`: Roll (32nd buzz/drag)
 
-## Workflow & Best Practices
-1. Inspect `get_workbench_state` first to confirm `drums`, `meter`, `cellsPerBar`, `grooveFeel`, and existing `tuplets`.
-2. To start fresh, use `create_draft_song` (custom `bars`, `meter`, `bpm`, `grooveFeel`) or browse built-in rudiments/grooves via `list_rhythm_packs`.
-3. Use multi-bar `edit_cells({ barEdits: [...] })` (up to 128 cells per call) to write dense grooves cleanly in one undoable step, then use `copy_bars` to duplicate verses/choruses instead of rewriting identical bars.
-4. Layer musical nuance:
-   - `edit_tuplet` for triplets/quintuplets/sextuplets/septuplets (with `graceDrums` for tuplet flams).
-   - `edit_techniques` for `snare-rimshot`, `snare-cross-stick`, `ride-bell`, `hihat-pedal`, `hihat-half`, `cymbal-choke`.
-   - `edit_sticking` for `R`/`L`/`r`/`l` hand patterns and `edit_dynamics` for crescendo/diminuendo build-ups.
-   - `edit_bar_meter` for odd/compound meters (`6/8`, `7/8`, `5/4`, `12/8`) and `set_groove_feel("shuffle-8")` for triplet swing.
-5. Respect existing `tuplets` overlays—never try to overwrite tuplet-covered cells via `edit_cells`.
+## Workflow
+1. Inspect `get_workbench_state` for `drums`, `meter`, `cellsPerBar`, `grooveFeel` and existing `tuplets`. To start fresh, use `create_draft_song` or browse `list_rhythm_packs`.
+2. Plan sections before notes. Give each a groove, a timeline voice and an energy level. Mark them with `edit_score_layout({ sectionMarks })`.
+3. Write the skeleton (kick and snare) for one typical bar, then the timeline. Use multi-bar `edit_cells({ barEdits: [...] })` (up to 128 cells per call) and `copy_bars` for repeats.
+4. Add fills at section changes: one beat, two beats or a bar, by importance. Land on a crash with a kick, and drop the timeline stroke under the crash.
+5. Add nuance last: ghosts on weak sixteenths, `edit_techniques`, `edit_dynamics`, `edit_tuplet`, `set_groove_feel`.
+6. Run `check_score()`. A part you wrote should have no `error` or `warning`. Then run `suggest_sticking({ startBar, endBar })` on each fill and its landing bar. Rewrite a fill that is not playable. Apply sticking only if the user wants it printed.
+
+## Playability while writing
+- At most two hand strokes at once. A flam uses both hands. Pedal hi-hat is a foot.
+- Above about 125 BPM, steady sixteenth hats use both hands, so leave the hat out where the snare plays.
+- Double bass occupies the left foot: no pedal hats or open/close changes inside it.
+- Move around the toms high to low unless the music asks otherwise.
+
+## Easier versions
+1. Export or save the original first.
+2. `simplify_score({ options })` previews ghosts, ornaments, double-kick and timeline reductions. Set `apply: true` to write them in one undoable edit.
+3. Shorten or rewrite fills by hand, and keep the figures that make the song recognizable.
+
+Respect existing `tuplets` overlays. Never overwrite tuplet-covered cells via `edit_cells`.

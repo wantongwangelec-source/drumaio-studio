@@ -1989,6 +1989,7 @@ def run_pipeline(
         _crash_candidates = list(drum_kit_dir.glob("*(crash)*.wav"))
         if _crash_candidates:
             _crash_stem_path = _crash_candidates[0]
+    _before_crash_cleanup = [row[:] for row in grid]
     _crash_sustain_diag = _prune_short_crash_bleed(
         grid, drums_wav, clock.cells, crash_stem_path=_crash_stem_path,
     )
@@ -2018,6 +2019,9 @@ def run_pipeline(
         except Exception as exc:
             print(f"[3/3] expert review skipped: {type(exc).__name__}: {exc}")
     if transcriber == "hybrid":
+        restored = playing.dropped_crashes(_before_crash_cleanup, grid, numerator * 4, bar_tuplets, changes)
+        changes.extend(restored)
+        physical_diag["crash_review"] = {"suggested_positions": len(restored), "applied": False}
         try:
             from .practice import propose
             arrangements = propose(drums_wav, clock, grid, bar_tuplets, changes)

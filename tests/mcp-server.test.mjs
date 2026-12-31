@@ -174,7 +174,7 @@ function sendHttp({ port, hostHeader, path = '/mcp', method = 'POST', token, bod
   });
 }
 
-test('ToolRegistry lists all 50 expected tools with categories and schemas', () => {
+test('ToolRegistry lists all 60 expected tools with categories and schemas', () => {
   const { registry } = createHarness();
   const tools = registry.listTools();
   const names = tools.map((t) => t.name);
@@ -185,6 +185,16 @@ test('ToolRegistry lists all 50 expected tools with categories and schemas', () 
     'create_draft_song',
     'get_song',
     'get_song_media',
+    'check_score',
+    'compare_score_audio',
+    'suggest_sticking',
+    'simplify_score',
+    'analyze_timbre',
+    'get_bar_evidence',
+    'judge_strokes',
+    'get_bar_spectrogram',
+    'match_groove',
+    'review_layers',
     'get_bar_images',
     'get_song_media_excerpt',
     'rename_song',
@@ -596,7 +606,7 @@ test('McpServer binds 127.0.0.1, enforces Host & Bearer token, writes/cleans bri
       token: status.token,
       body: { jsonrpc: '2.0', id: 3, method: 'tools/list' },
     });
-    assert.equal(listToolsRes.json.result.tools.length, 50);
+    assert.equal(listToolsRes.json.result.tools.length, 60);
 
     const callToolRes = await sendHttp({
       port,
@@ -752,7 +762,7 @@ test('mcp-stdio.cjs end-to-end bridges NDJSON stdin/stdout to live McpServer and
     assert.equal(online.lines[0].id, 1);
     assert.equal(online.lines[0].result.protocolVersion, '2025-03-26');
     assert.equal(online.lines[1].id, 2);
-    assert.equal(online.lines[1].result.tools.length, 50);
+    assert.equal(online.lines[1].result.tools.length, 60);
     assert.equal(online.lines[2].id, 3);
     assert.match(online.lines[2].result.content[0].text, /Test Beat/);
     assert.equal(online.lines[3].id, 4);
@@ -1148,4 +1158,82 @@ test('MCP tools/call passes through multimodal __mcpContent blocks and get_bar_i
     await server.stop().catch(() => {});
     await rm(dataRoot, { recursive: true, force: true });
   }
+});
+
+test('score tools read the live score by default, the saved one by name, and gate only the writes', async () => {
+  const categories = [];
+  const finding = (i, severity) => ({ id: `f${i}`, bar: i, severity, code: 'x' });
+  const backend = [];
+  const h = createHarness({
+    policy: {
+      evaluate: ({ action, category, opCount }) => { categories.push([action, category, opCount]); return { decision: 'allow' }; },
+      recordAudit() {},
+    },
+    callBackend: async (path, options = {}) => { backend.push([path, options.body]); return { ok: true, findings: [], summary: {} }; },
+    dispatchWorkbench: async (cmd) => {
+      if (cmd.type === 'get_workbench_state') return { song: { name: 'Open' } };
+      if (cmd.type === 'get_live_song') return { name: 'Open', total: 1, cellsPerBar: 16, drums: ['Kick'], grid: [Array(16).fill(1)], bars: [{}], live: true };
+      if (cmd.type === 'score_tool' && cmd.action === 'audio') {
+        return { ok: true, timing: {}, families: { kick: { matched: 1, missing: Array(90).fill({ bar: 1 }), extra: [] } } };
+      }
+      return { ok: true, cmd, findings: [...Array(80)].map((_, i) => finding(i, i === 79 ? 'error' : 'info')), summary: { error: 1, info: 79 } };
+    },
+  });
+  const live = await h.registry.callTool('check_score', {});
+  assert.equal(live.findings.length, 60);
+  assert.equal(live.findings[0].severity, 'error', 'errors must survive the size limit');
+  assert.equal(live.totalFindings, 80);
+  const rest = await h.registry.callTool('check_score', { offset: live.nextOffset });
+  assert.equal(new Set([...live.findings, ...rest.findings].map((f) => f.id)).size, 80, 'every finding is reachable');
+  assert.equal(rest.nextOffset, undefined);
+  assert.deepEqual((await h.registry.callTool('check_score', { startBar: 3, endBar: 4 })).findings.map((f) => f.bar), [3, 4]);
+  assert.deepEqual((await h.registry.callTool('check_score', { name: 'Open', severity: 'error' })).findings.map((f) => f.id), ['f79']);
+  await h.registry.callTool('check_score', { name: 'Saved' });
+  assert.deepEqual(backend.at(-1), ['/api/score-tools/check', { name: 'Saved' }]);
+  await assert.rejects(h.registry.callTool('check_score', { name: 'Saved', applyFixes: ['f1'] }), /open/i);
+  await h.registry.callTool('check_score', { applyFixes: ['f1', 'f2'] });
+  await h.registry.callTool('suggest_sticking', { startBar: 1, endBar: 2 });
+  await h.registry.callTool('suggest_sticking', { startBar: 1, endBar: 2, apply: true });
+  await h.registry.callTool('simplify_score', { options: ['ghosts'], apply: true });
+  const audio = await h.registry.callTool('compare_score_audio', {});
+  assert.equal(audio.families.kick.missing.length, 40);
+  assert.equal(audio.families.kick.missingCount, 90);
+  assert.equal((await h.registry.callTool('compare_score_audio', { offset: 80, family: 'kick' })).families.kick.missing.length, 10);
+  assert.deepEqual(categories, [
+    ...Array(5).fill(['check_score', 'read.library', 1]),
+    ['check_score', 'editor.mutate', 1], ['check_score', 'editor.mutate', 2],
+    ['suggest_sticking', 'read.library', 1], ['suggest_sticking', 'editor.mutate', 1],
+    ['simplify_score', 'editor.mutate', 1], ['compare_score_audio', 'read.library', 1], ['compare_score_audio', 'read.library', 1],
+  ]);
+  const song = await h.registry.callTool('get_song', { name: 'Open', source: 'live' });
+  assert.equal(song.live, true);
+  await assert.rejects(h.registry.callTool('get_song', { name: 'Saved', source: 'live' }), /open/i);
+});
+
+test('tool schemas describe what the workbench does', () => {
+  const tools = Object.fromEntries(createHarness().registry.listTools().map((t) => [t.name, t]));
+  assert.equal(tools.edit_bar_meter.inputSchema.properties.reflow, undefined);
+  assert.deepEqual(tools.set_tempo.inputSchema.properties.bpm, { type: 'number', minimum: 20, maximum: 360 });
+  for (const text of [tools.manage_stems.inputSchema.properties.stem.description, tools.configure_practice.inputSchema.properties.backingStem.description]) {
+    assert.doesNotMatch(text, /vocals|bass|other/);
+    assert.match(text, /kick/);
+  }
+  assert.ok(tools.edit_score_layout.inputSchema.properties.sectionMarks);
+  assert.ok(tools.set_playback.inputSchema.properties.listenFocus);
+});
+
+test('spectrogram is returned as an image and layer progress is gated as an edit', async () => {
+  const seen = [];
+  const h = createHarness({
+    policy: { evaluate: ({ category }) => { seen.push(category); return { decision: 'allow' }; }, recordAudit() {} },
+    dispatchWorkbench: async (cmd) => (cmd.action === 'spectrogram' ? { ok: true, dataBase64: 'UE5H', mimeType: 'image/png', startSec: 1 } : { ok: true, cmd }),
+  });
+  const { __mcpContent: content } = await h.registry.callTool('get_bar_spectrogram', { startBar: 2 });
+  assert.deepEqual(content[1], { type: 'image', data: 'UE5H', mimeType: 'image/png' });
+  assert.equal(JSON.parse(content[0].text).endBar, 2);
+  assert.doesNotMatch(content[0].text, /UE5H/);
+  await h.registry.callTool('review_layers', {});
+  await h.registry.callTool('review_layers', { show: 'skeleton' });
+  await h.registry.callTool('review_layers', { done: ['skeleton'] });
+  assert.deepEqual(seen, ['read.library', 'read.workbench', 'ui.layout', 'editor.mutate']);
 });

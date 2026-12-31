@@ -121,7 +121,7 @@ function dispatchWorkbench(command) {
     const timer = setTimeout(() => {
       pendingCommands.delete(requestId);
       rejectPromise(new Error(`Workbench command "${command.type}" timed out`));
-    }, 15000);
+    }, command.type === 'score_tool' ? 60000 : 15000); // Reading six stems of a long song takes longer.
     pendingCommands.set(requestId, { resolve: resolvePromise, reject: rejectPromise, timer });
     window.webContents.send('workbench-command', { ...command, requestId });
   });

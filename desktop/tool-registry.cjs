@@ -310,6 +310,56 @@ function formatSongForAgent(song, args = {}) {
   };
 }
 
+const SEVERITY_ORDER = { error: 0, warning: 1, info: 2 };
+const PAGE = { offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 500 } };
+const BAR_RANGE = {
+  startBar: { type: 'integer', minimum: 1, description: '1-based inclusive first bar' },
+  endBar: { type: 'integer', minimum: 1, description: '1-based inclusive last bar' },
+};
+const PLAYER_SCHEMA = {
+  type: 'object',
+  description: 'Override the drummer set in the app. missing lists pieces the kit lacks',
+  properties: {
+    leftHanded: { type: 'boolean' },
+    doublePedal: { type: 'boolean' },
+    oneHandBpm: { type: 'number', minimum: 60, maximum: 300 },
+    oneFootBpm: { type: 'number', minimum: 60, maximum: 300 },
+    missing: { type: 'array', items: { type: 'string' } },
+  },
+};
+
+const inBars = (args) => (item) =>
+  (args.startBar === undefined || (item.endBar || item.bar) >= args.startBar) && (args.endBar === undefined || item.bar <= args.endBar);
+
+/** One page of a list, serious items first. Nothing is dropped silently: the total and next offset are returned. */
+function page(items, args, fallback) {
+  const offset = args.offset || 0;
+  const limit = args.limit || fallback;
+  return { items: items.slice(offset, offset + limit), next: offset + limit < items.length ? offset + limit : undefined };
+}
+
+function compactScoreCheck(result, args) {
+  const all = (Array.isArray(result?.findings) ? result.findings : [])
+    .filter((f) => !args.severity || f.severity === args.severity)
+    .filter(inBars(args))
+    .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
+  const { items, next } = page(all, args, 60);
+  return { ...result, findings: items, totalFindings: all.length, ...(next !== undefined ? { nextOffset: next } : {}) };
+}
+
+function compactAudioCheck(result, args) {
+  const chosen = Object.entries(result?.families || {}).filter(([name]) => !args.family || name === args.family);
+  let nextOffset;
+  const families = Object.fromEntries(chosen.map(([name, f]) => {
+    const missing = (f.missing || []).filter(inBars(args));
+    const extra = (f.extra || []).filter(inBars(args));
+    const pages = [page(missing, args, 40), page(extra, args, 40)];
+    nextOffset = pages.map((p) => p.next).find((n) => n !== undefined) ?? nextOffset;
+    return [name, { ...f, missing: pages[0].items, extra: pages[1].items, missingCount: missing.length, extraCount: extra.length }];
+  }));
+  return { ...result, families, ...(nextOffset !== undefined ? { nextOffset } : {}) };
+}
+
 function createToolRegistry({
   policy,
   requestApproval,
@@ -327,7 +377,222 @@ function createToolRegistry({
       // Non-fatal UI notification failure
     }
   };
+  /** The open song is read live, unsaved edits included. Any other song is read from the library. */
+  async function runScoreTool(action, args, { body = {}, writes = false } = {}) {
+    const name = typeof args.name === 'string' ? args.name.trim() : '';
+    if (name) {
+      const state = typeof dispatchWorkbench === 'function'
+        ? await dispatchWorkbench({ type: 'get_workbench_state' }).catch(() => null)
+        : null;
+      if (state?.song?.name !== name) {
+        if (writes) throw new Error(`'${name}' is not open; call open_song first, then apply the change`);
+        return requireService(callBackend, 'callBackend')('/api/score-tools/' + action, {
+          method: 'POST',
+          body: { name, ...body },
+          timeoutMs: 60000,
+        });
+      }
+    }
+    return requireService(dispatchWorkbench, 'dispatchWorkbench')({ type: 'score_tool', action, ...body, ...(writes ? { apply: true } : {}) });
+  }
+
   const tools = [
+    {
+      name: 'check_score',
+      description: 'Deterministic check of the open score, unsaved edits included (or a saved song by name). Reports limb conflicts, foot conflicts, stroke rates, one-off variations, tom use, plus suggested sections, fills with landings, kit pieces and per-layer counts. Findings use 1-based bars and exact in-bar quarter-note positions, most serious first; narrow them by bar range or severity, or page with nextOffset. Pass applyFixes with returned finding IDs, or applySections, to change the open score in one undoable edit.',
+      category: 'read.library',
+      resolveCategory: (args) => (args?.applySections === true || args?.applyFixes?.length ? 'editor.mutate' : 'read.library'),
+      opCount: (args) => (Array.isArray(args?.applyFixes) ? Math.max(1, args.applyFixes.length) : 1),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Optional song name; defaults to the open song' },
+          severity: { type: 'string', enum: ['error', 'warning', 'info'], description: 'Return only this severity' },
+          ...BAR_RANGE,
+          ...PAGE,
+          player: PLAYER_SCHEMA,
+          applyFixes: { type: 'array', items: { type: 'string' }, maxItems: 100, description: 'Finding IDs whose fix should be applied. IDs are checked again against the current score' },
+          applySections: { type: 'boolean', description: 'Write suggested section letters and system breaks, keeping marks that already exist' },
+        },
+      },
+      async handler(args) {
+        const writes = args.applySections === true || Boolean(args.applyFixes?.length);
+        const result = await runScoreTool('check', args, {
+          writes,
+          body: {
+            ...(writes ? { applyFixes: args.applyFixes || [], applySections: args.applySections === true } : {}),
+            ...(args.player ? { player: args.player } : {}),
+          },
+        });
+        return compactScoreCheck(result, args);
+      },
+    },
+    {
+      name: 'compare_score_audio',
+      description: 'Compare written strokes with the separated drum stems on the backing clock. Returns coverage (written, confirmed, disputed, unjudged, and the bars with most disputes), possible missing strokes, strokes not heard, attacks too faint or covered to judge, timing bias, drift, and an offset suggestion when the lag is constant. Missing strokes carry a suggested state (2 is a ghost), how many bars miss the same place, and second: whether a separate detector agrees (with secondPending, call again shortly for it). Strokes the user already rejected are left out. A family marked unreliable does not follow the chart, so nothing is claimed about it. Evidence only: stems bleed, so listen with get_song_media_excerpt or set_playback before editing. Needs manage_stems separate first.',
+      category: 'read.library',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Optional song name; defaults to the open song' },
+          family: { type: 'string', enum: ['kick', 'snare', 'toms', 'hh', 'ride', 'crash', 'drums'] },
+          ...BAR_RANGE,
+          ...PAGE,
+        },
+      },
+      async handler(args) {
+        return compactAudioCheck(await runScoreTool('audio', args), args);
+      },
+    },
+    {
+      name: 'get_bar_evidence',
+      description: 'Everything heard and written in 1 to 8 bars, stem by stem, as numbers: exact beat, strength relative to the usual stroke of that drum in this song, the written stroke if any, and whether a second detector heard it. The main tool for settling disputes without ears: shows strokes assigned to the wrong drum, ghosts, accents and triplets.',
+      category: 'read.library',
+      inputSchema: {
+        type: 'object',
+        properties: { name: { type: 'string', description: 'Optional song name; defaults to the open song' }, ...BAR_RANGE },
+        required: ['startBar'],
+      },
+      async handler(args) {
+        return runScoreTool('evidence', args, { body: { startBar: args.startBar, endBar: args.endBar ?? args.startBar } });
+      },
+    },
+    {
+      name: 'judge_strokes',
+      description: 'Record that the chart is right about disputed strokes from compare_score_audio, so they are not raised again. kind missing: nothing should be added there. kind extra: the written stroke stays. For wrong strokes use edit_cells instead. Undoable, and shown to the user as an Agent decision.',
+      category: 'editor.mutate',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          items: {
+            type: 'array', minItems: 1, maxItems: 200,
+            items: {
+              type: 'object',
+              properties: {
+                kind: { type: 'string', enum: ['missing', 'extra'] },
+                drum: { type: 'string' },
+                bar: { type: 'integer', minimum: 1, description: '1-based bar, as reported' },
+                cell: { type: 'integer', minimum: 0 },
+              },
+              required: ['kind', 'drum', 'bar', 'cell'],
+            },
+          },
+          reason: { type: 'string', description: 'Short reason, kept in the conversation' },
+        },
+        required: ['items', 'reason'],
+      },
+      async handler(args) {
+        requireNonEmptyString(args.reason, 'reason');
+        return requireService(dispatchWorkbench, 'dispatchWorkbench')({ type: 'judge_strokes', items: args.items });
+      },
+    },
+    {
+      name: 'analyze_timbre',
+      description: 'Find written strokes that sound unlike the others with the same name in this song: darker, brighter, shorter, longer, noisier or more pitched, with measurements. Useful for ride bell or bow, choked or different cymbals, cross-stick, and bass or reverb tails read as kick. It cannot name the instrument: compare the listed strokes yourself. Needs separated drums.',
+      category: 'read.library',
+      inputSchema: {
+        type: 'object',
+        properties: { name: { type: 'string', description: 'Optional song name; defaults to the open song' }, ...BAR_RANGE },
+      },
+      async handler(args) {
+        return runScoreTool('timbre', args, { body: { startBar: args.startBar, endBar: args.endBar } });
+      },
+    },
+    {
+      name: 'get_bar_spectrogram',
+      description: 'Image of 1 to 4 bars of audio with a log frequency axis, beat lines labelled bar.beat, and the written strokes of each drum below on the same clock. Lets you check timing, missing hits, decay and bass bleed by eye, also when you cannot process audio.',
+      category: 'read.library',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Optional song name; defaults to the open song' },
+          ...BAR_RANGE,
+          stem: { type: 'string', enum: ['mix', 'drums', 'no_drums', 'kick', 'snare', 'toms', 'hh', 'ride', 'crash'], description: 'Audio source (default mix)' },
+        },
+        required: ['startBar'],
+      },
+      async handler(args) {
+        const { dataBase64, mimeType, ...meta } = await runScoreTool('spectrogram', args, {
+          body: { startBar: args.startBar, endBar: args.endBar ?? args.startBar, stem: args.stem || 'mix' },
+        });
+        return { __mcpContent: [
+          { type: 'text', text: JSON.stringify({ ...meta, startBar: args.startBar, endBar: args.endBar ?? args.startBar }) },
+          { type: 'image', data: dataBase64, mimeType },
+        ] };
+      },
+    },
+    {
+      name: 'match_groove',
+      description: 'Find the closest of 471 built-in patterns to the most common bar in a range, with the exact strokes each one adds or lacks. A style reference for inaudible spots, not evidence of what was played.',
+      category: 'read.library',
+      inputSchema: {
+        type: 'object',
+        properties: { name: { type: 'string', description: 'Optional song name; defaults to the open song' }, ...BAR_RANGE, lang: { type: 'string', description: 'Pattern name language, e.g. "en" or "zh-CN"' } },
+        required: ['startBar', 'endBar'],
+      },
+      async handler(args) {
+        return runScoreTool('groove', args, { body: { startBar: args.startBar, endBar: args.endBar, ...(args.lang ? { lang: args.lang } : {}) } });
+      },
+    },
+    {
+      name: 'review_layers',
+      description: 'Work layer by layer on the open song: skeleton (kick, snare), timeline (hats, ride), fills (toms, crashes), ornaments and dynamics. Returns stroke counts and whether each finished layer changed afterwards. show dims the other notes for the user ("" ends it), solo plays only that layer, done and reopen record progress. Optional: use it when progress tracking helps.',
+      category: 'read.workbench',
+      resolveCategory: (args) => (args?.done?.length || args?.reopen?.length ? 'editor.mutate' : args?.show !== undefined ? 'ui.layout' : 'read.workbench'),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          show: { type: 'string', enum: ['', 'skeleton', 'timeline', 'fills', 'ornaments', 'dynamics'] },
+          solo: { type: 'boolean' },
+          done: { type: 'array', items: { type: 'string', enum: ['skeleton', 'timeline', 'fills', 'ornaments', 'dynamics'] } },
+          reopen: { type: 'array', items: { type: 'string', enum: ['skeleton', 'timeline', 'fills', 'ornaments', 'dynamics'] } },
+        },
+      },
+      async handler(args) {
+        const { show, solo, done, reopen } = args;
+        return requireService(dispatchWorkbench, 'dispatchWorkbench')({ type: 'review_layers', show, solo, done, reopen });
+      },
+    },
+    {
+      name: 'suggest_sticking',
+      description: 'Work out playable right/left sticking for a bar range, including crash landings, tuplets and ghost notes. Returns edit_sticking entries; set apply to write them to the open score in one undoable edit. playable:false means the bars have no workable hand assignment.',
+      category: 'read.library',
+      resolveCategory: (args) => (args?.apply === true ? 'editor.mutate' : 'read.library'),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Optional song name; defaults to the open song' },
+          startBar: { type: 'integer', minimum: 1, description: '1-based inclusive first bar' },
+          endBar: { type: 'integer', minimum: 1, description: '1-based inclusive last bar. Include the bar after a fill to finger its landing' },
+          apply: { type: 'boolean' },
+          player: PLAYER_SCHEMA,
+        },
+        required: ['startBar', 'endBar'],
+      },
+      async handler(args) {
+        return runScoreTool('sticking', args, { writes: args.apply === true, body: { startBar: args.startBar, endBar: args.endBar, ...(args.player ? { player: args.player } : {}) } });
+      },
+    },
+    {
+      name: 'simplify_score',
+      description: 'Compute an easier version that only removes or simplifies written strokes: ghosts, ornaments (flams, 32nds, rolls), double-kick (to single pedal) and timeline (sixteenth cymbals to eighths). Preview counts by default; set apply to change the open score in one undoable edit. Export the original first if both versions are needed.',
+      category: 'read.library',
+      resolveCategory: (args) => (args?.apply === true ? 'editor.mutate' : 'read.library'),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Optional song name; defaults to the open song' },
+          options: { type: 'array', minItems: 1, items: { type: 'string', enum: ['ghosts', 'ornaments', 'double-kick', 'timeline'] } },
+          apply: { type: 'boolean' },
+        },
+        required: ['options'],
+      },
+      async handler(args) {
+        const result = await runScoreTool('simplify', args, { writes: args.apply === true, body: { options: args.options } });
+        const { cells = [], tupletHits = [], ...rest } = result || {};
+        return { ...rest, changedCells: cells.length, changedTupletHits: tupletHits.length };
+      },
+    },
     {
       name: 'list_songs',
       description: 'List all songs in the Drumaio Studio library with metadata and live job progress.',
@@ -441,7 +706,7 @@ function createToolRegistry({
     },
     {
       name: 'get_song',
-      description: 'Read a song score (grid, bars, tuplets, tempo, review metadata) from the library. For songs > 24 bars, returns lossless compact sparseBars by default so large scores fit MCP context; pass 0-based startBar/endBar to read a dense grid slice.',
+      description: 'Read a song score (grid, bars, tuplets, tempo, review metadata) from the library. Reads the saved file by default; pass source:"live" for the open song with its unsaved edits. For songs > 24 bars, returns lossless compact sparseBars by default so large scores fit MCP context; pass 0-based startBar/endBar to read a dense grid slice.',
       category: 'read.library',
       inputSchema: {
         type: 'object',
@@ -449,12 +714,18 @@ function createToolRegistry({
           name: { type: 'string', description: 'Song name in the library' },
           startBar: { type: 'integer', minimum: 0, description: 'Optional 0-based inclusive start bar index for slicing large scores' },
           endBar: { type: 'integer', minimum: 0, description: 'Optional 0-based inclusive end bar index for slicing large scores' },
+          source: { type: 'string', enum: ['saved', 'live'], description: 'saved (default) reads the library; live reads the open editor, including unsaved edits' },
           includeGrid: { type: 'boolean', description: 'Set true to force dense 2D grid output; defaults to false for >24-bar full reads' },
         },
         required: ['name'],
       },
       async handler(args) {
-        const name = requireNonEmptyString(args.name, 'name');
+        const name = requireNonEmptyString(args.name, 'name').trim();
+        if (args.source === 'live') {
+          const live = await requireService(dispatchWorkbench, 'dispatchWorkbench')({ type: 'get_live_song' });
+          if (live?.name !== name) throw new Error(`'${name}' is not open; the editor shows '${live?.name}'`);
+          return formatSongForAgent(live, args);
+        }
         const song = await requireService(callBackend, 'callBackend')('/api/song?name=' + encodeURIComponent(name));
         return formatSongForAgent(song, args);
       },
@@ -556,8 +827,8 @@ function createToolRegistry({
           startSec: { type: 'number', minimum: 0, description: 'Explicit start time in seconds' },
           endSec: { type: 'number', minimum: 0, description: 'Explicit end time in seconds (max 30s span)' },
           frameCount: { type: 'integer', minimum: 1, maximum: 8, description: 'Number of video frames to extract (1-8, default 4)' },
-          stem: { type: 'string', description: 'Audio source stem name (e.g. mix, drums, bass)' },
-          includeAudioBase64: { type: 'boolean', description: 'Set true to also return an MCP audio block if clip <= 2MB' },
+          stem: { type: 'string', description: 'Audio source: mix (default), drums, no_drums, kick, snare, toms, hh, ride or crash. Fails if that stem is not separated' },
+          includeAudioBase64: { type: 'boolean', description: 'Set true to also receive the clip as audio (up to 2 MB) when you can process sound' },
         },
       },
       async handler(args) {
@@ -863,7 +1134,7 @@ function createToolRegistry({
     },
     {
       name: 'manage_stems',
-      description: 'Inspect Demucs stem-separation status, trigger background stem separation (drums / no_drums / bass / vocals), or switch the active playback backing stem.',
+      description: 'Inspect Demucs stem-separation status, trigger background separation (drums, no_drums and six kit parts), or switch the active playback backing stem.',
       category: 'read.library',
       resolveCategory: (args) => {
         if (args?.action === 'separate') return 'library.write';
@@ -875,7 +1146,7 @@ function createToolRegistry({
         properties: {
           action: { type: 'string', enum: ['status', 'separate', 'select'], description: 'status=check stems, separate=run Demucs stem separation, select=switch active backing stem in player' },
           name: { type: 'string', description: 'Song name in library (required for status and separate)' },
-          stem: { type: 'string', description: 'Backing stem to select when action="select" ("" for full mix, "no_drums", "drums", "vocals", "bass", "other")' },
+          stem: { type: 'string', description: 'Backing stem for action="select": "" for the full mix, "no_drums", "drums", or one kit part: "kick", "snare", "toms", "hh", "ride", "crash"' },
         },
         required: ['action'],
       },
@@ -1161,7 +1432,7 @@ function createToolRegistry({
     },
     {
       name: 'edit_bar_meter',
-      description: 'Change the default song time signature (omit barIndex) or set a per-bar meter override (pass barIndex), supporting compound and odd meters like 6/8, 7/8, 5/4, 12/8.',
+      description: 'Change the default song time signature (omit barIndex) or set a per-bar meter override (pass barIndex), supporting compound and odd meters like 6/8, 7/8, 5/4, 12/8. Music keeps its position and bar lines move, so the bar count can change.',
       category: 'editor.mutate',
       inputSchema: {
         type: 'object',
@@ -1174,7 +1445,6 @@ function createToolRegistry({
             description: 'Time signature [numerator, denominator], e.g. [4, 4], [6, 8], [7, 8], [5, 4]',
           },
           barIndex: { type: 'integer', minimum: 0, description: 'Optional 0-based bar index; omit to change the song default meter' },
-          reflow: { type: 'boolean', description: 'When changing global meter, set true to reflow existing notes across barlines (default false keeps bar boundaries)' },
         },
         required: ['meter'],
       },
@@ -1242,7 +1512,7 @@ function createToolRegistry({
       inputSchema: {
         type: 'object',
         properties: {
-          bpm: { type: 'number', minimum: 1 },
+          bpm: { type: 'number', minimum: 20, maximum: 360 },
           offsetMs: { type: 'number' },
         },
       },
@@ -1276,7 +1546,7 @@ function createToolRegistry({
     },
     {
       name: 'edit_tuplet',
-      description: 'Create, update, or remove (count=0) a rational tuplet overlay in a bar, preserving lossless timing, tuplet flams (graceDrums), sticking, and optional grid note restoration on removal.',
+      description: 'Create, update, or remove (count=0) a rational tuplet overlay in a bar, with tuplet flams (graceDrums) and sticking. One tuplet fits a time range: hits must be passed to replace one that has notes. Removal drops its notes unless restoreNotes is true, which reports strokes moved to the nearest sixteenth.',
       category: 'editor.mutate',
       inputSchema: {
         type: 'object',
@@ -1450,7 +1720,7 @@ function createToolRegistry({
     },
     {
       name: 'edit_score_layout',
-      description: 'Update score metadata (scoreTitle, subtitle, author), notation system line breaks (1-based bar numbers), independent backing sourceTempo, or trimToDrums start mode.',
+      description: 'Update score metadata (scoreTitle, subtitle, author), notation system line breaks (1-based bar numbers), rehearsal marks (sectionMarks), independent backing sourceTempo, or trimToDrums start mode. Text fields are not part of Undo.',
       category: 'editor.mutate',
       inputSchema: {
         type: 'object',
@@ -1459,6 +1729,7 @@ function createToolRegistry({
           subtitle: { type: 'string', maxLength: 120 },
           author: { type: 'string', maxLength: 120 },
           systemBreaks: { type: 'array', items: { type: 'integer', minimum: 1 }, description: 'Full list of 1-based bar numbers that start a new stave system' },
+          sectionMarks: { type: 'object', additionalProperties: { type: 'string' }, description: 'Full map of rehearsal marks by 1-based bar, e.g. { "1": "Intro", "9": "A" }. Omitted bars lose their mark' },
           toggleSystemBreakBar: { type: 'integer', minimum: 1, description: 'Toggle a single 1-based bar number system break' },
           sourceTempo: {
             type: ['object', 'null'],
@@ -1474,6 +1745,7 @@ function createToolRegistry({
           ...(args.subtitle !== undefined ? { subtitle: args.subtitle } : {}),
           ...(args.author !== undefined ? { author: args.author } : {}),
           ...(Array.isArray(args.systemBreaks) ? { systemBreaks: args.systemBreaks } : {}),
+          ...(args.sectionMarks !== undefined ? { sectionMarks: args.sectionMarks } : {}),
           ...(args.toggleSystemBreakBar !== undefined ? { toggleSystemBreakBar: args.toggleSystemBreakBar } : {}),
           ...(args.sourceTempo !== undefined ? { sourceTempo: args.sourceTempo } : {}),
           ...(typeof args.trimToDrums === 'boolean' ? { trimToDrums: args.trimToDrums } : {}),
@@ -1489,7 +1761,7 @@ function createToolRegistry({
     },
     {
       name: 'set_playback',
-      description: 'Control workbench playback (play, pause, stop, toggle), position, single-bar audition, playback speed rate (0.25–2.0x), and drum/backing volumes.',
+      description: 'Control workbench playback (play, pause, stop, toggle), position, single-bar audition, playback speed rate (0.25–2.0x), drum/backing volumes, and band-limited listening of the backing.',
       category: 'read.workbench',
       inputSchema: {
         type: 'object',
@@ -1497,7 +1769,9 @@ function createToolRegistry({
           action: { type: 'string', enum: ['play', 'pause', 'stop', 'toggle'] },
           barIndex: { type: 'integer', minimum: 0 },
           cellIndex: { type: 'integer', minimum: 0 },
-          auditionBar: { type: ['integer', 'null'], minimum: 0, description: '0-based bar index to loop-audition a single bar' },
+          auditionBar: { type: ['integer', 'null'], minimum: 0, description: '0-based bar index to loop-audition a single bar; null ends the audition' },
+          auditionBeat: { type: 'integer', minimum: 1, description: 'With auditionBar, loop only this 1-based quarter-note beat' },
+          listenFocus: { type: 'string', enum: ['', 'kick', 'snare', 'toms', 'cymbals'], description: 'Filter the backing to one band by ear; "" restores full range' },
           playRate: { type: 'number', minimum: 0.25, maximum: 2.0, description: 'Playback speed multiplier (e.g. 0.5, 0.75, 1.0, 1.25)' },
           drumVolume: { type: 'number', minimum: 0, maximum: 1.5, description: 'Synthesized/sampled drum kit volume (0..1.5)' },
           backingVolume: { type: 'number', minimum: 0, maximum: 1.5, description: 'Backing audio volume (0..1.5)' },
@@ -1512,6 +1786,8 @@ function createToolRegistry({
         if (args.barIndex !== undefined) payload.barIndex = args.barIndex;
         if (args.cellIndex !== undefined) payload.cellIndex = args.cellIndex;
         if (args.auditionBar !== undefined) payload.auditionBar = args.auditionBar;
+        if (args.auditionBeat !== undefined) payload.auditionBeat = args.auditionBeat;
+        if (args.listenFocus !== undefined) payload.listenFocus = args.listenFocus;
         if (args.playRate !== undefined) payload.playRate = args.playRate;
         if (args.drumVolume !== undefined) payload.drumVolume = args.drumVolume;
         if (args.backingVolume !== undefined) payload.backingVolume = args.backingVolume;
@@ -1555,7 +1831,7 @@ function createToolRegistry({
           },
           queue: { type: 'array', items: { type: 'string' }, description: 'Song names in practice queue' },
           repeatQueue: { type: 'boolean' },
-          backingStem: { type: 'string', description: '"" (full audio), "no_drums", "drums", "vocals", "bass", "other"' },
+          backingStem: { type: 'string', description: 'Backing stem: "" for the full mix, "no_drums", "drums", or one kit part: "kick", "snare", "toms", "hh", "ride", "crash"' },
           reset: { type: 'boolean', description: 'Reset practice options back to defaults' },
         },
       },
@@ -1670,6 +1946,7 @@ function createToolRegistry({
               'lanReceive',
               'lanSend',
               'shortcuts',
+              'scoreCheck',
               null,
             ],
           },

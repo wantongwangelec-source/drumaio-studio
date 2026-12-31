@@ -236,3 +236,19 @@ def normalize_system_breaks(breaks):
         if iv >= 1:
             out.add(iv)
     return sorted(out)
+
+
+def normalize_section_marks(marks, total):
+    """Rehearsal marks by one-based bar, e.g. ``{"1": "A", "9": "Chorus"}``. Blank text removes a mark."""
+    if marks is None:
+        return {}
+    if not isinstance(marks, dict):
+        raise ValueError("section marks must be an object")
+    out = {}
+    for key, text in marks.items():
+        if not str(key).isascii() or not str(key).isdigit() or not isinstance(text, str):
+            raise ValueError("invalid section mark")
+        text = " ".join(text.split())[:24]
+        if text and 1 <= int(key) <= total:
+            out[int(key)] = text
+    return {str(k): out[k] for k in sorted(out)}

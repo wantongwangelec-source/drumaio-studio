@@ -2,7 +2,7 @@
 name: drum-notation-articulation
 description: Authoritative guide for professional drum notation in Drumaio Studio: odd/compound meters, rational tuplets with flams, articulation techniques, hand sticking, dynamic hairpins, and score layout.
 tags: [notation, meter, tuplets, techniques, sticking, dynamics, layout]
-recommendedTools: [get_workbench_state, edit_bar_meter, edit_tuplet, edit_techniques, edit_sticking, edit_dynamics, edit_score_layout, save_current_song]
+recommendedTools: [get_workbench_state, edit_bar_meter, edit_tuplet, edit_techniques, edit_sticking, edit_dynamics, edit_score_layout, suggest_sticking, check_score, save_current_song]
 ---
 
 # Professional Drum Notation & Articulation
@@ -15,7 +15,8 @@ Use this skill when engraving detailed drum sheet music, rudiment exercises, or 
 2. **Rational Tuplets & Tuplet Flams (`edit_tuplet`)**:
    - Supports counts `2..12` across any contiguous cell range (`start`, `len`), optionally row-scoped (`rows`).
    - Each hit supports `drums: { Drum: 1|2|3 }` (normal/ghost/accent), `graceDrums: ["Snare"]` (tuplet flam), and `sticking: "R"|"L"|"r"|"l"`.
-   - Pass `count: 0, restoreNotes: true` to dissolve a tuplet while preserving its hits on the straight grid.
+   - One tuplet fits a time range. Combine simultaneous rows in one tuplet, and pass `hits` to replace one that has notes.
+   - Pass `count: 0, restoreNotes: true` to dissolve a tuplet onto the straight grid. Strokes between sixteenths move to the nearest cell, and `movedStrokes` reports how many.
 3. **Drum Techniques (`edit_techniques`)**:
    - `Snare`: `snare-rimshot`, `snare-cross-stick`
    - `Ride`: `ride-bell`
@@ -24,7 +25,14 @@ Use this skill when engraving detailed drum sheet music, rudiment exercises, or 
    - `Crash 1`, `Crash 2`, `China`: `cymbal-choke`
 4. **Sticking (`edit_sticking`)**:
    - Valid hands: `R`, `L` (primary/accented), `r`, `l` (soft/ghost), or two-character masks (`RL`, `rr`) for double-32nd cells. Not allowed on `Kick` or `hihat-pedal`.
-   - Supports both straight grid cells and tuplet slots (`tupletIndex`, `slot`).
+   - Supports both straight grid cells and tuplet slots (`tupletIndex`, `slot`). The cell must hold a note.
+   - `suggest_sticking({ startBar, endBar })` works out a playable assignment. Print sticking for fills and rudiments, not for every groove bar.
 5. **Dynamics & Layout (`edit_dynamics`, `edit_score_layout`)**:
    - Add `crescendo` / `diminuendo` hairpins across bar/cell spans (full-kit or row-scoped).
-   - Set `systemBreaks` (1-based bar numbers), `scoreTitle`, `subtitle`, `author`, and `sourceTempo`.
+   - Mark sections with `sectionMarks` (1-based bars, e.g. `{ "1": "Intro", "9": "A" }`) and start each on a new line with `systemBreaks` (1-based bars that open a system).
+   - Aim for four bars per line. Set `scoreTitle`, `subtitle`, `author`, and `sourceTempo`.
+
+## Readability check
+- Turn on the drum legend in the performance view before printing.
+- Write one typical bar for a repeated groove and keep only the variations that matter. `check_score()` lists bars that differ once.
+- Keep the number of toms consistent. `check_score()` reports kit use.

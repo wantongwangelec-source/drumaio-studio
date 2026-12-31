@@ -82,14 +82,16 @@ describe("meterReflow — whole-score signature", () => {
       },
     ];
     song.dynamics = [{ start: 3, len: 13, mode: "cresc" }];
-    // 1-based: break after source bar 1, whose 16 columns become new bars 1–4.
-    song.systemBreaks = [1];
+    // 1-based bars that open a new system or section. Source bar 2 becomes new bars 5–8.
+    song.systemBreaks = [2];
+    song.sectionMarks = { "1": "A", "2": "B" };
 
     const short = reflowSongMeter(song, [1, 4]);
     expect(short.total).toBe(8);
     expect(short.grid[0]).toEqual(song.grid[0]);
-    // The break stays after the LAST new bar that holds source bar 1's music, i.e. after bar 4.
-    expect(short.systemBreaks).toEqual([4]);
+    // Both stay on the new bar that starts with source bar 2's first note.
+    expect(short.systemBreaks).toEqual([5]);
+    expect(short.sectionMarks).toEqual({ "1": "A", "5": "B" });
     // A crescendo over the same 13 sixteenths keeps its span and its shape.
     expect(short.dynamics).toEqual(song.dynamics);
 

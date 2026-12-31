@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { AgentTask } from "../editor/levels";
 import {
   AlertCircle,
   ArrowRight,
@@ -155,6 +156,10 @@ export interface AgentDockProps {
   onSettingsChanged?: (next: AgentPublicSettings) => void;
   externalDetectedClis?: DetectedLocalCli[];
   onRefreshClis?: () => Promise<DetectedLocalCli[] | void>;
+  /** Work started from elsewhere in the workbench. It is sent once, in a fresh context. */
+  task?: AgentTask | null;
+  onTaskStart?: (task: AgentTask) => void;
+  onTaskEnd?: (task: AgentTask, ok: boolean) => void;
   onSaveCliSettings?: (
     patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs" | "cliModel" | "cliEffort">,
   ) => Promise<AgentPublicSettings | void>;
@@ -297,6 +302,8 @@ function formatRunStatusLabel(status: string, lang: Lang): string {
       return tPair(lang, "正在思考…", "Thinking…");
     case "calling-tool":
       return tPair(lang, "正在调用鼓谱工具…", "Running workbench tools…");
+    case "retrying":
+      return tPair(lang, "模型服务繁忙，稍后自动重试…", "Model service is busy. Retrying…");
     case "streaming":
       return tPair(lang, "正在生成回复…", "Responding…");
     case "running":
@@ -439,7 +446,7 @@ export function buildExternalMcpPrompt(mcpStatus: McpStatus | null, lang: Lang):
       "```",
       "",
       "## 2. 完整工作台 MCP 工具",
-      "- **曲库、新建、扒谱与导出**：`list_songs`、`get_song`、`get_song_media`、`get_bar_images`、`get_song_media_excerpt`、`get_capabilities`、`list_rhythm_packs`、`create_draft_song`、`open_song`、`rename_song`、`delete_song`、`restore_song_original`、`fetch_video_url`、`get_job_status`、`process_video`、`align_song_tempo`、`convert_song_info`、`export_song`、`manage_stems`、`manage_lan_share`",
+      "- **曲库、新建、扒谱与导出**：`list_songs`、`get_song`、`get_song_media`、`get_bar_images`、`get_song_media_excerpt`、`get_capabilities`、`list_rhythm_packs`、`create_draft_song`、`open_song`、`rename_song`、`delete_song`、`restore_song_original`、`fetch_video_url`、`get_job_status`、`process_video`、`align_song_tempo`、`check_score`（可演奏性、段落、过门）、`compare_score_audio`（与分离鼓轨核对）、`suggest_sticking`、`simplify_score`、`convert_song_info`、`export_song`、`manage_stems`、`manage_lan_share`",
       "- **全量鼓谱编辑（可撤销）**：`edit_cells`（支持多小节批量）、`copy_bars`、`edit_bar_bpm`、`edit_bar_meter`、`insert_bar`、`delete_bar`、`set_tempo`、`set_groove_feel`、`edit_tuplet`（含连音倚音）、`edit_techniques`、`edit_sticking`、`edit_dynamics`、`edit_score_layout`、`save_current_song`、`undo_editor`、`redo_editor`",
       "- **播放、练习、鼓组音色与视图**：`get_workbench_state`、`set_playback`（倍速/音量/试听）、`configure_practice`（循环/节拍器/速度阶梯/空拍/伴奏轨）、`configure_drum_kit`（鼓组/单鼓音色/混音/试听）、`control_workbench_view`（五线谱/自然间距/原图/弹窗含演奏录屏）",
       "- **技能与动态界面定制**：`list_skills`、`read_skill`、`save_user_skill`、`get_ui_spec`、`patch_ui_spec`、`rollback_ui_spec`",
@@ -448,6 +455,7 @@ export function buildExternalMcpPrompt(mcpStatus: McpStatus | null, lang: Lang):
       "1. 修改任何小节前，先调用 `get_workbench_state` 查看当前打开的曲目、拍号、BPM、播放/练习与音色状态；需要专业流程指引时可调用 `list_skills` / `read_skill`。",
       "2. 发 B 站 / YouTube 链接扒谱时，省略 `name` 自动解析标题，并用 `get_job_status(name, waitSeconds=15)` 耐心跟进至 `done=true`；如伴奏有分段漂移可调用 `align_song_tempo`。",
       "3. 保留精准分数连音与 `.dmo` 无损数据，不随意四舍五入连音或删掉已有音符；如客户端弹出授权确认，请等待我同意后继续。",
+      "4. 整首扒谱或大范围校对时可参考 `read_skill(\"drum-transcription-method\")`：先对速度和结构，再按底鼓军鼓、镲片、过门、装饰、力度逐层走完整首，每层后运行 `check_score`。检查结果只标出可疑位置，小改动可以直接做，方法和顺序由你按任务决定；推断和无法确认的小节要说明。",
       "",
       "请先连接 `drumaio` MCP，调用 `get_workbench_state` 汇报当前打开的鼓谱概况，然后等待我的下一步指令。",
     ].join("\n");
@@ -463,7 +471,7 @@ export function buildExternalMcpPrompt(mcpStatus: McpStatus | null, lang: Lang):
     "```",
     "",
     "## 2. Full Workbench MCP Tools",
-    "- **Library, Drafts, Transcription & Export**: `list_songs`, `get_song`, `get_song_media`, `get_bar_images`, `get_song_media_excerpt`, `get_capabilities`, `list_rhythm_packs`, `create_draft_song`, `open_song`, `rename_song`, `delete_song`, `restore_song_original`, `fetch_video_url`, `get_job_status`, `process_video`, `align_song_tempo`, `convert_song_info`, `export_song`, `manage_stems`, `manage_lan_share`",
+    "- **Library, Drafts, Transcription & Export**: `list_songs`, `get_song`, `get_song_media`, `get_bar_images`, `get_song_media_excerpt`, `get_capabilities`, `list_rhythm_packs`, `create_draft_song`, `open_song`, `rename_song`, `delete_song`, `restore_song_original`, `fetch_video_url`, `get_job_status`, `process_video`, `align_song_tempo`, `check_score` (playability, sections, fills), `compare_score_audio` (against separated stems), `suggest_sticking`, `simplify_score`, `convert_song_info`, `export_song`, `manage_stems`, `manage_lan_share`",
     "- **Full Score Editing (undoable)**: `edit_cells` (single or multi-bar), `copy_bars`, `edit_bar_bpm`, `edit_bar_meter`, `insert_bar`, `delete_bar`, `set_tempo`, `set_groove_feel`, `edit_tuplet` (with tuplet flams), `edit_techniques`, `edit_sticking`, `edit_dynamics`, `edit_score_layout`, `save_current_song`, `undo_editor`, `redo_editor`",
     "- **Playback, Practice, Drum Kit & View**: `get_workbench_state`, `set_playback` (rate/volumes/audition), `configure_practice` (loop/metronome/speedLadder/gap/stems), `configure_drum_kit` (kits/variants/mix/preview), `control_workbench_view` (notation/spacing/modals incl. performance print & recording)",
     "- **Skills & Live UI Studio**: `list_skills`, `read_skill`, `save_user_skill`, `get_ui_spec`, `patch_ui_spec`, `rollback_ui_spec`",
@@ -472,6 +480,7 @@ export function buildExternalMcpPrompt(mcpStatus: McpStatus | null, lang: Lang):
     "1. Call `get_workbench_state` before mutating any bars, and check `list_skills` / `read_skill` for workflow skills.",
     "2. For Bilibili/YouTube transcription, omit `name` to auto-resolve the title and poll patiently with `get_job_status(name, waitSeconds=15)` until `done=true`; use `align_song_tempo` for live tempo drift.",
     "3. Preserve exact rational tuplets and lossless `.dmo` fidelity; when Drumaio prompts for approval, wait for me to approve in the desktop app.",
+    "4. For a whole-song transcription or large review, consult `read_skill(\"drum-transcription-method\")`: settle tempo and structure, then work through skeleton, timeline, fills, ornaments and dynamics across the whole song, running `check_score` after each layer. Findings mark places to inspect. Make small edits directly, and choose the method and order that suit the task. Tell me what you inferred or could not verify.",
     "",
     "Please connect to the `drumaio` MCP server, call `get_workbench_state` to summarize the active drum score, and wait for my next instruction.",
   ].join("\n");
@@ -489,6 +498,9 @@ export const AgentDock: React.FC<AgentDockProps> = ({
   externalDetectedClis,
   onRefreshClis,
   onSaveCliSettings,
+  task,
+  onTaskStart,
+  onTaskEnd,
 }) => {
   const bridge = bridgeProp ?? getDefaultBridge();
 
@@ -1014,9 +1026,15 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     }
   };
 
-  const handleSendMessage = async (overrideText?: string) => {
+  const handleSendMessage = async (overrideText?: string, fresh = false): Promise<boolean> => {
     const text = (overrideText !== undefined ? overrideText : promptText).trim();
-    if (!text || settings.provider === "external-mcp") return;
+    if (!text) return false;
+    if (settings.provider === "external-mcp") {
+      if (fresh) {
+        setDockError(tPair(lang, "外部 MCP 模式不能从这里启动。请改选 API 或本机 CLI，或在外部客户端里执行同名技能。", "External MCP mode cannot start work here. Choose the API or a local CLI, or run the same skill in your client."));
+      }
+      return false;
+    }
     if (!bridge?.sendAgentMessage) {
       setConfigExpanded(false);
       setDockError(
@@ -1026,7 +1044,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
           "Chat Agent runs inside the Electron desktop app (local MCP gateway & encrypted keys). Browser preview cannot run Agent chats—use the desktop app or `npm run dev`.",
         ),
       );
-      return;
+      return false;
     }
 
     setDockError("");
@@ -1035,7 +1053,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     const prevRunId = activeRunIdRef.current;
     const runId = makeRunId();
     const history: Array<{ role: "user" | "assistant"; content: string }> = [];
-    for (const turn of turns) {
+    for (const turn of fresh ? [] : turns) {
       if (turn.userText) {
         history.push({ role: "user", content: turn.userText });
       }
@@ -1077,7 +1095,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     try {
       if (prevRunId && bridge.cancelAgentRun) {
         await bridge.cancelAgentRun(prevRunId).catch(() => {});
-        if (activeRunIdRef.current !== runId) return;
+        if (activeRunIdRef.current !== runId) return false;
       }
       const res = await bridge.sendAgentMessage({
         runId,
@@ -1096,6 +1114,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
           ),
         );
       }
+      return true;
     } catch (err) {
       if (!finalizedRunsRef.current.has(runId)) {
         const rawErr = formatError(err);
@@ -1112,10 +1131,21 @@ export const AgentDock: React.FC<AgentDockProps> = ({
           ),
         );
       }
+      return false;
     } finally {
       setActiveRunId((curr) => (curr === runId ? null : curr));
     }
   };
+
+  const startedTask = useRef("");
+  useEffect(() => {
+    // Wait for the stored provider, so work never starts with the default one.
+    if (!task || startedTask.current === task.id || (bridge?.readAgentSettings && externalSettings === null)) return;
+    startedTask.current = task.id;
+    setActiveTab("chat");
+    onTaskStart?.(task);
+    void handleSendMessage(task.text, true).then((ok) => onTaskEnd?.(task, ok));
+  });
 
   const handleCancelRun = async () => {
     if (!activeRunId || !bridge?.cancelAgentRun) return;

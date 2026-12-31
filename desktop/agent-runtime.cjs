@@ -40,7 +40,14 @@ const WORKDIR_PRESETS = new Set([
   'iflow',
   'qodercli',
 ]);
-const MAX_TOOL_ROUNDS = 8;
+// A whole-song transcription takes many tool calls, so length is not limited. Only a run that keeps
+// asking the same question and getting the same answer is ended, with a written summary.
+const REPEAT_HINT = 4;
+const REPEAT_STOP = 8;
+const POLLING_TOOLS = new Set(['get_job_status', 'manage_stems', 'manage_lan_share']);
+const RETRY_STATUS = new Set([408, 429, 500, 502, 503, 504, 529]);
+const MAX_RETRIES = 4;
+const AUDIO_FORMATS = { 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/wav': 'wav', 'audio/x-wav': 'wav' };
 const VALID_HISTORY_ROLES = new Set(['system', 'user', 'assistant', 'tool']);
 
 function isLoopbackHostname(hostname) {
@@ -1702,12 +1709,15 @@ async function buildSystemPrompt(activeSkills, skillsManager) {
   const sections = [
     'You are the built-in AI assistant for Drumaio Studio, a bilingual drum score workbench connected live via the drumaio MCP server.',
     'You have full control over the entire Drumaio Studio workbench via drumaio MCP tools — no filesystem or shell tools are needed or available (Drumaio Studio automatically handles user approval prompts and Undo history).',
-    'Library & Transcription: list_songs, get_song (long songs > 24 bars return compact lossless sparseBars; pass 0-based startBar/endBar for dense slices), get_song_media (inventory of cropped bar images, full score, original video/audio/PDF paths & stems inside DRUMAIO_DATA_DIR), get_bar_images (returns multimodal image blocks for up to 8 1-based bars plus timestamps and sparse hits), get_song_media_excerpt (extracts video frames and/or audio clip excerpts for a bar/time range and returns original video/audio/stem paths so you can decide whether to process them directly), get_capabilities, list_rhythm_packs, create_draft_song (blank or built-in rhythmId), open_song, rename_song, delete_song, restore_song_original, fetch_video_url, get_job_status, process_video, align_song_tempo, convert_song_info, export_song (writes to DRUMAIO_DATA_DIR/exports/), manage_stems, and manage_lan_share.',
-    'Live Score Editing (undoable): edit_cells (single-bar or multi-bar barEdits, up to 128 cells/call; state 0=off, 1=normal, 2=ghost, 3=flam/grace, 4-6=32nd, 7-9=ghost 32nd, 10=accent, 11-13=accent 32nd, 14=roll), copy_bars (duplicate/overwrite bar ranges), edit_bar_bpm, edit_bar_meter (global or per-bar odd/compound meters), insert_bar, delete_bar, set_tempo, set_groove_feel, edit_tuplet (supports graceDrums flams, sticking, and restoreNotes), edit_techniques (snare-rimshot, snare-cross-stick, ride-bell, hihat-pedal, hihat-half, cymbal-choke), edit_sticking (R/L/r/l), edit_dynamics (crescendo/diminuendo), edit_score_layout (scoreTitle/subtitle/author/systemBreaks/sourceTempo/trimToDrums), save_current_song, undo_editor, and redo_editor.',
-    'Playback, Practice, Sounds & View: get_workbench_state, set_playback (play/pause/stop/toggle, position, auditionBar, playRate 0.25-2x, drumVolume, backingVolume), configure_practice (loopRange, metronome, subdivisions, countIn, gap, speedLadder, queue, backingStem), configure_drum_kit (listCatalog, switch kit rock/jazz/funk/vintage/etc., per-drum variants, drumMix volumes/colors, preview), and control_workbench_view (notation/naturalSpacing/source/labels/barsPerRow/theme/lang/selectCell/goHome/openModal including performance PDF & 1080p MP4 recording).',
+    'Library & Transcription: list_songs, get_song (long songs > 24 bars return compact lossless sparseBars; pass 0-based startBar/endBar for dense slices, and source:"live" for the open song with unsaved edits), get_song_media (inventory of cropped bar images, full score, original video/audio/PDF paths & stems inside DRUMAIO_DATA_DIR), get_bar_images (returns multimodal image blocks for up to 8 1-based bars plus timestamps and sparse hits), get_song_media_excerpt (extracts video frames and/or audio clip excerpts for a bar/time range and returns original video/audio/stem paths so you can decide whether to process them directly), get_capabilities, list_rhythm_packs, create_draft_song (blank or built-in rhythmId), open_song, rename_song, delete_song, restore_song_original, fetch_video_url, get_job_status, process_video, align_song_tempo, check_score (playability, structure, fills, verified fixes), compare_score_audio (written strokes against separated stems), suggest_sticking, simplify_score, get_bar_spectrogram (image of an excerpt with written strokes marked), analyze_timbre (attack, decay and brightness of each written stroke), match_groove (closest built-in patterns by style), review_layers (show, solo and mark layers), convert_song_info, export_song (writes to DRUMAIO_DATA_DIR/exports/), manage_stems, and manage_lan_share.',
+    'Live Score Editing (undoable): edit_cells (single-bar or multi-bar barEdits, up to 128 cells/call; state 0=off, 1=normal, 2=ghost, 3=flam/grace, 4-6=32nd, 7-9=ghost 32nd, 10=accent, 11-13=accent 32nd, 14=roll), copy_bars (duplicate/overwrite bar ranges), edit_bar_bpm, edit_bar_meter (global or per-bar odd/compound meters), insert_bar, delete_bar, set_tempo, set_groove_feel, edit_tuplet (supports graceDrums flams, sticking, and restoreNotes), edit_techniques (snare-rimshot, snare-cross-stick, ride-bell, hihat-pedal, hihat-half, cymbal-choke), edit_sticking (R/L/r/l), edit_dynamics (crescendo/diminuendo), edit_score_layout (scoreTitle/subtitle/author/systemBreaks/sectionMarks/sourceTempo/trimToDrums), save_current_song, undo_editor, and redo_editor.',
+    'Playback, Practice, Sounds & View: get_workbench_state, set_playback (play/pause/stop/toggle, position, auditionBar, playRate 0.25-2x, drumVolume, backingVolume, listenFocus kick/snare/toms/cymbals), configure_practice (loopRange, metronome, subdivisions, countIn, gap, speedLadder, queue, backingStem), configure_drum_kit (listCatalog, switch kit rock/jazz/funk/vintage/etc., per-drum variants, drumMix volumes/colors, preview), and control_workbench_view (notation/naturalSpacing/source/labels/barsPerRow/theme/lang/selectCell/goHome/openModal including performance PDF & 1080p MP4 recording).',
     'Video/URL transcription workflow: when the user gives a Bilibili or YouTube link via fetch_video_url, prefer a clean human-readable song title or omit `name` so Drumaio Studio auto-resolves the video title — never use a raw BV/video ID as the song name unless requested. Downloading and OMR/ADT transcription run asynchronously in the background and typically take 1–3 minutes; monitor progress with get_job_status(name, waitSeconds=15, sinceStage, sincePct) until done=true instead of repeatedly calling list_songs or calling get_song before completion, and do not give up while pct is advancing. Once done=true, open or inspect the song with open_song / get_song.',
     'Follow DMO lossless rational-time and tuplet invariants: never round rational tuplets or overwrite tuplet-covered cells with straight grid hits. Inspect workbench state and relevant built-in skills (list_skills / read_skill) before complex workflows.',
-    'When proofreading or verifying a score against its source, call get_song_media first, then visually inspect disputed bars with get_bar_images (or extract frames/audio with get_song_media_excerpt) before making edits.',
+    'Transcription has three levels: the machine level already ran at import; "arrangement-proofreading" judges the chart as music; "exact-restoration" settles every disputed stroke with get_bar_evidence, edits and judge_strokes. Read the matching skill when asked for a level. The skill "drum-transcription-method" holds a proven order for whole-song transcription (clock, structure, then one layer at a time across the song) and the meaning of each check. Read it for a full transcription or a large review. For a small or specific request, act directly. You choose the tools, order and depth, may combine or skip steps, and may work differently when the material calls for it.',
+    'Two things protect the user, whatever method you choose: do not present a guess as something you saw or heard, and do not discard notes just to clear a finding. check_score, compare_score_audio, analyze_timbre and match_groove mark places to inspect. State what you inferred and what you could not verify.',
+    'There is no limit on the number of tool calls. For long work, save with save_current_song at natural points when the user asked for the result to be kept, and continue until the request is finished.',
+    'When proofreading or verifying a score against its source, get_song_media shows what evidence exists; get_bar_images shows printed bars; get_song_media_excerpt returns frames, and audio when includeAudioBase64 is true.',
     'You also own full workspace UI customization via get_ui_spec, patch_ui_spec, list_ui_history, rollback_ui_spec, and reset_ui_spec: you can set layout density, customize any CSS theme token (--*), insert widgets/panels/buttons/metrics/toggles/sliders or sandboxed HTML widgets into slots, hide non-protected controls, and bind custom macros or shortcuts directly from natural-language user requests.',
   ];
 
@@ -1821,6 +1831,7 @@ function createAgentRuntime({
   emitEvent = () => {},
   execPath = process.execPath,
   isPackaged = false,
+  retryBaseMs = 1000,
 }) {
   const activeRuns = new Map();
 
@@ -1874,10 +1885,15 @@ function createAgentRuntime({
               type: 'image_url',
               image_url: { url: `data:${block.mimeType || 'image/png'};base64,${block.data}` },
             });
+          } else if (block.type === 'audio' && typeof block.data === 'string' && block.data && AUDIO_FORMATS[block.mimeType || 'audio/mpeg']) {
+            imageBlocks.push({
+              type: 'input_audio',
+              input_audio: { data: block.data, format: AUDIO_FORMATS[block.mimeType || 'audio/mpeg'] },
+            });
           }
         }
         const combinedText = textParts.join('\n');
-        emit({ runId, type: 'tool-result', ...(callId ? { callId } : {}), tool: fnName, ok: true, result: { text: combinedText, imageCount: imageBlocks.length } });
+        emit({ runId, type: 'tool-result', ...(callId ? { callId } : {}), tool: fnName, ok: true, result: { text: combinedText, imageCount: imageBlocks.filter((b) => b.type === 'image_url').length, audioCount: imageBlocks.filter((b) => b.type === 'input_audio').length } });
         return {
           message: {
             role: 'tool',
@@ -1907,6 +1923,99 @@ function createAgentRuntime({
     }
   }
 
+  function pause(ms, signal) {
+    return new Promise((resolvePromise, reject) => {
+      const stop = () => { clearTimeout(timer); reject(createAbortError()); };
+      const timer = setTimeout(() => { signal.removeEventListener('abort', stop); resolvePromise(); }, ms);
+      if (signal.aborted) stop();
+      else signal.addEventListener('abort', stop, { once: true });
+    });
+  }
+
+  /** Replace media the endpoint refuses with a note. Returns the kind that was removed, if any. */
+  function dropMedia(messages, type) {
+    let dropped = false;
+    const note = type === 'input_audio'
+      ? '[Audio omitted: this model cannot hear audio. Use get_bar_spectrogram, analyze_timbre and compare_score_audio, and say that you did not listen.]'
+      : '[Image omitted: this model cannot see images. Use the structured tool data, and say that you did not look at the source.]';
+    for (const message of messages) {
+      if (!Array.isArray(message.content) || !message.content.some((c) => c.type === type)) continue;
+      message.content = message.content.map((c) => (c.type === type ? { type: 'text', text: note } : c));
+      dropped = true;
+    }
+    return dropped;
+  }
+
+  /** Shorten finished steps, oldest first. The request, the recent steps and every call stay in place. */
+  function compactHistory(messages, keep) {
+    let changed = false;
+    const recent = messages.length - keep;
+    messages.forEach((message, index) => {
+      if (index >= recent) return;
+      if (message.role === 'tool' && message.content.length > 400) {
+        message.content = `${message.content.slice(0, 200)}\n[Earlier tool output omitted to free context. Call the tool again if you need it.]`;
+        changed = true;
+      } else if (Array.isArray(message.content)) {
+        message.content = '[Earlier source media omitted to free context. Request it again if you need it.]';
+        changed = true;
+      }
+    });
+    return changed;
+  }
+
+  /** Post one turn, adapting to the endpoint: temporary failures, unsupported media, and a full context. */
+  async function requestTurn(runId, runState, endpointUrl, headers, settings, messages, tools, finishing) {
+    const { signal } = runState.abortController;
+    let retries = 0;
+    const keepSteps = [24, 12, 6, 2];
+    for (;;) {
+      if (runState.noAudio) dropMedia(messages, 'input_audio');
+      if (runState.noImages) dropMedia(messages, 'image_url');
+      let response;
+      let failure;
+      try {
+        response = await fetch(endpointUrl.href, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ model: settings.model, messages, ...(tools.length > 0 ? { tools } : {}), ...(tools.length > 0 && finishing ? { tool_choice: 'none' } : {}) }),
+          signal,
+        });
+        if (response.ok) return await response.json();
+      } catch (error) {
+        if (signal.aborted) throw createAbortError();
+        failure = error;
+      }
+      const status = response?.status || 0;
+      const errText = response ? await response.text().catch(() => '') : failure.message;
+      if (status === 413 || (status === 400 && /context|too (long|large|many)|token|maximum.*length/i.test(errText))) {
+        // Give up recent work only when dropping older work was not enough.
+        let changed = false;
+        while (!changed && keepSteps.length > 0) changed = compactHistory(messages, keepSteps.shift());
+        if (changed) continue;
+      }
+      if ([400, 404, 415, 422].includes(status)) {
+        const audioMentioned = /audio|modalit/i.test(errText);
+        if (!runState.noImages && !audioMentioned && /image|vision|modalit/i.test(errText) && dropMedia(messages, 'image_url')) {
+          runState.noImages = true;
+          continue;
+        }
+        if (!runState.noAudio && dropMedia(messages, 'input_audio')) {
+          runState.noAudio = true;
+          continue;
+        }
+      }
+      if ((RETRY_STATUS.has(status) || (failure && retries < 2)) && retries < MAX_RETRIES) {
+        const asked = Number(response?.headers.get('retry-after')) * 1000;
+        retries++;
+        emit({ runId, type: 'status', status: 'retrying' });
+        await pause(asked > 0 ? Math.min(asked, 60000) : retryBaseMs * 2 ** (retries - 1), signal);
+        continue;
+      }
+      if (failure) throw failure;
+      throw new Error(`LLM request failed (${status}): ${errText.slice(0, 400)}`);
+    }
+  }
+
   async function runOpenAiCompatible(runId, runState, settings, text, history) {
     if (!settings.endpoint) {
       throw new Error('OpenAI-compatible endpoint is required');
@@ -1929,40 +2038,25 @@ function createAgentRuntime({
 
     emit({ runId, type: 'status', status: 'running' });
 
-    for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (settings.key) {
+      headers.Authorization = `Bearer ${settings.key}`;
+    }
+    let lastStep = '';
+    let repeats = 0;
+
+    for (;;) {
       if (runState.cancelled || runState.abortController.signal.aborted) {
         throw createAbortError();
       }
-
-      const headers = { 'Content-Type': 'application/json' };
-      if (settings.key) {
-        headers.Authorization = `Bearer ${settings.key}`;
-      }
-      const requestBody = {
-        model: settings.model,
-        messages,
-        ...(openAiTools.length > 0 ? { tools: openAiTools } : {}),
-      };
-
-      const response = await fetch(endpointUrl.href, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(requestBody),
-        signal: runState.abortController.signal,
-      });
-
-      if (!response.ok) {
-        const errText = await response.text().catch(() => '');
-        throw new Error(`LLM request failed (${response.status}): ${errText.slice(0, 400)}`);
-      }
-
-      const payload = await response.json();
+      const finishing = repeats >= REPEAT_STOP;
+      const payload = await requestTurn(runId, runState, endpointUrl, headers, settings, messages, openAiTools, finishing);
       const message = payload?.choices?.[0]?.message;
       if (!message || typeof message !== 'object') {
         throw new Error('Invalid LLM response: missing choices[0].message');
       }
 
-      const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+      const toolCalls = !finishing && Array.isArray(message.tool_calls) ? message.tool_calls : [];
       const assistantEntry = {
         role: 'assistant',
         content: message.content ?? '',
@@ -1980,12 +2074,9 @@ function createAgentRuntime({
         return { runId, text: finalText };
       }
 
-      if (round >= MAX_TOOL_ROUNDS) {
-        throw new Error(`Maximum tool-calling rounds (${MAX_TOOL_ROUNDS}) exceeded`);
-      }
-
       emit({ runId, type: 'status', status: 'calling-tool' });
       const pendingImages = [];
+      const outcomes = [];
       for (const tc of toolCalls) {
         if (runState.cancelled || runState.abortController.signal.aborted) {
           throw createAbortError();
@@ -1993,24 +2084,33 @@ function createAgentRuntime({
         const toolResult = await executeToolCall(runId, tc);
         if (toolResult && toolResult.message && Array.isArray(toolResult.imageBlocks)) {
           messages.push(toolResult.message);
+          outcomes.push(toolResult.message.content);
           pendingImages.push(...toolResult.imageBlocks);
         } else {
           messages.push(toolResult);
+          outcomes.push(toolResult.content);
         }
       }
       if (pendingImages.length > 0) {
         messages.push({
           role: 'user',
           content: [
-            { type: 'text', text: 'Here are the requested source images returned by the tool call(s) above:' },
+            { type: 'text', text: 'Here is the requested source media returned by the tool call(s) above:' },
             ...pendingImages,
           ],
         });
       }
+      const step = JSON.stringify([toolCalls.map((tc) => [tc.function?.name, tc.function?.arguments]), outcomes]);
+      const polling = toolCalls.every((tc) => POLLING_TOOLS.has(tc.function?.name));
+      repeats = step === lastStep && !polling ? repeats + 1 : 0;
+      lastStep = step;
+      if (repeats === REPEAT_HINT) {
+        messages.push({ role: 'user', content: '[Drumaio] The same call has returned the same result several times. Try different arguments or another tool, or report what is blocking you.' });
+      } else if (repeats === REPEAT_STOP) {
+        messages.push({ role: 'user', content: '[Drumaio] Stop calling tools now. Summarize what was changed, what is verified and what remains.' });
+      }
       emit({ runId, type: 'status', status: 'running' });
     }
-
-    throw new Error(`Maximum tool-calling rounds (${MAX_TOOL_ROUNDS}) exceeded`);
   }
 
   async function runLocalCli(runId, runState, settings, text, history) {
@@ -2350,7 +2450,6 @@ function createAgentRuntime({
 module.exports = {
   DETECTED_CLI_IDS,
   CLI_EFFORT_SUPPORT,
-  MAX_TOOL_ROUNDS,
   pickPreferredCliPath,
   buildCliSearchDirs,
   buildEnrichedCliEnv,

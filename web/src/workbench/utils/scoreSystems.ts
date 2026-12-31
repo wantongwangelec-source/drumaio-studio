@@ -43,6 +43,7 @@ export function buildScoreSystems(
       dynamics: barNotationDynamics(song.dynamics, index, song.cellsPerBar, cells),
       showTimeSignature: index === 0 || !sameMeter(meter, meterAt(song, index - 1)),
       bpmChange,
+      sectionMark: song.sectionMarks?.[String(index + 1)],
       widthUnits,
     };
   });
@@ -71,7 +72,7 @@ export function buildScoreSystems(
     const bar = bars[index];
     // Condense the leading silence as before. Breaks, meter changes and BPM marks
     // inside that silence must retain their own bar positions.
-    while (index + 1 < leadingRestEnd && !breaks.has(index + 2) &&
+    while (index + 1 < leadingRestEnd && !breaks.has(index + 2) && !bars[index + 1].sectionMark &&
       !bars[index + 1].showTimeSignature && !bars[index + 1].bpmChange) {
       bar.endBar = ++index;
     }

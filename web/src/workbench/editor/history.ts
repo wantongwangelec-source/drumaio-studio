@@ -22,6 +22,7 @@ import {
 import { gridStride, sameMeter } from "../../drummer-shared/domain/meter";
 import type { CellTechniques } from "../../drummer-shared/domain/techniques";
 import type { BarMeta, GrooveFeel, SongPayload } from "../api/client";
+import { moveReview } from "./audioReview";
 import type { SourceTempo } from "../audio/sourceTimeline";
 
 export interface EditorSnapshot {
@@ -38,6 +39,9 @@ export interface EditorSnapshot {
   bars: BarMeta[];
   dynamics: PatternDynamics[];
   systemBreaks: number[];
+  sectionMarks?: Record<string, string>;
+  layerReview?: Record<string, string>;
+  audioReview?: Record<string, "kept" | "agent">;
   loopRange?: LoopRange;
   warnings?: string[];
   expertDecisions?: SongPayload["expertDecisions"];
@@ -115,6 +119,9 @@ export function cloneSnapshot(s: EditorSnapshot): EditorSnapshot {
     })),
     dynamics: s.dynamics.map((d) => ({ ...d, rows: d.rows ? [...d.rows] : undefined })),
     systemBreaks: [...s.systemBreaks],
+    sectionMarks: { ...s.sectionMarks },
+    layerReview: { ...s.layerReview },
+    audioReview: { ...s.audioReview },
     loopRange: s.loopRange && [...s.loopRange],
     ...(s.warnings ? { warnings: [...s.warnings] } : {}),
     ...(s.expertDecisions ? { expertDecisions: { ...s.expertDecisions } } : {}),
@@ -256,6 +263,8 @@ export function insertBarAt(
   const nextSystemBreaks = (song.systemBreaks || []).map((b) =>
     b >= insertedOneBased ? b + 1 : b,
   );
+  const nextMarks = Object.fromEntries(Object.entries(song.sectionMarks ?? {})
+    .map(([bar, text]) => [Number(bar) >= insertedOneBased ? Number(bar) + 1 : Number(bar), text]));
 
   const shift = (bar: number) => bar >= clampedIdx ? bar + 1 : bar;
   const original = song.sourceTempo;
@@ -271,6 +280,8 @@ export function insertBarAt(
     barBpm: nextBarBpm,
     dynamics: nextDynamics,
     systemBreaks: nextSystemBreaks,
+    sectionMarks: nextMarks,
+    audioReview: moveReview(song.audioReview, (bar) => (bar >= insertedOneBased ? bar + 1 : bar)),
     loopRange: song.loopRange && [shift(song.loopRange[0]), shift(song.loopRange[1])],
     sourceTempo: original && { ...original, barBpmOverrides: sourceOverrides },
   });
@@ -529,6 +540,13 @@ export function deleteBarAt(song: SongPayload, barIndex: number): SongPayload {
   const nextSystemBreaks = (song.systemBreaks || [])
     .filter((b) => b !== deletedOneBased)
     .map((b) => (b > deletedOneBased ? b - 1 : b));
+  // Removing the opening bar does not remove the section. Its mark moves to the bar that now opens it.
+  const nextMarks: Record<string, string> = {};
+  for (const [key, text] of Object.entries(song.sectionMarks ?? {})) {
+    const bar = Number(key);
+    if (bar === deletedOneBased && (bar === song.total || song.sectionMarks?.[String(bar + 1)])) continue;
+    nextMarks[String(bar > deletedOneBased ? bar - 1 : bar)] = text;
+  }
 
   const loop = song.loopRange;
   return repackBarStride({
@@ -539,6 +557,8 @@ export function deleteBarAt(song: SongPayload, barIndex: number): SongPayload {
     barBpm: nextBarBpm,
     dynamics: nextDynamics,
     systemBreaks: nextSystemBreaks,
+    sectionMarks: nextMarks,
+    audioReview: moveReview(song.audioReview, (bar) => (bar === deletedOneBased ? null : bar > deletedOneBased ? bar - 1 : bar)),
     loopRange: loop && (loop[0] !== barIndex || loop[1] !== barIndex)
       ? [loop[0] > barIndex ? loop[0] - 1 : loop[0], loop[1] >= barIndex ? loop[1] - 1 : loop[1]]
       : undefined,

@@ -34,6 +34,17 @@ On first launch the app automatically prepares Python and dependencies in its pr
 
 图像识别保留事件的分数时间、来源、疑点与候选状态。请逐小节人工复核；模型一致或置信度不能证明音符正确。音频自动扒谱、Demucs/DrumSep 和本地 Audiveris 为原工作台的可选研究链路，需要额外运行时和模型，不属于首次启动的基础依赖；未配置时请使用 AI 图片/PDF/鼓谱视频导入及现有谱文件导入。
 
+## Score Check / 扒谱检查
+
+Open **Check** in the toolbar. Everything runs locally without a model, and every edit can be undone. / 点工具栏「检查」。全部在本地运行，不需要模型，修改都可撤销。
+
+- **Three levels / 三层校对**: machine rules run at every audio transcription. An Agent can then proofread the arrangement, or settle every disputed stroke against the recording. The score before each Agent pass is kept. / 听音识别后自动做机器校对；可再让 Agent 做编曲校对，或逐处对照录音还原。每次 Agent 校对前的谱都会保留。
+- **Playing / 演奏**: finds strokes two hands and two feet cannot play, and offers a fix where only one answer makes sense. / 找出两手两脚打不了的音，答案唯一时给出修复。
+- **Structure / 结构**: suggests sections and fills, and writes rehearsal marks that print with the score. / 推断段落和过门，段落标记会随谱打印。
+- **Layers / 分层**: shows or plays one layer at a time and tracks which are finished. / 逐层显示、试听并记录进度。
+- **Listen / 听辨**: one-band listening, one-beat loops, spectrograms, tone comparison, and comparison with separated drum stems. / 单频段听音、单拍循环、频谱、音色比较，并与分离出的鼓轨核对。
+- **Arrange / 编排**: suggests sticking and simplifies a part. / 推算手序，生成简化版本。
+
 ## Local AI Agent, MCP, Skills & Live UI Studio / 本地 Agent、MCP 与动态界面
 
 Open **Agent / Agent 工坊** (`#agentToggle`) in the top bar:

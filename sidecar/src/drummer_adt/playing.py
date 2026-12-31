@@ -252,3 +252,25 @@ def review_changes(baseline, proposed, width, tuplets, proposed_tuplets):
             "after": [d for d, hit in zip(DRUMS, after) if hit],
         })
     return changes
+
+
+def dropped_crashes(before, final, width, tuplets, reserved):
+    """Offer back crashes that the sustain cleanup removed from a downbeat with a kick.
+
+    A crash cut short by the next accent fails that cleanup. On corrected charts most removals at this
+    position were real, but not enough of them to restore without asking.
+    """
+    taken = {(c["bar"], c["cell"]) for c in reserved}
+    names = ("Crash 1", "Crash 2")
+    changes = []
+    for bar in range(len(final[0]) // width):
+        i = bar * width
+        lost = [d for d in names if before[DRUMS.index(d)][i] and not final[DRUMS.index(d)][i]]
+        column = [d for d, row in zip(DRUMS, final) if row[i]]
+        if (not lost or "Kick" not in column or (bar + 1, 0) in taken or any(row[i] not in (0, 1) for row in final)
+                or any(d in column for d in (*names, "Hi-Hat Closed", "Hi-Hat Open", "Ride"))
+                or len(column) > 2 or any(t["start"] == 0 for t in tuplets.get(str(bar), []))):
+            continue
+        after = {*column, lost[0]}
+        changes.append({"bar": bar + 1, "cell": 0, "before": column, "after": [d for d in DRUMS if d in after]})
+    return changes

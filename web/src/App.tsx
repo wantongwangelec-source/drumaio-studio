@@ -61,12 +61,19 @@ import {
   type LanBroadcastStatus,
   type LanReceiveStatus,
   type LibrarySongItem,
+  type ScoreVersion,
   type SongPayload,
   type ExpertChange,
 } from "./workbench/api/client";
 import { ExpertReviewPanel, expertConfirmation } from "./workbench/components/ExpertReviewPanel";
+import { applyScoreEdits, applySections, type ScoreEdits, type ScoreSection } from "./workbench/editor/scoreTools";
+import { inLayer, layerCss, layerStatus, markLayer, type Layer } from "./workbench/editor/layers";
+import { sanitizePlayer, type Player } from "./workbench/editor/player";
+import { levelPrompt, type AgentLevel, type AgentTask } from "./workbench/editor/levels";
+import { keepAsWritten } from "./workbench/editor/audioReview";
+import { ScoreCheckPanel } from "./workbench/components/ScoreCheckPanel";
 import { applyExpertSelection, availableExpertChanges, expertKey, type ExpertAction } from "./workbench/editor/expertReview";
-import { barCellCounts, playbackPosition, WorkbenchAudioEngine, type PlaybackState, type PracticeOptions } from "./workbench/audio/engine";
+import { barCellCounts, playbackPosition, WorkbenchAudioEngine, type ListenFocus, type PlaybackState, type PracticeOptions } from "./workbench/audio/engine";
 import { backingTimeline } from "./workbench/audio/sourceTimeline";
 import { createStageProgressTracker } from "./workbench/utils/stageProgress";
 import { PracticeModal } from "./workbench/components/modals/PracticeModal";
@@ -106,6 +113,7 @@ import {
 } from "./workbench/editor/shuffleCollapse";
 import {
   DRUMMER_LANGUAGE_OPTIONS,
+  isChinese,
   isValidLanguagePreference,
   languageTag,
   normalizeLanguagePreference,
@@ -339,6 +347,9 @@ function makeSnapshot(song: SongPayload): EditorSnapshot {
     bars: song.bars,
     dynamics: song.dynamics || [],
     systemBreaks: song.systemBreaks || [],
+    sectionMarks: song.sectionMarks ?? {},
+    layerReview: song.layerReview ?? {},
+    audioReview: song.audioReview ?? {},
     loopRange: song.loopRange,
     warnings: song.warnings || [],
     ...(song.expertReview ? { expertDecisions: song.expertDecisions ?? {} } : {}),
@@ -553,6 +564,22 @@ export const App: React.FC = () => {
   const [modal, setModal] = useState<
     null | "aiImport" | "fullScore" | "scoreInfo" | "performance" | "practice" | "draft" | "offset" | "libraryBackup"
   >(null);
+  const [scoreCheckOpen, setScoreCheckOpen] = useState(false);
+  const [listenFocus, setListenFocus] = useState<ListenFocus>("");
+  const [layer, setLayer] = useState<Layer | "">("");
+  const [layerSolo, setLayerSolo] = useState(false);
+  const [player, setPlayer] = useState<Player>(() => {
+    try {
+      return sanitizePlayer(JSON.parse(localStorage.getItem("studio.player") || "null"));
+    } catch {
+      return sanitizePlayer(null);
+    }
+  });
+  const handleChangePlayer = useCallback((next: Player) => {
+    const clean = sanitizePlayer(next);
+    setPlayer(clean);
+    localStorage.setItem("studio.player", JSON.stringify(clean));
+  }, []);
   const [practice, setPractice] = useState<PracticeOptions>({});
   const practiceRun = useRef(0);
   const [lanShare, setLanShare] = useState<{ kind: "receive" } | { kind: "send"; songName: string } | null>(null);
@@ -568,6 +595,9 @@ export const App: React.FC = () => {
   const handledLanImportsRef = useRef<Set<string>>(new Set());
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [agentDockOpen, setAgentDockOpen] = useState(false);
+  const [agentTask, setAgentTask] = useState<AgentTask | null>(null);
+  const [runningLevel, setRunningLevel] = useState<AgentLevel | null>(null);
+  const [versions, setVersions] = useState<ScoreVersion[]>([]);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
@@ -1128,6 +1158,30 @@ export const App: React.FC = () => {
   useEffect(() => {
     audioRef.current?.setSong(song);
   }, [song]);
+
+  useEffect(() => {
+    audioRef.current?.setListenFocus(listenFocus);
+  }, [listenFocus]);
+
+  useEffect(() => {
+    audioRef.current?.setStrokeFilter(layer && layerSolo ? (drum, state, technique) => inLayer(layer, drum, state, technique) : null);
+  }, [layer, layerSolo]);
+
+  const clearListeningAids = useCallback(() => {
+    setListenFocus("");
+    setLayer("");
+    setLayerSolo(false);
+  }, []);
+
+  const toggleScoreCheck = useCallback(() => {
+    setScoreCheckOpen((open) => !open);
+    clearListeningAids();
+  }, [clearListeningAids]);
+
+  // A band filter or layer view belongs to one listening task. Do not carry it into another song or a performance.
+  useEffect(() => {
+    clearListeningAids();
+  }, [clearListeningAids, song?.name, modal === "performance"]);
 
   useEffect(() => {
     void refreshLibrary();
@@ -2107,6 +2161,18 @@ export const App: React.FC = () => {
         setStatusText(tPair(lang, "请先移除选区中的鼓件技法，再转换成连音", "Clear drum techniques in the selection before converting to tuplets"));
         return;
       }
+      // The document format holds one tuplet per time range, so a second one on other rows could not be saved.
+      if (nextCount > 0 && existing.some((t) => {
+        const r = tupletRangeOf(t, cur.cellsPerBar);
+        return r && r.start < start + len && start < r.start + r.len && !rowsOverlap(t.rows, rows);
+      })) {
+        setStatusText(tPair(
+          lang,
+          "同一时间段只能有一组连音，请把两行合并为一组或换个范围",
+          "Only one tuplet fits a time range. Combine both rows in one tuplet or choose another range",
+        ));
+        return;
+      }
       mutateSong((prev) => {
         const nextGrid = prev.grid.map((r) => [...r]);
         const nextSticking: Record<string, string> = { ...(prev.bars[barIdx]?.sticking || {}) };
@@ -2397,6 +2463,59 @@ export const App: React.FC = () => {
     }
   }, [lang, mutateSong, practice, reportError, separatingNoDrums]);
 
+  const separateCurrentStems = () => {
+    if (!song) return;
+    const targetName = song.name;
+    void studioApi
+      .separateStems(targetName)
+      .then(async (res) => {
+        const refreshStemFlags = async () => {
+          const statusRes = await studioApi.stemStatus(targetName).catch(() => ({ stems: [] as string[] }));
+          const list = Array.isArray(statusRes?.stems) ? statusRes.stems : [];
+          if (songRef.current?.name === targetName) {
+            const hasNo = list.includes("no_drums");
+            const hasDr = list.includes("drums");
+            setHasNoDrumsStem(hasNo);
+            setHasDrumsStem(hasDr);
+            setAvailableKitStems(list.filter((s) => ["kick", "snare", "toms", "hh", "ride", "crash"].includes(s)));
+            hasNoDrumsStemRef.current = hasNo;
+            hasDrumsStemRef.current = hasDr;
+          }
+          return list;
+        };
+        if (res.cached) {
+          await refreshStemFlags();
+          setStatusText(
+            tPair(
+              lang,
+              "分轨已就绪（含鼓轨、无鼓伴奏及 6 个鼓件分轨）",
+              "Stems already separated (drums, minus-drums & 6 kit stems)",
+            ),
+          );
+          return;
+        }
+        void refreshLibrary();
+        setStatusText(tPair(lang, "已开始分轨分离…", "Stem separation started…"));
+        const progress = createStageProgressTracker();
+        for (let i = 0; i < 600; i++) {
+          await new Promise((r) => window.setTimeout(r, 1000));
+          if (songRef.current?.name !== targetName) return;
+          const st = await studioApi.jobStatus(targetName).catch(() => null);
+          if (!st) continue;
+          if (st.error) throw new Error(st.error);
+          if (st.pct >= 100 || st.done) break;
+          if (st.stage) {
+            const shown = Math.round(progress.update(st.stage, st.pct || 0));
+            setStatusText(`${st.stage} (${shown}%)`);
+          }
+        }
+        await refreshStemFlags();
+        void refreshLibrary();
+        setStatusText(tPair(lang, "分轨分离完成", "Stem separation complete"));
+      })
+      .catch((e) => reportError(e));
+  };
+
   const handleCycleBgmStem = useCallback(() => {
     const curStem = bgmStemRef.current;
     const nextStem: "" | "no_drums" | "drums" =
@@ -2467,7 +2586,11 @@ export const App: React.FC = () => {
         drumVolume: drumVol,
         backingVolume: bgmVol,
       }),
-      getPractice: () => practice,
+      getPractice: () => ({
+        ...practice,
+        backingStem: bgmStemRef.current,
+        ...(selectedKitStemsRef.current.length ? { backingStems: selectedKitStemsRef.current } : {}),
+      }),
       getSoundSettings: () => ({
         drumKit,
         drumVariants,
@@ -2489,10 +2612,45 @@ export const App: React.FC = () => {
       loadSongByName,
       mutateSong,
       controlPlayback,
-      auditionBar: async (barIndex) => {
+      auditionBar: async (barIndex, loopCells) => {
         const cur = songRef.current;
         if (!cur) return;
-        await audioRef.current?.start(cur, barIndex, 0, setPlayback, barIndex);
+        await audioRef.current?.start(cur, barIndex, 0, setPlayback, barIndex, {
+          backingStem: bgmStemRef.current || undefined,
+          backingStems: selectedKitStemsRef.current.length ? selectedKitStemsRef.current : undefined,
+          loopCells,
+        });
+      },
+      setLayerView: (next, solo) => {
+        setLayer(next);
+        setLayerSolo(Boolean(next) && solo);
+      },
+      selectBackingStem: async (stem) => {
+        const cur = songRef.current;
+        if (!cur) return;
+        if (stem) {
+          const { stems } = await studioApi.stemStatus(cur.name);
+          if (!stems.includes(stem)) {
+            throw new Error(`Stem '${stem}' is not separated yet (available: ${stems.join(", ") || "none"}); run manage_stems separate first`);
+          }
+          if (songRef.current?.name !== cur.name) throw new Error("The open song changed");
+          if (stem === "drums") hasDrumsStemRef.current = true;
+          if (stem === "no_drums") hasNoDrumsStemRef.current = true;
+        }
+        if (stem === "" || stem === "drums" || stem === "no_drums") await handleSelectBgmStem(stem);
+        else handleSelectedKitStemsChange([stem]);
+      },
+      setListenFocus,
+      scoreTool: (action, target, options) => {
+        if (action === "audio") return studioApi.checkScoreAudio(target);
+        const [first, last] = [options.startBar ?? 1, options.endBar ?? target.total];
+        const who = options.player ? { ...player, ...options.player } : player;
+        if (action === "sticking") return studioApi.suggestSticking(target, first, last, who);
+        if (action === "simplify") return studioApi.simplifyScore(target, (options.options ?? []) as Parameters<typeof studioApi.simplifyScore>[1], who);
+        if (action === "timbre") return studioApi.compareTimbre(target, options.startBar, options.endBar);
+        if (action === "groove") return studioApi.matchGroove(target, first, last, options.lang ?? languageTag(langRef.current));
+        if (action === "spectrogram") return studioApi.spectrogram(target, first, options.endBar ?? first, options.stem ?? "mix");
+        return studioApi.checkScore(target, who).then((result) => ({ ...result, player: who }));
       },
       setPlaybackSettings: (patch) => {
         if (typeof patch.playRate === "number") setPlayRate(patch.playRate);
@@ -2578,12 +2736,15 @@ export const App: React.FC = () => {
             setSettingsTab(null);
             setLanShare(null);
             setShortcutsOpen(false);
+            setScoreCheckOpen(false);
           } else if (m === "aiSettings") {
             setModal(null);
             setSettingsTab("ai");
           } else if (m === "updates" || m === "sounds") {
             setModal(null);
             setSettingsTab(m);
+          } else if (m === "scoreCheck") {
+            setScoreCheckOpen(true);
           } else if (m === "shortcuts") {
             setShortcutsOpen(true);
           } else if (m === "lanReceive") {
@@ -2631,12 +2792,15 @@ export const App: React.FC = () => {
     handleRedo,
     handleResetKitVariants,
     handleSelectDrumKit,
+    handleSelectBgmStem,
     handleSelectDrumVariant,
+    handleSelectedKitStemsChange,
     handleUndo,
     lanShare,
     loadSongByName,
     modal,
     mutateSong,
+    player,
     persistCurrentSong,
     playRate,
     practice,
@@ -2798,20 +2962,84 @@ export const App: React.FC = () => {
   }, []);
 
   const auditionBarAt = useCallback(
-    (bi: number) => {
+    (bi: number, loopCells?: [number, number]) => {
       const cur = songRef.current;
       if (!cur) return;
-      if (playbackRef.current.playing && playbackRef.current.auditionBar === bi) {
+      if (!loopCells && playbackRef.current.playing && playbackRef.current.auditionBar === bi) {
         audioRef.current?.stop();
       } else {
         void audioRef.current?.start(cur, bi, 0, setPlayback, bi, {
           backingStem: bgmStemRef.current || undefined,
           backingStems: selectedKitStemsRef.current.length ? selectedKitStemsRef.current : undefined,
+          loopCells,
         });
       }
     },
     [],
   );
+
+  const refreshVersions = useCallback(async (name: string) => {
+    const found = await studioApi.listVersions(name).catch(() => []);
+    if (songRef.current?.name === name) setVersions(found);
+  }, []);
+  useEffect(() => {
+    setVersions([]);
+    if (scoreCheckOpen && song?.name) void refreshVersions(song.name);
+  }, [refreshVersions, scoreCheckOpen, song?.name]);
+
+  /** Save where the score stands, then hand the level to the Agent. The user can always go back. */
+  const startAgentLevel = useCallback(async (level: AgentLevel) => {
+    const cur = songRef.current;
+    if (!cur || runningLevel) return;
+    setRunningLevel(level);
+    try {
+      audioRef.current?.stop();
+      if (!(await persistCurrentSong())) throw new Error(tPair(lang, "保存失败，没有开始校对", "Saving failed, so the pass was not started"));
+      await studioApi.changeVersion(cur.name, "save", `before-${level}`);
+      void refreshVersions(cur.name);
+      setAgentDockOpen(true);
+      setAgentTask({ id: `${level}-${Date.now()}`, level, song: cur.name, text: levelPrompt(level, cur.name, isChinese(lang)) });
+    } catch (e) {
+      setRunningLevel(null);
+      reportError(e);
+    }
+  }, [lang, persistCurrentSong, refreshVersions, reportError, runningLevel]);
+
+  const finishAgentLevel = useCallback(async (task: AgentTask, ok: boolean) => {
+    setRunningLevel(null);
+    // A stopped or failed pass keeps its edits in the editor. Only a finished one becomes a version.
+    if (!ok || songRef.current?.name !== task.song) return;
+    try {
+      if (await persistCurrentSong()) await studioApi.changeVersion(task.song, "save", task.level);
+      void refreshVersions(task.song);
+    } catch (e) {
+      reportError(e);
+    }
+  }, [persistCurrentSong, refreshVersions, reportError]);
+
+  const restoreVersion = useCallback(async (version: ScoreVersion["version"]) => {
+    const cur = songRef.current;
+    if (!cur || !(await confirmDiscardIfDirty())) return;
+    try {
+      await studioApi.changeVersion(cur.name, "restore", version);
+      await loadSongByName(cur.name, true);
+    } catch (e) {
+      reportError(e);
+    }
+  }, [confirmDiscardIfDirty, loadSongByName, reportError]);
+
+  /** Loop one beat of the recording or of the chart, so a disputed stroke can be judged by ear. */
+  const compareBeat = useCallback((bar: number, cell: number, only: "recording" | "score", stem: string) => {
+    const cur = songRef.current;
+    if (!cur) return;
+    const start = Math.floor(cell / 4) * 4;
+    const length = Math.min(4, barSteps(cur, bar) - start);
+    void audioRef.current?.start(cur, bar, 0, setPlayback, bar, {
+      loopCells: [start, length], only, ...(only === "recording" ? { backingStem: stem, requireBacking: true } : {}),
+    }).catch(reportError);
+  }, [reportError]);
+
+  const handleAuditionBar = useCallback((bi: number) => auditionBarAt(bi), [auditionBarAt]);
 
   const copyBarAt = useCallback((bi: number) => {
     const cur = songRef.current;
@@ -2944,6 +3172,37 @@ export const App: React.FC = () => {
     },
     [mutateSong],
   );
+
+  const setSectionMark = useCallback((oneBased: number, text: string) => {
+    mutateSong((p) => {
+      const sectionMarks = { ...p.sectionMarks };
+      if (text) sectionMarks[String(oneBased)] = text;
+      else delete sectionMarks[String(oneBased)];
+      return { ...p, sectionMarks };
+    });
+  }, [mutateSong]);
+
+  const toggleSectionMarkAt = useCallback((bi: number) => {
+    const marks = songRef.current?.sectionMarks ?? {};
+    const used = new Set(Object.values(marks));
+    const letter = Array.from({ length: 26 }, (_, i) => String.fromCharCode(65 + i)).find((l) => !used.has(l)) ?? "*";
+    setSectionMark(bi + 1, marks[String(bi + 1)] ? "" : letter);
+  }, [setSectionMark]);
+
+  const handleScoreEdits = useCallback((edits: ScoreEdits) => mutateSong((p) => applyScoreEdits(p, edits)), [mutateSong]);
+  const handleApplySections = useCallback(
+    (sections: ScoreSection[]) => mutateSong((p) => applySections(p, sections, true)), [mutateSong]);
+  const jumpToStroke = useCallback((bar: number, cell?: number, drum?: string) => {
+    const current = songRef.current;
+    if (!current || bar < 0 || bar >= current.total) return;
+    const row = drum ? current.drums.indexOf(drum) : -1;
+    setMarquee(null);
+    setSelectedCell((prev) => ({ bar, drum: row >= 0 ? row : prev?.drum ?? 0, cell: cell ?? 0 }));
+    requestAnimationFrame(() => {
+      if (songRef.current !== current || selectedCellRef.current?.bar !== bar) return;
+      document.querySelector(`.wb-bar-card[data-bar="${bar + 1}"]`)?.scrollIntoView?.({ block: "nearest" });
+    });
+  }, []);
 
   const jumpToBar = useCallback((bi: number) => {
     const cur = songRef.current;
@@ -4255,6 +4514,7 @@ export const App: React.FC = () => {
           { id: "b-div1", label: "", divider: true },
           { id: "b-ins-pre", label: tPair(lang, "在前方插入空小节", "Insert Bar Before"), onSelect: () => insertBarAtOffset(bi, "before") },
           { id: "b-ins-post", label: tPair(lang, "在后方插入空小节", "Insert Bar After"), shortcut: "Ctrl+Enter", onSelect: () => insertBarAtOffset(bi, "after") },
+          { id: "b-mark", label: tPair(lang, "段落标记", "Rehearsal mark"), checked: Boolean(cur.sectionMarks?.[String(bi + 1)]), onSelect: () => toggleSectionMarkAt(bi) },
           { id: "b-brk", label: tPair(lang, "演奏谱换行标记", "System Break"), checked: hasBreak, onSelect: () => toggleSystemBreakAt(bi) },
           { id: "b-div2", label: "", divider: true },
           { id: "b-clr", label: tPair(lang, "清空本小节音符", "Clear Bar Notes"), onSelect: () => mutateSong((p) => clearBarAt(p, bi)) },
@@ -4262,7 +4522,7 @@ export const App: React.FC = () => {
         ],
       });
     },
-    [auditionBarAt, copyBarAt, deleteBarIndex, duplicateBarIndex, insertBarAtOffset, lang, mutateSong, pasteBarAt, toggleSystemBreakAt],
+    [auditionBarAt, copyBarAt, deleteBarIndex, duplicateBarIndex, insertBarAtOffset, lang, mutateSong, pasteBarAt, toggleSectionMarkAt, toggleSystemBreakAt],
   );
 
   const openSongContextMenu = useCallback(
@@ -4675,6 +4935,14 @@ export const App: React.FC = () => {
         run: handleToggleNaturalSpacing,
       },
       {
+        id: "cmd-score-check",
+        group: actGroup,
+        label: tPair(lang, "扒谱检查", "Score check"),
+        run: () => {
+          if (songRef.current) setScoreCheckOpen(true);
+        },
+      },
+      {
         id: "cmd-perf",
         group: actGroup,
         label: tr(lang, "performancePrint"),
@@ -5078,61 +5346,13 @@ export const App: React.FC = () => {
             onOpenFullScore={() => setModal("fullScore")}
             onOpenPerformance={() => setModal("performance")}
             onOpenPractice={() => setModal("practice")}
+            onToggleScoreCheck={toggleScoreCheck}
+            scoreCheckOpen={scoreCheckOpen}
+            listenFocused={Boolean(listenFocus) || Boolean(layer)}
             practiceActive={Boolean(song?.loopRange || practice.metronome || practice.countIn || practice.queue?.length)}
             onAttachAudio={handleAttachAudioToCurrentSong}
             onReplaceScore={handleReplaceScoreOnCurrentSong}
-            onSeparateStems={() => {
-              if (!song) return;
-              const targetName = song.name;
-              void studioApi
-                .separateStems(targetName)
-                .then(async (res) => {
-                  const refreshStemFlags = async () => {
-                    const statusRes = await studioApi.stemStatus(targetName).catch(() => ({ stems: [] as string[] }));
-                    const list = Array.isArray(statusRes?.stems) ? statusRes.stems : [];
-                    if (songRef.current?.name === targetName) {
-                      const hasNo = list.includes("no_drums");
-                      const hasDr = list.includes("drums");
-                      setHasNoDrumsStem(hasNo);
-                      setHasDrumsStem(hasDr);
-                      setAvailableKitStems(list.filter((s) => ["kick", "snare", "toms", "hh", "ride", "crash"].includes(s)));
-                      hasNoDrumsStemRef.current = hasNo;
-                      hasDrumsStemRef.current = hasDr;
-                    }
-                    return list;
-                  };
-                  if (res.cached) {
-                    await refreshStemFlags();
-                    setStatusText(
-                      tPair(
-                        lang,
-                        "分轨已就绪（含鼓轨、无鼓伴奏及 6 个鼓件分轨）",
-                        "Stems already separated (drums, minus-drums & 6 kit stems)",
-                      ),
-                    );
-                    return;
-                  }
-                  void refreshLibrary();
-                  setStatusText(tPair(lang, "已开始分轨分离…", "Stem separation started…"));
-                  const progress = createStageProgressTracker();
-                  for (let i = 0; i < 600; i++) {
-                    await new Promise((r) => window.setTimeout(r, 1000));
-                    if (songRef.current?.name !== targetName) return;
-                    const st = await studioApi.jobStatus(targetName).catch(() => null);
-                    if (!st) continue;
-                    if (st.error) throw new Error(st.error);
-                    if (st.pct >= 100 || st.done) break;
-                    if (st.stage) {
-                      const shown = Math.round(progress.update(st.stage, st.pct || 0));
-                      setStatusText(`${st.stage} (${shown}%)`);
-                    }
-                  }
-                  await refreshStemFlags();
-                  void refreshLibrary();
-                  setStatusText(tPair(lang, "分轨分离完成", "Stem separation complete"));
-                })
-                .catch((e) => reportError(e));
-            }}
+            onSeparateStems={separateCurrentStems}
             availableKitStems={availableKitStems}
             selectedKitStems={selectedKitStems}
             onSelectedKitStemsChange={handleSelectedKitStemsChange}
@@ -5171,6 +5391,7 @@ export const App: React.FC = () => {
 
           <div
             className={song ? "wb-bars-scroll" : "wb-bars-scroll is-empty"}
+            data-layer={layer || undefined}
             id="bars"
             data-bars-per-row={barsPerRow}
           >
@@ -5333,10 +5554,11 @@ export const App: React.FC = () => {
                     marquee={marquee && marquee.barIndex === bi ? marquee : null}
                     isFocused={selectedCell?.bar === bi}
                     hasSystemBreak={(song.systemBreaks || []).includes(bi + 1)}
+                    sectionMark={song.sectionMarks?.[String(bi + 1)]}
                     onBarMeterChange={handleBarMeterChange}
                     onBarBpmChange={handleBarBpmChange}
                     onToggleSystemBreak={toggleSystemBreakAt}
-                    onAuditionBar={auditionBarAt}
+                    onAuditionBar={handleAuditionBar}
                     onCopyBar={copyBarAt}
                     onPasteBar={pasteBarAt}
                     onInsertBarAfter={handleInsertBarAfter}
@@ -5361,6 +5583,42 @@ export const App: React.FC = () => {
             )}
           </div>
         </section>
+
+        {layer && song && <style>{layerCss(song.drums, layer)}</style>}
+        {scoreCheckOpen && song && (
+          <ScoreCheckPanel
+            key={song.name}
+            lang={lang}
+            song={song}
+            selectedBar={selectedCell?.bar}
+            playRate={playRate}
+            listenFocus={listenFocus}
+            onListenFocus={setListenFocus}
+            selectedCell={selectedCell?.cell}
+            layer={layer}
+            layerSolo={layerSolo}
+            onLayer={setLayer}
+            onLayerSolo={setLayerSolo}
+            onLayerDone={(id, done) => mutateSong((p) => markLayer(p, id, done))}
+            player={player}
+            onPlayer={handleChangePlayer}
+            onPlayRate={setPlayRate}
+            onJump={jumpToStroke}
+            onAudition={auditionBarAt}
+            onEdit={handleScoreEdits}
+            versions={versions}
+            runningLevel={runningLevel}
+            onRunLevel={(level) => void startAgentLevel(level)}
+            onRestoreVersion={(version) => void restoreVersion(version)}
+            onKeep={(items) => mutateSong((p) => keepAsWritten(p, items))}
+            onCompareBeat={compareBeat}
+            onSections={handleApplySections}
+            onMark={setSectionMark}
+            onOffset={(offsetMs) => mutateSong((p) => ({ ...p, offsetMs }))}
+            onSeparate={separateCurrentStems}
+            onClose={toggleScoreCheck}
+          />
+        )}
 
         {(agentDockOpen || hasRightWidgets) && (
           <>
@@ -5397,6 +5655,9 @@ export const App: React.FC = () => {
                   externalDetectedClis={detectedClis}
                   onRefreshClis={handleRefreshClis}
                   onSaveCliSettings={handleSaveAICliSettings}
+                  task={agentTask}
+                  onTaskStart={() => setAgentTask(null)}
+                  onTaskEnd={(task, ok) => void finishAgentLevel(task, ok)}
                 />
               )}
             </aside>

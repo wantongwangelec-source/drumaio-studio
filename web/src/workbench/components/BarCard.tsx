@@ -62,6 +62,7 @@ export interface BarCardProps {
   drumMix?: DrumMixMap;
   isFocused?: boolean;
   hasSystemBreak?: boolean;
+  sectionMark?: string;
   onBarBpmChange: (barIndex: number, bpm: number | undefined) => void;
   onBarMeterChange?: (barIndex: number, meter: TimeSignature | null) => void;
   onToggleSystemBreak?: (barIndex: number, enabled?: boolean) => void;
@@ -134,6 +135,7 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
   compact = true,
   isFocused = false,
   hasSystemBreak = false,
+  sectionMark,
   onBarBpmChange,
   onBarMeterChange,
   onToggleSystemBreak,
@@ -326,6 +328,7 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
             }}>
               {compact ? `#${displayBarNum}` : `${tr(lang, "barPrefix")} #${displayBarNum}`}
             </button>
+            {sectionMark && <span className="wb-section-mark" title={sectionMark}>{sectionMark}</span>}
             <div className="wb-bar-timing-controls">
               <div
                 className={`wb-bar-bpm-wrap ${hasBpmOverride ? "is-override" : ""}`.trim()}

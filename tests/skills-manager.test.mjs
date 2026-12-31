@@ -22,9 +22,12 @@ test('listSkills and readSkill load built-in skills and parse YAML frontmatter a
     const list = manager.listSkills();
     const ids = list.map((s) => s.id).sort();
     assert.deepEqual(ids, [
+      'arrangement-proofreading',
       'drum-groove-arrange',
       'drum-notation-articulation',
       'drum-score-review',
+      'drum-transcription-method',
+      'exact-restoration',
       'practice-coach-setup',
       'score-format-export',
       'sound-mix-and-recording',
@@ -134,6 +137,22 @@ test('saveUserSkill writes only to dataRoot, shadows built-in skills cleanly, an
     assert.throws(() => manager.readSkill('my-jazz-fills'), /not found/i);
   } finally {
     rmSync(codeRoot, { recursive: true, force: true });
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('built-in skills only recommend tools that exist', () => {
+  const { createToolRegistry } = require('../desktop/tool-registry.cjs');
+  const dataRoot = makeTempDir();
+  try {
+    const known = new Set(createToolRegistry({}).listTools().map((t) => t.name));
+    const manager = createSkillsManager({ codeRoot: repoRoot, dataRoot });
+    for (const { id, recommendedTools } of manager.listSkills()) {
+      const body = manager.readSkill(id).body;
+      const called = [...body.matchAll(/`([a-z]+(?:_[a-z]+)+)\(/g)].map((m) => m[1]);
+      for (const name of [...recommendedTools, ...called]) assert.ok(known.has(name), `${id} mentions unknown tool ${name}`);
+    }
+  } finally {
     rmSync(dataRoot, { recursive: true, force: true });
   }
 });

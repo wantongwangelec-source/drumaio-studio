@@ -264,6 +264,9 @@ export function shiftSongBarlines(song: SongPayload, barlineDeltaCells: number):
     : undefined;
 
   const nextBarBpm = shiftIndexedMap(song.barBpm, barDelta);
+  const nextMarks = Object.fromEntries(Object.entries(song.sectionMarks ?? {})
+    .map(([bar, text]) => [Number(bar) + barDelta, text] as const)
+    .filter(([bar]) => bar >= 1 && bar <= newTotal));
   const nextSourceTempo = song.sourceTempo
     ? {
         ...song.sourceTempo,
@@ -283,6 +286,8 @@ export function shiftSongBarlines(song: SongPayload, barlineDeltaCells: number):
     barBpm: nextBarBpm,
     sourceTempo: nextSourceTempo,
     systemBreaks: nextSystemBreaks,
+    sectionMarks: nextMarks,
+    audioReview: {}, // Every cell moved, so earlier judgements no longer point at their strokes.
     loopRange: nextLoopRange,
   };
 }
