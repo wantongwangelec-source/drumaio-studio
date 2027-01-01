@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { studioApi } from "../api/client";
 import { tPair, type Lang } from "../i18n";
+import { AI_CLI_PRESETS as CLI_PRESETS, formatCliPresetLabel } from "../utils/aiConfig";
 import {
   Badge,
   Button,
@@ -223,25 +224,6 @@ function estimateContextLimit(settings: AgentPublicSettings): number {
   return 128_000;
 }
 
-const CLI_PRESET_LABELS: Record<AgentPublicSettings["cliPreset"], string> = {
-  claude: "Claude CLI",
-  codex: "Codex CLI",
-  agy: "Antigravity CLI",
-  gemini: "Gemini CLI",
-  opencode: "OpenCode CLI",
-  qwen: "Qwen Code",
-  kimi: "Kimi CLI",
-  codebuddy: "CodeBuddy",
-  iflow: "iFlow CLI",
-  qodercli: "Qoder CLI",
-  custom: "Custom CLI",
-};
-
-function formatCliPresetLabel(preset: AgentPublicSettings["cliPreset"], lang: Lang): string {
-  if (preset === "custom") return tPair(lang, "自定义 CLI", "Custom CLI");
-  return CLI_PRESET_LABELS[preset] || `CLI · ${preset}`;
-}
-
 function resolveCliModelDisplayName(
   settings: AgentPublicSettings,
   modelLabels: Record<string, string>,
@@ -355,19 +337,6 @@ const MUTABLE_APPROVAL_CATEGORIES = [
   "library.write",
   "library.destructive",
 ] as const;
-const CLI_PRESETS: Array<AgentPublicSettings["cliPreset"]> = [
-  "claude",
-  "codex",
-  "agy",
-  "gemini",
-  "opencode",
-  "qwen",
-  "kimi",
-  "codebuddy",
-  "iflow",
-  "qodercli",
-  "custom",
-];
 
 function getDefaultBridge(): AgentBridgeAPI | undefined {
   if (typeof window === "undefined") return undefined;

@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
-import { DRUMMER_LANGUAGE_OPTIONS, languageTag, resolveUiLang, tPair, tr } from "./index";
+import { DRUMMER_LANGUAGE_OPTIONS, ensureLocaleLoaded, languageTag, resolveUiLang, tPair, tr } from "./index";
 
-it("retains the selected locale and loads native toolbar vocabulary", () => {
+it("retains the selected locale and loads native toolbar vocabulary", async () => {
+  await Promise.all(DRUMMER_LANGUAGE_OPTIONS.map(({ code }) => ensureLocaleLoaded(code)));
   for (const { code } of DRUMMER_LANGUAGE_OPTIONS) {
     expect(resolveUiLang(code)).toBe(code === "zh-CN" ? "zh" : code);
     expect(tr(code, "play")).toBeTruthy();

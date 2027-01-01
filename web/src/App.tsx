@@ -113,6 +113,7 @@ import {
 } from "./workbench/editor/shuffleCollapse";
 import {
   DRUMMER_LANGUAGE_OPTIONS,
+  ensureLocaleLoaded,
   isChinese,
   isValidLanguagePreference,
   languageTag,
@@ -368,6 +369,14 @@ export const App: React.FC = () => {
     const pref = isValidLanguagePreference(saved) ? saved : "system";
     return resolveUiLang(pref);
   });
+  const [, setLocaleTick] = useState(0);
+  useEffect(() => {
+    let active = true;
+    void ensureLocaleLoaded(lang).then(() => {
+      if (active) setLocaleTick((n) => n + 1);
+    });
+    return () => { active = false; };
+  }, [lang]);
 
   const [themeName, setThemeName] = useState<string>(
     () => (typeof localStorage !== "undefined" && localStorage.getItem("drumaio.theme")) || "Light",

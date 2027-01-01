@@ -284,5 +284,7 @@ module.exports = {
   CLI_PRESETS,
   CLI_EFFORT_LEVELS,
   DEFAULT_SETTINGS,
+  validateEndpoint,
+  assertEncryptionAvailable,
   createAgentSettings,
 };

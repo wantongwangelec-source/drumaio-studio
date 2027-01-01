@@ -1,4 +1,49 @@
-import drummerCopy from "./drummerCopy.json";
+const LOCALE_LOADERS: Record<string, () => Promise<{ default: Record<string, string> }>> = {
+  "zh-TW": () => import("./locales/zh-TW.json"),
+  ja: () => import("./locales/ja.json"),
+  ko: () => import("./locales/ko.json"),
+  fr: () => import("./locales/fr.json"),
+  de: () => import("./locales/de.json"),
+  es: () => import("./locales/es.json"),
+  pt: () => import("./locales/pt.json"),
+  it: () => import("./locales/it.json"),
+  ru: () => import("./locales/ru.json"),
+  ar: () => import("./locales/ar.json"),
+  hi: () => import("./locales/hi.json"),
+  th: () => import("./locales/th.json"),
+  vi: () => import("./locales/vi.json"),
+  id: () => import("./locales/id.json"),
+  ms: () => import("./locales/ms.json"),
+  tr: () => import("./locales/tr.json"),
+  pl: () => import("./locales/pl.json"),
+  nl: () => import("./locales/nl.json"),
+  sv: () => import("./locales/sv.json"),
+  da: () => import("./locales/da.json"),
+  fi: () => import("./locales/fi.json"),
+  no: () => import("./locales/no.json"),
+};
+const LOADED_LOCALES = new Map<string, Record<string, string>>();
+const LOADING_LOCALES = new Map<string, Promise<void>>();
+
+/** Load an extra UI locale chunk on demand; zh and en are built into MESSAGES. */
+export async function ensureLocaleLoaded(lang: Lang): Promise<void> {
+  if (lang === "en" || lang === "zh" || lang === "zh-CN") return;
+  if (LOADED_LOCALES.has(lang)) return;
+  const inflight = LOADING_LOCALES.get(lang);
+  if (inflight) return inflight;
+  const loader = LOCALE_LOADERS[lang];
+  if (!loader) return;
+  const promise = loader()
+    .then((mod) => {
+      const dict = mod?.default;
+      if (dict && typeof dict === "object") LOADED_LOCALES.set(lang, dict);
+    })
+    .finally(() => {
+      LOADING_LOCALES.delete(lang);
+    });
+  LOADING_LOCALES.set(lang, promise);
+  return promise;
+}
 
 export const DRUMMER_LANGUAGE_OPTIONS = [
   { code: "en", label: "English" },
@@ -168,10 +213,10 @@ export function tr(lang: Lang, key: MessageKey): string {
 }
 
 export function tPair(lang: Lang, zh: string, en: string): string {
-  return (drummerCopy as Record<string, Record<string, string>>)[lang]?.[en] ?? (isChinese(lang) ? zh : en);
+  return LOADED_LOCALES.get(lang)?.[en] ?? (isChinese(lang) ? zh : en);
 }
 
 export function localizedDrumKit(lang: Lang, kit: string, fallback: { zh: string; en: string }): string {
-  return (drummerCopy as Record<string, Record<string, string>>)[lang]?.[`drumKit-${kit}`] ??
+  return LOADED_LOCALES.get(lang)?.[`drumKit-${kit}`] ??
     (isChinese(lang) ? fallback.zh : fallback.en);
 }

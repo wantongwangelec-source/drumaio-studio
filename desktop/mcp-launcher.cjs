@@ -254,6 +254,8 @@ function resolveMcpStdioSpec({
 }
 
 module.exports = {
+  isExecutableFile,
+  listVersionedNodeBins,
   isPlainNodeExecutable,
   findWorkingNodeBinary,
   resolveMcpStdioSpec,

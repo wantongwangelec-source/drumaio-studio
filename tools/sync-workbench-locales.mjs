@@ -1,6 +1,6 @@
 // Development-only snapshot generator. Packaged builds use the checked-in translated copy.
 import { build } from "esbuild";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
@@ -93,5 +93,8 @@ for (const { code } of metadata.languages) {
   }
   translations[code] = words;
 }
-const rows = Object.entries(translations).map(([locale, values]) => `  ${JSON.stringify(locale)}: ${JSON.stringify(values)}`);
-await writeFile(resolve(studio, "web/src/workbench/i18n/drummerCopy.json"), `{\n${rows.join(",\n")}\n}\n`);
+const localesDir = resolve(studio, "web/src/workbench/i18n/locales");
+await mkdir(localesDir, { recursive: true });
+for (const [locale, values] of Object.entries(translations)) {
+  await writeFile(resolve(localesDir, `${locale}.json`), JSON.stringify(values, null, 2) + "\n");
+}

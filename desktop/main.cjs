@@ -13,7 +13,7 @@ const { createWorkspaceUIStore } = require('./workspace-ui.cjs');
 const { createSkillsManager } = require('./skills-manager.cjs');
 const { createToolRegistry } = require('./tool-registry.cjs');
 const { createMcpServer } = require('./mcp-server.cjs');
-const { createAgentSettings } = require('./agent-settings.cjs');
+const { createAgentSettings, validateEndpoint } = require('./agent-settings.cjs');
 const { createAgentRuntime, detectLocalClis, discoverCliModels, readCliUsage } = require('./agent-runtime.cjs');
 const { createDiagnostics } = require('./diagnostics.cjs');
 
@@ -351,15 +351,34 @@ ipcMain.handle('preferences-write', async (event, prefs) => {
 });
 ipcMain.handle('ai-settings-read', async event => {
   if (!trusted(event)) throw new Error('Forbidden');
-  try { const v = JSON.parse(await readFile(join(dataRoot, 'ai-settings.json'), 'utf8')); return { ...v, key: v.encryptedKey ? safeStorage.decryptString(Buffer.from(v.encryptedKey, 'base64')) : '', encryptedKey: undefined }; } catch { return { endpoint: '', model: '', key: '' }; }
+  try {
+    const v = JSON.parse(await readFile(join(dataRoot, 'ai-settings.json'), 'utf8'));
+    const out = {
+      ...v,
+      key: v.encryptedKey ? safeStorage.decryptString(Buffer.from(v.encryptedKey, 'base64')) : '',
+      encryptedKey: undefined,
+    };
+    if (out.endpoint || out.model || out.key) return out;
+  } catch {
+    // Fall through to shared agent-settings.json if legacy ai-settings.json is absent.
+  }
+  try {
+    const agent = await agentSettings.readInternal();
+    if (agent.endpoint || agent.model || agent.key) {
+      return { endpoint: agent.endpoint || '', model: agent.model || '', key: agent.key || '' };
+    }
+  } catch {
+    // Ignore decryption/read failures and return empty defaults.
+  }
+  return { endpoint: '', model: '', key: '' };
 });
 ipcMain.handle('ai-settings-write', async (event, settings) => {
   if (!trusted(event)) throw new Error('Forbidden');
   if (!settings || typeof settings.key !== 'string' || typeof settings.endpoint !== 'string' || typeof settings.model !== 'string') throw new Error('Invalid settings');
-  const endpoint = new URL(settings.endpoint);
-  if (!['https:', 'http:'].includes(endpoint.protocol) || endpoint.username || endpoint.password) throw new Error('Invalid endpoint');
+  const href = validateEndpoint(settings.endpoint);
+  if (!href) throw new Error('Invalid endpoint');
   if (settings.key && (!safeStorage.isEncryptionAvailable() || process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')) throw new Error('OS key storage unavailable; use a session-only key. / 系统密钥存储不可用，请使用本次会话密钥。');
-  const value = { endpoint: endpoint.href, model: settings.model.slice(0, 200), encryptedKey: settings.key ? safeStorage.encryptString(settings.key).toString('base64') : '' };
+  const value = { endpoint: href, model: settings.model.slice(0, 200), encryptedKey: settings.key ? safeStorage.encryptString(settings.key).toString('base64') : '' };
   const path = join(dataRoot, 'ai-settings.json');
   await writeFile(path + '.pending', JSON.stringify(value), { mode: 0o600 });
   await rename(path + '.pending', path);

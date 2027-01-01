@@ -168,6 +168,15 @@ function requireNonEmptyString(value, field) {
   return value;
 }
 
+async function resolveActiveSongName(args, dispatchWorkbench) {
+  let name = typeof args.name === 'string' ? args.name.trim() : '';
+  if (!name && typeof dispatchWorkbench === 'function') {
+    const state = await dispatchWorkbench({ type: 'get_workbench_state' }).catch(() => null);
+    name = String(state?.song?.name || state?.activeSong || state?.name || '').trim();
+  }
+  return requireNonEmptyString(name, 'name');
+}
+
 function requireService(svc, name) {
   if (!svc) {
     throw new Error(`${name} is not configured`);
@@ -736,12 +745,7 @@ function createToolRegistry({
         },
       },
       async handler(args) {
-        let name = typeof args.name === 'string' ? args.name.trim() : '';
-        if (!name && typeof dispatchWorkbench === 'function') {
-          const state = await dispatchWorkbench({ type: 'get_workbench_state' }).catch(() => null);
-          name = String(state?.song?.name || state?.activeSong || state?.name || '').trim();
-        }
-        name = requireNonEmptyString(name, 'name');
+        const name = await resolveActiveSongName(args, dispatchWorkbench);
         return requireService(callBackend, 'callBackend')('/api/song-media?name=' + encodeURIComponent(name));
       },
     },
@@ -764,12 +768,7 @@ function createToolRegistry({
         },
       },
       async handler(args) {
-        let name = typeof args.name === 'string' ? args.name.trim() : '';
-        if (!name && typeof dispatchWorkbench === 'function') {
-          const state = await dispatchWorkbench({ type: 'get_workbench_state' }).catch(() => null);
-          name = String(state?.song?.name || state?.activeSong || state?.name || '').trim();
-        }
-        name = requireNonEmptyString(name, 'name');
+        const name = await resolveActiveSongName(args, dispatchWorkbench);
         const params = new URLSearchParams({ name });
         if (Array.isArray(args.bars) && args.bars.length > 0) {
           params.set('bars', args.bars.slice(0, 8).map((b) => Math.max(1, Math.round(Number(b)))).join(','));
@@ -823,12 +822,7 @@ function createToolRegistry({
         },
       },
       async handler(args) {
-        let name = typeof args.name === 'string' ? args.name.trim() : '';
-        if (!name && typeof dispatchWorkbench === 'function') {
-          const state = await dispatchWorkbench({ type: 'get_workbench_state' }).catch(() => null);
-          name = String(state?.song?.name || state?.activeSong || state?.name || '').trim();
-        }
-        name = requireNonEmptyString(name, 'name');
+        const name = await resolveActiveSongName(args, dispatchWorkbench);
         const params = new URLSearchParams({ name });
         if (typeof args.pages === 'string' && args.pages.trim()) {
           params.set('pages', args.pages.trim());
@@ -882,12 +876,7 @@ function createToolRegistry({
         },
       },
       async handler(args) {
-        let name = typeof args.name === 'string' ? args.name.trim() : '';
-        if (!name && typeof dispatchWorkbench === 'function') {
-          const state = await dispatchWorkbench({ type: 'get_workbench_state' }).catch(() => null);
-          name = String(state?.song?.name || state?.activeSong || state?.name || '').trim();
-        }
-        name = requireNonEmptyString(name, 'name');
+        const name = await resolveActiveSongName(args, dispatchWorkbench);
         const params = new URLSearchParams({ name });
         if (args.mode) params.set('mode', String(args.mode));
         if (args.startBar !== undefined) params.set('start_bar', String(Math.max(1, Math.round(Number(args.startBar)))));

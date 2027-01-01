@@ -1,0 +1,4 @@
+- [x] Update `web/src/workbench/i18n/i18n.test.ts` and add `ai-settings-read` fallback test in `tests/desktop-shell.test.mjs`.
+- [x] Consolidate shared helpers in `desktop/mcp-launcher.cjs`, `desktop/agent-runtime.cjs`, `desktop/agent-settings.cjs`, `desktop/main.cjs`, `desktop/tool-registry.cjs`, `scripts/desktop_api.py`, and `AgentDock.tsx`.
+- [x] Split `drummerCopy.json` into `locales/*.json` with `ensureLocaleLoaded`, wire into `App.tsx`, and update `tools/sync-workbench-locales.mjs`.
+- [x] Verify `npm run build`, `npm run typecheck`, `npm test`, full `pytest`, and packaged macOS arm64 smoke launch.

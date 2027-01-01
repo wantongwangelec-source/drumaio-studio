@@ -827,16 +827,19 @@ def analyze_with_cli(raw, filename, preset, command, cli_args, studio, *, cli_mo
     )
 
 
+def _parse_bgm_flag(bgm):
+    bgm_val = str(bgm or '').strip().lower()
+    return True if bgm_val == 'no_drums' else False if bgm_val == 'original' else None
+
+
 def install(app, studio):
     @app.get('/api/document')
     def document(name: str, bgm: str = ''):
         name = studio.valid_name(name)
         if not name:
             return JSONResponse({'error': 'Invalid name'}, status_code=400)
-        bgm_val = str(bgm or '').strip().lower()
-        remove_drums_bgm = True if bgm_val == 'no_drums' else False if bgm_val == 'original' else None
         grid, total = studio.load_grid(name)
-        path, _ = studio.build_zip(name, grid, total, remove_drums_bgm=remove_drums_bgm)
+        path, _ = studio.build_zip(name, grid, total, remove_drums_bgm=_parse_bgm_flag(bgm))
         return FileResponse(path, filename=name + '.dmo', media_type='application/vnd.drumaio.document+zip')
 
     @app.get('/api/convert')
@@ -846,9 +849,7 @@ def install(app, studio):
         try:
             from score_formats import export_score
             expand_flag = str(expandShuffle).strip().lower() in {'1', 'true', 'yes'}
-            bgm_val = str(bgm or '').strip().lower()
-            remove_drums_bgm = True if bgm_val == 'no_drums' else False if bgm_val == 'original' else None
-            path = export_score(studio, name, format, expand_shuffle=expand_flag, remove_drums_bgm=remove_drums_bgm)
+            path = export_score(studio, name, format, expand_shuffle=expand_flag, remove_drums_bgm=_parse_bgm_flag(bgm))
             return FileResponse(path, filename=path.name)
         except (ValueError, OSError) as exc:
             return JSONResponse({'error': str(exc)}, status_code=400)
@@ -874,8 +875,7 @@ def install(app, studio):
         if not out_stem:
             out_stem = name
         expand_flag = bool(d.get('expandShuffle'))
-        bgm_val = str(d.get('bgm') or '').strip().lower()
-        remove_drums_bgm = True if bgm_val == 'no_drums' else False if bgm_val == 'original' else None
+        remove_drums_bgm = _parse_bgm_flag(d.get('bgm'))
         try:
             from score_formats import export_score
             src_path = await run_in_threadpool(

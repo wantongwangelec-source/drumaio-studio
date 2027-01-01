@@ -6,7 +6,7 @@ const { accessSync, closeSync, constants: fsConstants, existsSync, openSync, rea
 const { mkdir, rm, unlink, writeFile } = require('node:fs/promises');
 const { homedir } = require('node:os');
 const { delimiter, dirname, join, resolve: resolvePath } = require('node:path');
-const { resolveMcpStdioSpec } = require('./mcp-launcher.cjs');
+const { isExecutableFile, listVersionedNodeBins, resolveMcpStdioSpec } = require('./mcp-launcher.cjs');
 
 const DETECTED_CLI_IDS = Object.freeze([
   'claude',
@@ -102,20 +102,6 @@ function readLoginShellPath(platform = process.platform, env = process.env) {
   return cachedLoginShellPath;
 }
 
-function listVersionedNodeBins(rootDir, subpath) {
-  try {
-    if (!existsSync(rootDir)) return [];
-    const entries = readdirSync(rootDir)
-      .filter((name) => name && !name.startsWith('.'))
-      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
-    return entries
-      .map((name) => join(rootDir, name, ...subpath))
-      .filter((dir) => existsSync(dir));
-  } catch {
-    return [];
-  }
-}
-
 function buildCliSearchDirs({
   platform = process.platform,
   env = process.env,
@@ -204,18 +190,6 @@ function buildCliSearchDirs({
     dirs.push(cleaned);
   }
   return dirs;
-}
-
-function isExecutableFile(filePath, platform = process.platform) {
-  try {
-    const st = statSync(filePath);
-    if (!st.isFile()) return false;
-    if (platform === 'win32') return true;
-    accessSync(filePath, fsConstants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function findCliInDirs(id, dirs, platform = process.platform, env = process.env) {

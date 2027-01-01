@@ -242,6 +242,13 @@ test('desktop IPC accepts only the workbench frame and keeps preferences, skills
   assert.deepEqual(await invoke('preferences-read'), values);
   await assert.rejects(invoke('preferences-write', null), /Invalid preferences/);
   assert.equal((await invoke('ai-settings-read')).key, '');
+  // Falls back to agent-settings.json when ai-settings.json has not been saved yet
+  await invoke('agent-settings-write', { endpoint: 'https://agent.invalid/v1/chat', model: 'agent-model', key: 'agent-secret' });
+  assert.deepEqual(await invoke('ai-settings-read'), {
+    endpoint: 'https://agent.invalid/v1/chat',
+    model: 'agent-model',
+    key: 'agent-secret',
+  });
   const ai = { endpoint: 'https://example.invalid/v1/chat', model: 'vision', key: 'fixture-secret' };
   await assert.rejects(invoke('ai-settings-write', { ...ai, endpoint: 'file:///local' }), /Invalid endpoint/);
   shell.storage.isEncryptionAvailable = () => false;
