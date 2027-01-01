@@ -992,23 +992,10 @@ def test_route_a_auto_api_handles_score_audio_video_pdf(client, monkeypatch):
         },
     }
 
-    class MockClient:
-        def __init__(self, **kw):
-            pass
-        def __enter__(self):
-            return self
-        def __exit__(self, *a):
-            pass
-        def post(self, url, **kwargs):
-            body = json.dumps({'action': 'adopt_parsed', 'reason': 'Clean exact score'})
-            class Resp:
-                status_code = 200
-                content = body.encode('utf-8')
-                def json(self):
-                    return {'choices': [{'finish_reason': 'stop', 'message': {'content': body}}]}
-            return Resp()
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError('Should not make a wasted LLM call for deterministic adopt_parsed or delegate_local_adt')
 
-    monkeypatch.setattr(api.httpx, 'Client', MockClient)
+    monkeypatch.setattr(api.httpx, 'Client', fail_if_called)
     r_score = client.post(
         '/api/ai/analyze',
         files={'file': ('tuplet.json', json.dumps(score_doc).encode('utf-8'), 'application/json')},
@@ -1024,25 +1011,8 @@ def test_route_a_auto_api_handles_score_audio_video_pdf(client, monkeypatch):
     loaded = client.get('/api/song?name=ExactTupletImported').json()
     assert loaded['bars'][0]['tuplets']
 
-    # 2. Audio file -> suggests local ADT without mutating music/
+    # 2. Audio file -> suggests local ADT immediately without mutating music/ or wasting tokens
     before_songs = set(p.name for p in (studio.ROOT / 'music').iterdir())
-    class AdtClient:
-        def __init__(self, **kw):
-            pass
-        def __enter__(self):
-            return self
-        def __exit__(self, *a):
-            pass
-        def post(self, url, **kwargs):
-            body = json.dumps({'action': 'delegate_local_adt', 'reason': 'Audio file needs ADT'})
-            class Resp:
-                status_code = 200
-                content = body.encode('utf-8')
-                def json(self):
-                    return {'choices': [{'finish_reason': 'stop', 'message': {'content': body}}]}
-            return Resp()
-
-    monkeypatch.setattr(api.httpx, 'Client', AdtClient)
     monkeypatch.setattr(api, 'probe_source_meta', lambda raw, fn: {'category': 'audio', 'filename': fn, 'suffix': '.mp3', 'bytes': len(raw), 'durationSec': 12.0})
     r_aud = client.post(
         '/api/ai/analyze',
@@ -1052,6 +1022,38 @@ def test_route_a_auto_api_handles_score_audio_video_pdf(client, monkeypatch):
     assert r_aud.status_code == 200, r_aud.text
     assert r_aud.json()['strategy'] == 'adt_suggested'
     assert set(p.name for p in (studio.ROOT / 'music').iterdir()) == before_songs
+
+
+def test_transcription_prompts_are_split_and_non_conflicting(tmp_path):
+    from scripts import ai_cli
+
+    vision = api._vision_transcribe_prompt(studio)
+    assert 'Transcribe only visible drum notation' in vision
+    assert 'Return ONLY a JSON object:' in vision
+    assert 'page/frame label' in vision
+
+    repair = api._score_repair_prompt(studio, 'broken.musicxml', 'bad tag', '<score/>')
+    assert 'broken.musicxml' in repair
+    assert '<score/>' in repair
+    assert 'Transcribe only visible drum notation' not in repair
+    assert 'page/frame label' not in repair
+    assert 'barTuplets' in repair
+
+    triage = api._agent_triage_prompt(studio)
+    assert 'Return ONLY a JSON object:' not in triage
+    assert 'barTuplets' in triage
+
+    workspace_prompt = ai_cli._build_agent_workspace_prompt(
+        triage,
+        source_path=tmp_path / 'source.mp4',
+        source_meta={'filename': 'source.mp4', 'category': 'video'},
+        preview_entries=[],
+        work_dir=tmp_path,
+        helper_script=tmp_path / 'helper.py',
+    )
+    assert workspace_prompt.count('{"action":"candidate"') == 1
+    assert 'cross-check' in workspace_prompt.lower()
+    assert 'readable notation first, audio second' not in workspace_prompt.lower()
 
 
 def test_route_b_local_cli_agent_commands_and_outcomes(client, tmp_path, monkeypatch):

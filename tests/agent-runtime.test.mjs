@@ -1070,7 +1070,11 @@ process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_err
     assert.match(sysPrompt, /startBar/);
     assert.match(sysPrompt, /patch_ui_spec/);
     assert.doesNotMatch(sysPrompt, /preview_ui_patch|apply_ui_patch/);
-    assert.match(sysPrompt, /no filesystem|shell tools are not needed/i);
+    assert.match(sysPrompt, /drum-groove-arrange/);
+    assert.match(sysPrompt, /drum-transcription-method/);
+    assert.match(sysPrompt, /drum-notation-articulation/);
+    assert.match(sysPrompt, /read-only/i);
+    assert.doesNotMatch(sysPrompt, /no filesystem or shell tools are needed or available/i);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

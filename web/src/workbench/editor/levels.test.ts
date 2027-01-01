@@ -7,9 +7,10 @@ const item = (extra: Partial<LibrarySongItem>) => ({ name: "Song", ...extra }) a
 it.each([true, false])("offers only the ways a song's sources allow (zh=%s)", (zh) => {
   const audio = retranscribePrompt(item({ hasAudio: true }), zh);
   expect(audio).toContain("route: adt");
-  expect(audio).not.toMatch(/route: omr|get_bar_images|get_song_media_excerpt/);
+  expect(audio).not.toMatch(/route: omr|get_bar_images|get_pdf_pages|get_song_media_excerpt/);
   const pdf = retranscribePrompt(item({ hasPdf: true }), zh);
   expect(pdf).toContain("route: omr");
+  expect(pdf).toContain("get_pdf_pages");
   expect(pdf).toContain("get_bar_images");
   expect(pdf).not.toContain("route: adt");
   const video = retranscribePrompt(item({ hasVideo: true, hasAudio: true }), zh);

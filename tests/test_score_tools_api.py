@@ -94,7 +94,10 @@ def test_excerpt_lists_real_stems_and_refuses_an_absent_one(media, monkeypatch):
     assert names == ["drums", "kick"]
     sources = []
 
+    cmds = []
+
     def ffmpeg(cmd, **_):
+        cmds.append(cmd)
         sources.append(cmd[cmd.index("-i") + 1])
         Path(cmd[-1]).write_bytes(b"clip")
         return SimpleNamespace(returncode=0)
@@ -104,13 +107,50 @@ def test_excerpt_lists_real_stems_and_refuses_an_absent_one(media, monkeypatch):
     query = {"name": "Stems", "mode": "audio", "stem": "kick", "start_sec": 0, "end_sec": 1}
     clip = media.get("/api/song-media/excerpt", params=query).json()["audioClip"]
     assert clip["exists"] and sources == [str((kit / "drums_(kick)_x.wav").resolve())]
+    assert cmds[0][cmds[0].index("-ac") + 1] == "2"
+    assert cmds[0][cmds[0].index("-ar") + 1] == "44100"
+    assert cmds[0][cmds[0].index("-b:a") + 1] == "128k"
+    assert clip["quality"] == "high"
     media.get("/api/song-media/excerpt", params=query)
     assert len(sources) == 1
+    compact_clip = media.get("/api/song-media/excerpt", params={**query, "audio_quality": "compact"}).json()["audioClip"]
+    assert len(sources) == 2 and compact_clip["quality"] == "compact"
+    assert cmds[1][cmds[1].index("-ac") + 1] == "1"
+    assert cmds[1][cmds[1].index("-ar") + 1] == "22050"
+    assert cmds[1][cmds[1].index("-b:a") + 1] == "64k"
     sf.write(kit / "drums_(kick)_x.wav", np.zeros(9000), 8000)
     media.get("/api/song-media/excerpt", params=query)
-    assert len(sources) == 2, "a re-separated stem must not reuse the old clip"
+    assert len(sources) == 3, "a re-separated stem must not reuse the old clip"
     absent = media.get("/api/song-media/excerpt", params={**query, "stem": "vocals"})
     assert absent.status_code == 404 and "kick" in absent.json()["error"]
+
+
+def test_pdf_pages_renders_bounded_pages_and_handles_missing_pdf(media):
+    import pypdfium2 as pdfium
+
+    store("NoPdf", doc())
+    missing = media.get("/api/song-media/pdf-pages", params={"name": "NoPdf"})
+    assert missing.status_code == 404
+
+    store("PdfSong", doc())
+    pdf = pdfium.PdfDocument.new()
+    for _ in range(5):
+        pdf.new_page(300, 400)
+    pdf.save(studio.source_pdf("PdfSong"))
+    pdf.close()
+
+    res = media.get("/api/song-media/pdf-pages", params={"name": "PdfSong", "pages": "1-5", "max_dim": 800})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["ok"] is True
+    assert body["totalPages"] == 5
+    assert body["truncated"] is True
+    assert [p["page"] for p in body["pages"]] == [1, 2, 3, 4]
+    assert all(p["mimeType"] == "image/jpeg" and p["dataBase64"] for p in body["pages"])
+
+    single = media.get("/api/song-media/pdf-pages", params={"name": "PdfSong", "pages": "5"}).json()
+    assert single["truncated"] is False
+    assert [p["page"] for p in single["pages"]] == [5]
 
 
 def test_tempo_alignment_uses_note_value_and_keeps_manual_tempo_without_evidence(media, monkeypatch):

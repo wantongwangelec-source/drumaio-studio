@@ -1716,31 +1716,30 @@ function resolveStdioScriptPath(codeRoot, isPackaged) {
   return devPath;
 }
 
-/** `compact` leaves out what the MCP tool list already describes, and names active skills instead of quoting them. */
-async function buildSystemPrompt(activeSkills, skillsManager, { compact = false } = {}) {
+/** `compact` leaves out longer guidance and names active skills instead of quoting them. */
+async function buildSystemPrompt(activeSkills, skillsManager, { compact = false, mode = '' } = {}) {
+  const isLocalCli = mode === 'local-cli';
+  const envLine = isLocalCli
+    ? 'Use drumaio MCP tools for score edits, approvals and Undo. Paths returned by get_song_media / get_song_media_excerpt stay inside DRUMAIO_DATA_DIR and may be inspected read-only if your CLI has file/media tools; never modify library files outside MCP.'
+    : 'Use drumaio tools for all workbench and media access; no filesystem or shell tools are available. The app handles approval and Undo.';
   if (compact) {
     const skills = Array.isArray(activeSkills) && activeSkills.length ? [`Active skills: ${activeSkills.join(', ')}. Read each with read_skill before you start.`] : [];
     return [
-      'You are the built-in AI assistant for Drumaio Studio, a drum score workbench connected live via the drumaio MCP server. Use its tools for everything; no filesystem or shell tools are needed. The app handles approval and Undo.',
-      'Keep rational tuplets exact. Never overwrite tuplet-covered cells with grid hits.',
-      'Proofreading levels: read_skill "arrangement-proofreading" or "exact-restoration" when asked for one. For a whole-song transcription, read_skill "drum-transcription-method". You choose the tools, order and depth. Tool calls are not limited.',
-      'Do not present a guess as something you saw or heard, and do not discard notes just to clear a finding. State what you inferred and could not verify.',
+      `You are the built-in AI assistant for Drumaio Studio, a bilingual drum score workbench connected via the drumaio MCP server. ${envLine}`,
+      'Keep rational tuplets exact. Never overwrite tuplet-covered cells with grid hits (use edit_tuplet).',
+      'Skills: read_skill "drum-transcription-method" (whole-song transcription/large review), "drum-groove-arrange" (composing/arranging/fills/simplifying), "drum-notation-articulation" (meters/tuplets/techniques/sticking/dynamics/layout), "arrangement-proofreading" (level 2), "exact-restoration" (level 3), "video-transcription-workflow" (URL jobs/tempo), "workbench-customize" (live UI).',
+      'Do not present a guess as something you saw or heard, and do not discard notes just to clear a finding. State what you inferred and could not verify. Tool calls are not limited.',
       ...skills,
     ].join('\n\n');
   }
   const sections = [
     'You are the built-in AI assistant for Drumaio Studio, a bilingual drum score workbench connected live via the drumaio MCP server.',
-    'You have full control over the entire Drumaio Studio workbench via drumaio MCP tools — no filesystem or shell tools are needed or available (Drumaio Studio automatically handles user approval prompts and Undo history).',
-    'Library & Transcription: list_songs, get_song (long songs > 24 bars return compact lossless sparseBars; pass 0-based startBar/endBar for dense slices, and source:"live" for the open song with unsaved edits), get_song_media (inventory of cropped bar images, full score, original video/audio/PDF paths & stems inside DRUMAIO_DATA_DIR), get_bar_images (returns multimodal image blocks for up to 8 1-based bars plus timestamps and sparse hits), get_song_media_excerpt (extracts video frames and/or audio clip excerpts for a bar/time range and returns original video/audio/stem paths so you can decide whether to process them directly), get_capabilities, list_rhythm_packs, create_draft_song (blank or built-in rhythmId), open_song, rename_song, delete_song, restore_song_original, fetch_video_url, get_job_status, process_video, align_song_tempo, check_score (playability, structure, fills, verified fixes), compare_score_audio (written strokes against separated stems), suggest_sticking, simplify_score, get_bar_spectrogram (image of an excerpt with written strokes marked), analyze_timbre (attack, decay and brightness of each written stroke), match_groove (closest built-in patterns by style), review_layers (show, solo and mark layers), convert_song_info, export_song (writes to DRUMAIO_DATA_DIR/exports/), manage_stems, and manage_lan_share.',
-    'Live Score Editing (undoable): edit_cells (single-bar or multi-bar barEdits, up to 128 cells/call; state 0=off, 1=normal, 2=ghost, 3=flam/grace, 4-6=32nd, 7-9=ghost 32nd, 10=accent, 11-13=accent 32nd, 14=roll), copy_bars (duplicate/overwrite bar ranges), edit_bar_bpm, edit_bar_meter (global or per-bar odd/compound meters), insert_bar, delete_bar, set_tempo, set_groove_feel, edit_tuplet (supports graceDrums flams, sticking, and restoreNotes), edit_techniques (snare-rimshot, snare-cross-stick, ride-bell, hihat-pedal, hihat-half, cymbal-choke), edit_sticking (R/L/r/l), edit_dynamics (crescendo/diminuendo), edit_score_layout (scoreTitle/subtitle/author/systemBreaks/sectionMarks/sourceTempo/trimToDrums), save_current_song, undo_editor, and redo_editor.',
-    'Playback, Practice, Sounds & View: get_workbench_state, set_playback (play/pause/stop/toggle, position, auditionBar, playRate 0.25-2x, drumVolume, backingVolume, listenFocus kick/snare/toms/cymbals), configure_practice (loopRange, metronome, subdivisions, countIn, gap, speedLadder, queue, backingStem), configure_drum_kit (listCatalog, switch kit rock/jazz/funk/vintage/etc., per-drum variants, drumMix volumes/colors, preview), and control_workbench_view (notation/naturalSpacing/source/labels/barsPerRow/theme/lang/selectCell/goHome/openModal including performance PDF & 1080p MP4 recording).',
-    'Video/URL transcription workflow: when the user gives a Bilibili or YouTube link via fetch_video_url, prefer a clean human-readable song title or omit `name` so Drumaio Studio auto-resolves the video title — never use a raw BV/video ID as the song name unless requested. Downloading and OMR/ADT transcription run asynchronously in the background and typically take 1–3 minutes; monitor progress with get_job_status(name, waitSeconds=15, sinceStage, sincePct) until done=true instead of repeatedly calling list_songs or calling get_song before completion, and do not give up while pct is advancing. Once done=true, open or inspect the song with open_song / get_song.',
-    'Follow DMO lossless rational-time and tuplet invariants: never round rational tuplets or overwrite tuplet-covered cells with straight grid hits. Inspect workbench state and relevant built-in skills (list_skills / read_skill) before complex workflows.',
-    'Transcription has three levels: the machine level already ran at import; "arrangement-proofreading" judges the chart as music; "exact-restoration" settles every disputed stroke with get_bar_evidence, edits and judge_strokes. Read the matching skill when asked for a level. The skill "drum-transcription-method" holds a proven order for whole-song transcription (clock, structure, then one layer at a time across the song) and the meaning of each check. Read it for a full transcription or a large review. For a small or specific request, act directly. You choose the tools, order and depth, may combine or skip steps, and may work differently when the material calls for it.',
-    'Two things protect the user, whatever method you choose: do not present a guess as something you saw or heard, and do not discard notes just to clear a finding. check_score, compare_score_audio, analyze_timbre and match_groove mark places to inspect. State what you inferred and what you could not verify.',
-    'There is no limit on the number of tool calls. For long work, save with save_current_song at natural points when the user asked for the result to be kept, and continue until the request is finished.',
-    'When proofreading or verifying a score against its source, get_song_media shows what evidence exists; get_bar_images shows printed bars; get_song_media_excerpt returns frames, and audio when includeAudioBase64 is true.',
-    'You also own full workspace UI customization via get_ui_spec, patch_ui_spec, list_ui_history, rollback_ui_spec, and reset_ui_spec: you can set layout density, customize any CSS theme token (--*), insert widgets/panels/buttons/metrics/toggles/sliders or sandboxed HTML widgets into slots, hide non-protected controls, and bind custom macros or shortcuts directly from natural-language user requests.',
+    envLine,
+    'The live tool schemas describe every available action across library management, undoable score editing (edit_cells, edit_tuplet, save_current_song, etc.), playback/practice/kits, skills, and live UI customization (patch_ui_spec). Key indexing conventions: check_score, compare_score_audio, suggest_sticking, get_bar_images, and sectionMarks are 1-based; edit_cells and get_song startBar/endBar slices are 0-based (pass source:"live" on get_song to include unsaved edits).',
+    'Built-in skill routing — call read_skill(...) when a request enters these areas, even if the user did not name a skill:\n- "drum-transcription-method": whole-song transcription or large review (clock, structure, layered checks, timbre cues).\n- "drum-groove-arrange": composing, arranging, fills, section growth, or simplifying parts.\n- "drum-notation-articulation": odd/compound meters, rational tuplets/flams, techniques, sticking, dynamics, layout.\n- "arrangement-proofreading": level 2 proofreading (arrangement & playing reasonableness).\n- "exact-restoration": level 3 proofreading (stroke-by-stroke restoration against audio evidence).\n- "video-transcription-workflow": Bilibili/YouTube downloads via fetch_video_url (omit `name` to auto-resolve the title; poll get_job_status until done=true) and tempo alignment.\n- "workbench-customize": live theme tokens, layout slots, shortcuts, macros, and widgets (get_ui_spec / patch_ui_spec).',
+    'Invariants & evidence: keep rational tuplets exact and never overwrite tuplet-covered cells with grid hits (use edit_tuplet). Do not present a guess as something you saw or heard, and do not discard notes just to clear a finding. Check tools mark places to inspect. State what you inferred and what you could not verify.',
+    'Multimodal inspection: get_song_media lists available images, PDF, video, audio, and stems; get_bar_images returns cropped bars; get_pdf_pages renders original PDF pages (legends, repeats, meters, layout); get_song_media_excerpt returns video frames and/or audio clips (stereo high quality by default when includeAudioBase64 is true). When both notation and audio exist, cross-check them and report conflicts.',
+    'There is no limit on tool calls. For long work, save with save_current_song at natural points when the user asked for the result to be kept, and continue until the request is finished.',
   ];
 
   if (skillsManager && typeof skillsManager.readSkill === 'function' && Array.isArray(activeSkills)) {
@@ -2016,12 +2015,13 @@ function createAgentRuntime({
         if (changed) continue;
       }
       if ([400, 404, 415, 422].includes(status)) {
-        const audioMentioned = /audio|modalit/i.test(errText);
-        if (!runState.noImages && !audioMentioned && /image|vision|modalit/i.test(errText) && dropMedia(messages, 'image_url')) {
+        const audioMentioned = /audio|input_audio|modalit|unsupported.*(?:content|type|part|block|format)|invalid.*(?:content|type|part|block)/i.test(errText);
+        const imageMentioned = /image|vision|modalit/i.test(errText);
+        if (!runState.noImages && !/audio|input_audio/i.test(errText) && imageMentioned && dropMedia(messages, 'image_url')) {
           runState.noImages = true;
           continue;
         }
-        if (!runState.noAudio && dropMedia(messages, 'input_audio')) {
+        if (!runState.noAudio && audioMentioned && dropMedia(messages, 'input_audio')) {
           runState.noAudio = true;
           continue;
         }
@@ -2050,7 +2050,7 @@ function createAgentRuntime({
       throw new Error('API key is required for non-loopback endpoints');
     }
 
-    const systemPrompt = await buildSystemPrompt(settings.activeSkills, skillsManager);
+    const systemPrompt = await buildSystemPrompt(settings.activeSkills, skillsManager, { mode: 'openai-compatible' });
     const openAiTools = toOpenAiTools(toolRegistry);
     const messages = [
       { role: 'system', content: systemPrompt },
@@ -2187,7 +2187,7 @@ function createAgentRuntime({
     await mkdir(dataRoot, { recursive: true });
     await writeFile(mcpConfigPath, JSON.stringify(mcpConfig, null, 2), { mode: 0o600 });
 
-    const systemPrompt = await buildSystemPrompt(settings.activeSkills, skillsManager);
+    const systemPrompt = await buildSystemPrompt(settings.activeSkills, skillsManager, { mode: 'local-cli' });
 
     if (cliWorkDir) {
       await mkdir(cliWorkDir, { recursive: true });
@@ -2264,7 +2264,7 @@ function createAgentRuntime({
       }
 
       const prompt = formatCliPrompt(text, history);
-      const compactPrompt = await buildSystemPrompt(settings.activeSkills, skillsManager, { compact: true });
+      const compactPrompt = await buildSystemPrompt(settings.activeSkills, skillsManager, { compact: true, mode: 'local-cli' });
       const useSysPromptFile = !hasCustomArgs && preset === 'claude' && Boolean(systemPrompt.trim());
       if (useSysPromptFile) {
         sysPromptPath = join(dataRoot, `tmp-sysprompt-${safeId}.txt`);

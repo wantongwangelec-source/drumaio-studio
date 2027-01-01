@@ -814,6 +814,60 @@ function createToolRegistry({
       },
     },
     {
+      name: 'get_pdf_pages',
+      description: 'Render original PDF drum score pages (up to 4 pages per call) as multimodal MCP image blocks so you can inspect legends, repeat signs, codas, odd meters, and full-system layout.',
+      category: 'read.library',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Optional song name (defaults to currently open workbench song)' },
+          pages: { type: 'string', description: '1-based page list or ranges, e.g. "1,3-4" (max 4 per call)' },
+          startPage: { type: 'integer', minimum: 1, description: '1-based inclusive start page (alternative to pages)' },
+          endPage: { type: 'integer', minimum: 1, description: '1-based inclusive end page (alternative to pages, max 4)' },
+          maxDim: { type: 'integer', minimum: 600, maximum: 2400, description: 'Max width/height in pixels (default 1600)' },
+        },
+      },
+      async handler(args) {
+        let name = typeof args.name === 'string' ? args.name.trim() : '';
+        if (!name && typeof dispatchWorkbench === 'function') {
+          const state = await dispatchWorkbench({ type: 'get_workbench_state' }).catch(() => null);
+          name = String(state?.song?.name || state?.activeSong || state?.name || '').trim();
+        }
+        name = requireNonEmptyString(name, 'name');
+        const params = new URLSearchParams({ name });
+        if (typeof args.pages === 'string' && args.pages.trim()) {
+          params.set('pages', args.pages.trim());
+        } else if (args.startPage !== undefined || args.endPage !== undefined) {
+          if (args.startPage !== undefined) params.set('start_page', String(Math.max(1, Math.round(Number(args.startPage)))));
+          if (args.endPage !== undefined) params.set('end_page', String(Math.max(1, Math.round(Number(args.endPage)))));
+        }
+        if (args.maxDim !== undefined) params.set('max_dim', String(Math.max(600, Math.min(2400, Math.round(Number(args.maxDim))))));
+
+        const data = await requireService(callBackend, 'callBackend')('/api/song-media/pdf-pages?' + params.toString(), { timeoutMs: 30000 });
+        const pages = Array.isArray(data?.pages) ? data.pages : [];
+        const summaryPages = pages.map((p) => {
+          const { dataBase64: _drop, ...meta } = p || {};
+          return meta;
+        });
+        const summary = {
+          ok: true,
+          name: data?.name || name,
+          totalPages: data?.totalPages ?? 0,
+          truncated: Boolean(data?.truncated),
+          path: data?.path || '',
+          pages: summaryPages,
+        };
+        const content = [{ type: 'text', text: JSON.stringify(summary) }];
+        for (const p of pages) {
+          if (p && typeof p.dataBase64 === 'string' && p.dataBase64) {
+            content.push({ type: 'text', text: `PDF Page #${p.page} (${p.width ?? '?'}x${p.height ?? '?'})` });
+            content.push({ type: 'image', data: p.dataBase64, mimeType: p.mimeType || 'image/jpeg' });
+          }
+        }
+        return { __mcpContent: content };
+      },
+    },
+    {
       name: 'get_song_media_excerpt',
       description: 'Extract a short video frame sequence and/or audio clip excerpt for a bar/time range, and always return the original video, audio, and stem file paths inside DRUMAIO_DATA_DIR so you can inspect or process them directly.',
       category: 'read.library',
@@ -826,8 +880,9 @@ function createToolRegistry({
           endBar: { type: 'integer', minimum: 1, description: '1-based end bar' },
           startSec: { type: 'number', minimum: 0, description: 'Explicit start time in seconds' },
           endSec: { type: 'number', minimum: 0, description: 'Explicit end time in seconds (max 30s span)' },
-          frameCount: { type: 'integer', minimum: 1, maximum: 8, description: 'Number of video frames to extract (1-8, default 4)' },
+          frameCount: { type: 'integer', minimum: 1, maximum: 12, description: 'Number of video frames to extract (1-12, default 4)' },
           stem: { type: 'string', description: 'Audio source: mix (default), drums, no_drums, kick, snare, toms, hh, ride or crash. Fails if that stem is not separated' },
+          audioQuality: { type: 'string', enum: ['high', 'compact'], description: 'Audio quality: high (default, stereo 44.1kHz 128kbps MP3) or compact (mono 22.05kHz 64kbps MP3)' },
           includeAudioBase64: { type: 'boolean', description: 'Set true to also receive the clip as audio (up to 2 MB) when you can process sound' },
         },
       },
@@ -844,8 +899,9 @@ function createToolRegistry({
         if (args.endBar !== undefined) params.set('end_bar', String(Math.max(1, Math.round(Number(args.endBar)))));
         if (args.startSec !== undefined) params.set('start_sec', String(Math.max(0, Number(args.startSec))));
         if (args.endSec !== undefined) params.set('end_sec', String(Math.max(0, Number(args.endSec))));
-        if (args.frameCount !== undefined) params.set('frame_count', String(Math.max(1, Math.min(8, Math.round(Number(args.frameCount))))));
+        if (args.frameCount !== undefined) params.set('frame_count', String(Math.max(1, Math.min(12, Math.round(Number(args.frameCount))))));
         if (args.stem) params.set('stem', String(args.stem));
+        if (args.audioQuality) params.set('audio_quality', String(args.audioQuality));
         if (args.includeAudioBase64) params.set('include_audio_base64', 'true');
 
         const data = await requireService(callBackend, 'callBackend')('/api/song-media/excerpt?' + params.toString(), { timeoutMs: 30000 });

@@ -174,7 +174,7 @@ function sendHttp({ port, hostHeader, path = '/mcp', method = 'POST', token, bod
   });
 }
 
-test('ToolRegistry lists all 60 expected tools with categories and schemas', () => {
+test('ToolRegistry lists all 61 expected tools with categories and schemas', () => {
   const { registry } = createHarness();
   const tools = registry.listTools();
   const names = tools.map((t) => t.name);
@@ -196,6 +196,7 @@ test('ToolRegistry lists all 60 expected tools with categories and schemas', () 
     'match_groove',
     'review_layers',
     'get_bar_images',
+    'get_pdf_pages',
     'get_song_media_excerpt',
     'rename_song',
     'delete_song',
@@ -606,7 +607,7 @@ test('McpServer binds 127.0.0.1, enforces Host & Bearer token, writes/cleans bri
       token: status.token,
       body: { jsonrpc: '2.0', id: 3, method: 'tools/list' },
     });
-    assert.equal(listToolsRes.json.result.tools.length, 60);
+    assert.equal(listToolsRes.json.result.tools.length, 61);
 
     const callToolRes = await sendHttp({
       port,
@@ -762,7 +763,7 @@ test('mcp-stdio.cjs end-to-end bridges NDJSON stdin/stdout to live McpServer and
     assert.equal(online.lines[0].id, 1);
     assert.equal(online.lines[0].result.protocolVersion, '2025-03-26');
     assert.equal(online.lines[1].id, 2);
-    assert.equal(online.lines[1].result.tools.length, 60);
+    assert.equal(online.lines[1].result.tools.length, 61);
     assert.equal(online.lines[2].id, 3);
     assert.match(online.lines[2].result.content[0].text, /Test Beat/);
     assert.equal(online.lines[3].id, 4);
@@ -1106,6 +1107,23 @@ test('MCP tools/call passes through multimodal __mcpContent blocks and get_bar_i
           ],
         };
       }
+      if (path.startsWith('/api/song-media/pdf-pages')) {
+        return {
+          ok: true,
+          name: 'TestBeat',
+          totalPages: 5,
+          truncated: true,
+          pages: [
+            {
+              page: 1,
+              mimeType: 'image/jpeg',
+              width: 800,
+              height: 1100,
+              dataBase64: sampleB64,
+            },
+          ],
+        };
+      }
       if (path.startsWith('/api/song-media?')) {
         return { ok: true, name: 'TestBeat', totalBars: 1, video: { exists: true, path: '/tmp/a.mp4' } };
       }
@@ -1147,13 +1165,33 @@ test('MCP tools/call passes through multimodal __mcpContent blocks and get_bar_i
     assert.equal(content[2].mimeType, 'image/png');
     assert.equal(content[2].data, sampleB64);
 
-    // Check read.library category on all 3 new media tools
+    const pdfRes = await sendHttp({
+      port,
+      hostHeader: `127.0.0.1:${port}`,
+      token,
+      body: { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'get_pdf_pages', arguments: { name: 'TestBeat', pages: '1-5' } } },
+    });
+    assert.equal(pdfRes.status, 200);
+    const pdfContent = pdfRes.json.result.content;
+    assert.equal(pdfContent[0].type, 'text');
+    assert.ok(!pdfContent[0].text.includes(sampleB64), 'PDF summary JSON must not duplicate base64 image data');
+    assert.equal(JSON.parse(pdfContent[0].text).truncated, true);
+    assert.equal(pdfContent[1].type, 'text');
+    assert.match(pdfContent[1].text, /Page #1/);
+    assert.equal(pdfContent[2].type, 'image');
+    assert.equal(pdfContent[2].mimeType, 'image/jpeg');
+    assert.equal(pdfContent[2].data, sampleB64);
+
+    // Check read.library category on all 4 media tools and updated excerpt schema
     const list = h.registry.listTools();
-    for (const toolName of ['get_song_media', 'get_bar_images', 'get_song_media_excerpt']) {
+    for (const toolName of ['get_song_media', 'get_bar_images', 'get_pdf_pages', 'get_song_media_excerpt']) {
       const t = list.find((item) => item.name === toolName);
       assert.ok(t, `Missing tool ${toolName}`);
       assert.equal(t.category, 'read.library');
     }
+    const excerptTool = list.find((item) => item.name === 'get_song_media_excerpt');
+    assert.deepEqual(excerptTool.inputSchema.properties.audioQuality.enum, ['high', 'compact']);
+    assert.equal(excerptTool.inputSchema.properties.frameCount.maximum, 12);
   } finally {
     await server.stop().catch(() => {});
     await rm(dataRoot, { recursive: true, force: true });

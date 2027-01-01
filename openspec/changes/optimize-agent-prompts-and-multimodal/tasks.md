@@ -1,0 +1,5 @@
+- [x] Update tests for prompt refactor, skill routing, `dropMedia` guard, split transcription prompts, zero dead API calls, audio quality, `get_pdf_pages`, and `retranscribePrompt`.
+- [x] Refactor `buildSystemPrompt` and `requestTurn` media-drop guard in `desktop/agent-runtime.cjs`.
+- [x] Split `_vision_transcribe_prompt`, remove dead calls in `analyze_auto_api`, update `_build_agent_workspace_prompt`, add `audio_quality` and `/api/song-media/pdf-pages` in `scripts/desktop_api.py` and `scripts/ai_cli.py`.
+- [x] Register `get_pdf_pages` and extend `get_song_media_excerpt` in `desktop/tool-registry.cjs`; update `levels.ts` and `AgentDock.tsx`.
+- [x] Run `npm run build`, `npm run typecheck`, `npm test`, `uv run --frozen --project backend --group dev python -m pytest tests scripts -q -p no:cacheprovider`, and packaged smoke launch with a temporary user directory.

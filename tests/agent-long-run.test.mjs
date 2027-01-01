@@ -79,6 +79,16 @@ test('a model without audio is told so once and keeps working', async () => {
   assert.match(JSON.stringify(requests.at(-1).messages), /cannot hear audio/);
 });
 
+test('an unrelated 400 error does not silently strip audio or disable audio for the run', async () => {
+  const { requests, events } = await run((b) => {
+    if (hasAudio(b)) return { status: 400, error: 'Invalid tool parameter: barIndex must be integer' };
+    return call('check_score');
+  }, excerpt);
+  assert.equal(requests.length, 2);
+  assert.ok(events.some((e) => e.type === 'error' && /barIndex/.test(e.error)));
+  assert.doesNotMatch(JSON.stringify(requests.at(-1).messages), /cannot hear audio/);
+});
+
 test('temporary failures are retried and permanent ones are not', async () => {
   const ok = await run((_b, n) => (n < 3 ? { status: n === 1 ? 429 : 503, error: 'busy' } : say('fine')));
   assert.equal(text(ok.events), 'fine');
@@ -131,6 +141,25 @@ test('Windows batch shims get shorter instructions instead of failing on the com
     assert.deepEqual(planCliSpawn('C:\\npm\\cli.exe', args, [full, compact], windows).args, args(full));
   }
   assert.match(compact, /read_skill/);
+  assert.match(compact, /drum-groove-arrange/);
+  assert.match(compact, /drum-notation-articulation/);
   assert.match(compact, /groove/);
   assert.throws(() => planCliSpawn('C:\\npm\\cli.cmd', () => ['x'.repeat(9000)], [full, compact], windows), /too long.*太长/s);
+});
+
+test('buildSystemPrompt stays concise, routes built-in skills, and matches each mode', async () => {
+  const { buildSystemPrompt } = require('../desktop/agent-runtime.cjs');
+  const apiPrompt = await buildSystemPrompt([], { readSkill: async () => null }, { mode: 'openai-compatible' });
+  const cliPrompt = await buildSystemPrompt([], { readSkill: async () => null }, { mode: 'local-cli' });
+  for (const prompt of [apiPrompt, cliPrompt]) {
+    assert.ok(prompt.length < 3500, `Expected concise prompt, got ${prompt.length}`);
+    for (const skill of ['drum-transcription-method', 'drum-groove-arrange', 'drum-notation-articulation', 'arrangement-proofreading', 'exact-restoration', 'video-transcription-workflow', 'workbench-customize']) {
+      assert.match(prompt, new RegExp(skill));
+    }
+  }
+  assert.match(apiPrompt, /no filesystem or shell tools/i);
+  assert.doesNotMatch(cliPrompt, /no filesystem or shell tools/i);
+  assert.match(cliPrompt, /read-only/i);
+  assert.match(apiPrompt, /get_pdf_pages/);
+  assert.match(cliPrompt, /get_pdf_pages/);
 });
