@@ -13,9 +13,10 @@ def test_direct_download_streams_chunks_and_reports_monotone_progress(monkeypatc
     def open_request(request, *, timeout):
         assert request.full_url == "https://example.invalid/clip"
         assert timeout == 60
+        assert "Referer" not in request.headers
         return reader
 
-    monkeypatch.setattr(fetch.urllib.request, "urlopen", open_request)
+    monkeypatch.setattr(fetch, "_open_http_url", open_request)
     progress = []
     path = tmp_path / "clip.mp4"
     fetch.http_download("https://example.invalid/clip", path, "clip", "Downloading",
@@ -24,6 +25,12 @@ def test_direct_download_streams_chunks_and_reports_monotone_progress(monkeypatc
     assert [item[2] for item in progress] == sorted(item[2] for item in progress)
     assert len(progress) == 3
     assert progress[-1] == ("clip", "Downloading", 95)
+
+    # Non-http(s) URLs and spoofed b23 substring query params must be rejected
+    import pytest
+    with pytest.raises(ValueError):
+        fetch.http_download("file:///etc/passwd", path, "clip", "Downloading", lambda *_: None)
+    assert fetch.bilibili_video_id("https://evil.example/?ref=b23.tv") is None
 
 
 def test_direct_platform_download_chooses_requested_part_and_compatible_streams(monkeypatch, tmp_path):

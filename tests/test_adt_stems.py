@@ -67,6 +67,14 @@ def test_simultaneous_bleed_filter_preserves_strong_attacks_and_separate_groups(
     assert len(hits["ride"]) == 2
 
 
+def test_simultaneous_bleed_filter_does_not_chain_fast_sixteenths():
+    # Continuous 16th-note hits 48 ms apart (~156 BPM) must stay in separate groups, not collapse to 4 hits.
+    hits = {"snare": [(round(i * 0.048, 4), 100) for i in range(8)]}
+    retained, dropped = transcribe_stem_first._suppress_simultaneous(hits, window_sec=0.05, max_simultaneous=4)
+    assert dropped == 0
+    assert len(retained["snare"]) == 8
+
+
 def test_per_stem_onset_gate_discards_tiny_audio_bleed_even_at_a_strength_peak(monkeypatch):
     sr = 22050
     waveform = np.zeros(sr)

@@ -128,7 +128,7 @@ function validateThemeValue(name, value) {
   if (typeof value !== 'string' || value.length === 0 || value.length > 512) {
     throw new Error(`Invalid CSS value for token "${name}"`);
   }
-  if (/[;{}<>]|expression\s*\(|javascript:/i.test(value)) {
+  if (/[;{}<>]|expression\s*\(|javascript:|url\s*\(/i.test(value)) {
     throw new Error(`Unsafe CSS value for token "${name}"`);
   }
 }
@@ -294,7 +294,7 @@ const OP_HANDLERS = {
   },
 
   setShortcut(op) {
-    if (typeof op.key !== 'string' || !op.key.trim() || op.key.length > 64) {
+    if (typeof op.key !== 'string' || !op.key.trim() || op.key.length > 64 || RESERVED_KEYS.has(op.key.trim())) {
       throw new Error('Invalid shortcut key');
     }
     const hasAction = typeof op.action === 'string' && op.action.trim().length > 0;
@@ -317,7 +317,7 @@ const OP_HANDLERS = {
   },
 
   removeShortcut(op) {
-    if (typeof op.key !== 'string' || !op.key.trim()) {
+    if (typeof op.key !== 'string' || !op.key.trim() || RESERVED_KEYS.has(op.key.trim())) {
       throw new Error('Invalid shortcut key');
     }
     return {
@@ -526,30 +526,36 @@ function createWorkspaceUIStore({ dataRoot, safeMode = false }) {
     return { valid, summaryLines, categories };
   }
 
-  async function commitSpec({ nextSpec, summary, source, diff }) {
-    const nextRevision = current.revision + 1;
-    const updatedAt = new Date().toISOString();
-    const record = {
-      revision: nextRevision,
-      spec: nextSpec,
-      updatedAt,
-      summary,
-      source,
-    };
-    const historyRecord = { ...record, diff: diff || null };
+  let writeQueue = Promise.resolve();
 
-    await mkdir(historyDir, { recursive: true });
-    const historyPath = join(historyDir, `rev-${nextRevision}.json`);
-    const historyPending = `${historyPath}.pending`;
-    await writeFile(historyPending, JSON.stringify(historyRecord, null, 2), { mode: 0o600 });
-    await rename(historyPending, historyPath);
+  function commitSpec({ nextSpec, summary, source, diff }) {
+    const task = writeQueue.then(async () => {
+      const nextRevision = current.revision + 1;
+      const updatedAt = new Date().toISOString();
+      const record = {
+        revision: nextRevision,
+        spec: nextSpec,
+        updatedAt,
+        summary,
+        source,
+      };
+      const historyRecord = { ...record, diff: diff || null };
 
-    const currentPending = `${currentPath}.pending`;
-    await writeFile(currentPending, JSON.stringify(record, null, 2), { mode: 0o600 });
-    await rename(currentPending, currentPath);
+      await mkdir(historyDir, { recursive: true });
+      const historyPath = join(historyDir, `rev-${nextRevision}.json`);
+      const historyPending = `${historyPath}.pending`;
+      await writeFile(historyPending, JSON.stringify(historyRecord, null, 2), { mode: 0o600 });
+      await rename(historyPending, historyPath);
 
-    current = record;
-    return getState();
+      const currentPending = `${currentPath}.pending`;
+      await writeFile(currentPending, JSON.stringify(record, null, 2), { mode: 0o600 });
+      await rename(currentPending, currentPath);
+
+      current = record;
+      return getState();
+    });
+    writeQueue = task.catch(() => {});
+    return task;
   }
 
   async function applyPatch({ ops, summary, source = 'unknown' } = {}) {

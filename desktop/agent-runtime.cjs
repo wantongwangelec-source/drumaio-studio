@@ -1995,11 +1995,14 @@ function createAgentRuntime({
       let response;
       let failure;
       try {
+        const turnSignal = typeof AbortSignal.timeout === 'function' && typeof AbortSignal.any === 'function'
+          ? AbortSignal.any([signal, AbortSignal.timeout(180_000)])
+          : signal;
         response = await fetch(endpointUrl.href, {
           method: 'POST',
           headers,
           body: JSON.stringify({ model: settings.model, messages, ...(tools.length > 0 ? { tools } : {}), ...(tools.length > 0 && finishing ? { tool_choice: 'none' } : {}) }),
-          signal,
+          signal: turnSignal,
         });
         if (response.ok) return await response.json();
       } catch (error) {
@@ -2322,6 +2325,7 @@ function createAgentRuntime({
           env: spawnEnv,
           stdio: [promptViaStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
           windowsHide: true,
+          detached: process.platform !== 'win32',
           ...spawnSpec.options,
         });
         runState.child = child;
@@ -2454,11 +2458,7 @@ function createAgentRuntime({
     runState.cancelled = true;
     runState.abortController.abort(createAbortError());
     if (runState.child && !runState.child.killed) {
-      try {
-        runState.child.kill('SIGTERM');
-      } catch {
-        // Ignore if process already exited.
-      }
+      killProcessTree(runState.child);
     }
     return true;
   }

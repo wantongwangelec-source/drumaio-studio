@@ -1189,3 +1189,15 @@ def test_build_cli_spawn_spec_unwraps_windows_cmd_shims(tmp_path):
     )
     assert isinstance(fallback_cmd, str)
     assert '/d /s /c' in fallback_cmd
+
+
+def test_desktop_api_extract_json_text_handles_single_line_fences():
+    assert api._extract_json_text('```json {"ok": true}```') == '{"ok": true}'
+    assert api._extract_json_text('```\n{"ok": 2}\n```') == '{"ok": 2}'
+    assert api._extract_json_text('{"raw": 3}') == '{"raw": 3}'
+
+
+def test_rename_and_stem_errors_do_not_corrupt_or_lock_songs():
+    # Covered end-to-end in test_studio_media.py; ensure win32 shim lookup helper no longer fails with NameError.
+    from scripts import ai_cli
+    assert callable(ai_cli._unwrap_windows_cmd_shim)

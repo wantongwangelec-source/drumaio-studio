@@ -251,21 +251,17 @@ ipcMain.handle('diagnostics-info', async event => {
   if (!trusted(event)) throw new Error('Forbidden');
   return { logsDir: diagnostics.logsDir, system: await diagnostics.systemInfo() };
 });
-ipcMain.handle('diagnostics-export', async (event, payload) => {
+ipcMain.handle('diagnostics-export', async (event) => {
   if (!trusted(event)) throw new Error('Forbidden');
-  let destination = typeof payload?.destination === 'string' ? payload.destination.trim() : '';
-  if (!destination) {
-    // No path from the renderer: ask the user where to put it. The renderer cannot pick an
-    // arbitrary location on its own — the native dialog is the consent step.
-    const stamp = new Date().toISOString().slice(0, 10);
-    const picked = await dialog.showSaveDialog(window, {
-      title: 'Export logs / 导出日志',
-      defaultPath: join(app.getPath('documents'), `drumaio-logs-${stamp}.md`),
-      filters: [{ name: 'Markdown', extensions: ['md'] }, { name: 'All files', extensions: ['*'] }],
-    });
-    if (picked.canceled || !picked.filePath) return { canceled: true };
-    destination = picked.filePath;
-  }
+  // Never accept an arbitrary destination from the renderer: the native dialog is the consent step.
+  const stamp = new Date().toISOString().slice(0, 10);
+  const picked = await dialog.showSaveDialog(window, {
+    title: 'Export logs / 导出日志',
+    defaultPath: join(app.getPath('documents'), `drumaio-logs-${stamp}.md`),
+    filters: [{ name: 'Markdown', extensions: ['md'] }, { name: 'All files', extensions: ['*'] }],
+  });
+  if (picked.canceled || !picked.filePath) return { canceled: true };
+  const destination = picked.filePath;
   diagnostics.record('diagnostics-export', { destination });
   const result = await diagnostics.exportBundle({ destination });
   diagnostics.record('diagnostics-exported', { bytes: result.bytes });

@@ -41,7 +41,9 @@ from scripts.studio.cv_io import imread_unicode, imwrite_unicode
 
 try:
     import pytesseract
-    pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+    _win_tess = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+    if os.name == "nt" and os.path.exists(_win_tess):
+        pytesseract.pytesseract.tesseract_cmd = _win_tess
 except Exception:
     pytesseract = None
 
@@ -365,8 +367,11 @@ def ocr_number_above(gray, top, sp, xa, xb):
         up = cv2.resize(num, None, fx=5, fy=5, interpolation=cv2.INTER_CUBIC)
         _, up_bin = cv2.threshold(up, 150, 255, cv2.THRESH_BINARY)
         up_bin = cv2.copyMakeBorder(up_bin, 40, 40, 40, 40, cv2.BORDER_CONSTANT, value=255)
-        txt = pytesseract.image_to_string(
-            up_bin, config="--psm 8 -c tessedit_char_whitelist=0123456789").strip()
+        try:
+            txt = pytesseract.image_to_string(
+                up_bin, config="--psm 8 -c tessedit_char_whitelist=0123456789").strip()
+        except Exception:
+            txt = ""
     if not (txt.isdigit() and 1 <= int(txt) <= 99):
         txt = _ocr_gray_digits_cv(num, max_digits=2)
     if txt.isdigit() and 1 <= int(txt) <= 99:
@@ -409,8 +414,11 @@ def ocr_row_number(gray, top, sp, left):
         up = cv2.resize(num, None, fx=5, fy=5, interpolation=cv2.INTER_CUBIC)
         _, up_bin = cv2.threshold(up, 150, 255, cv2.THRESH_BINARY)
         up_bin = cv2.copyMakeBorder(up_bin, 40, 40, 40, 40, cv2.BORDER_CONSTANT, value=255)
-        txt = pytesseract.image_to_string(
-            up_bin, config="--psm 8 -c tessedit_char_whitelist=0123456789").strip()
+        try:
+            txt = pytesseract.image_to_string(
+                up_bin, config="--psm 8 -c tessedit_char_whitelist=0123456789").strip()
+        except Exception:
+            txt = ""
     if not (txt.isdigit() and 1 <= int(txt) <= 999):
         txt = _ocr_gray_digits_cv(num, max_digits=3)
     return int(txt) if txt.isdigit() and 1 <= int(txt) <= 999 else None

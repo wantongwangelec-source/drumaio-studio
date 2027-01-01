@@ -98,9 +98,11 @@ def _inspect(studio, archive):
         payload.append((info, parts))
     try:
         manifest = archive.getinfo(MANIFEST)
-        if manifest.file_size > 65536:
+        with archive.open(manifest) as mf:
+            raw_manifest = mf.read(65537)
+        if len(raw_manifest) > 65536:
             raise ImportFailure("Invalid library backup manifest")
-        data = json.loads(archive.read(manifest))
+        data = json.loads(raw_manifest)
         if not isinstance(data, dict) or data.get("format") != "drumaio-studio-library" or data.get("version") != 1:
             raise ImportFailure("Unsupported library backup")
     except (KeyError, ValueError) as exc:
@@ -123,11 +125,19 @@ def restore_backup(studio, incoming, preview):
             raise ImportFailure("Resolve existing song or sample names before restoring", 409)
         with tempfile.TemporaryDirectory(prefix=".library-restore-", dir=studio.ROOT) as temp:
             stage = Path(temp)
+            total_written = 0
             for info, parts in payload:
                 output = stage.joinpath(*parts)
                 output.parent.mkdir(parents=True, exist_ok=True)
                 with archive.open(info) as source, output.open("xb") as destination:
-                    shutil.copyfileobj(source, destination, length=1024 * 1024)
+                    while True:
+                        chunk = source.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        total_written += len(chunk)
+                        if total_written > MAX_BYTES:
+                            raise ImportFailure("Library backup exceeds the restore size limit", 413)
+                        destination.write(chunk)
             moved = []
             try:
                 for parts, target in targets.items():

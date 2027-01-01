@@ -377,7 +377,8 @@ export class WorkbenchAudioEngine {
         && next.cells.every((n, i) => n === old.cells[i])) return;
     const lastBar = this.auditionBar ?? this.loopRange?.[1] ?? 0;
     const move = (sec: number): number | null => {
-      const bar = Math.min(old.cells.length - 1, Math.max(0, old.starts.findIndex((_, i) => sec < old.starts[i + 1])));
+      const found = old.starts.findIndex((_, i) => i < old.cells.length && sec < old.starts[i + 1]);
+      const bar = found < 0 ? old.cells.length - 1 : found;
       let cell = old.cells.slice(0, bar).reduce((a, b) => a + b, 0)
         + (sec - old.starts[bar]) / (old.starts[bar + 1] - old.starts[bar]) * old.cells[bar];
       for (let i = 0; i < next.cells.length; i++) {

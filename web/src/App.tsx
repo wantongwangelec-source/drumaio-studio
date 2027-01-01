@@ -2901,8 +2901,22 @@ export const App: React.FC = () => {
           return;
         }
         default: {
+          // Only permit safe navigation/view actions from sandboxed widgets; never let an iframe bypass Agent policy.
+          const allowedWidgetActions = new Set([
+            "get_workbench_state",
+            "set_playback",
+            "configure_practice",
+            "control_workbench_view",
+          ]);
+          if (!allowedWidgetActions.has(action)) {
+            reportError(new Error(tPair(lang, `自定义组件不能直接执行 ${action}`, `Widget cannot directly run ${action}`)));
+            return;
+          }
+          const safeArgs = { ...(args || {}) };
+          delete safeArgs.type;
+          delete safeArgs.requestId;
           void executeWorkbenchCommand(
-            { ...(args || {}), requestId: `overlay-${Date.now()}`, type: action } as Parameters<typeof executeWorkbenchCommand>[0],
+            { ...safeArgs, requestId: `overlay-${Date.now()}`, type: action } as Parameters<typeof executeWorkbenchCommand>[0],
             buildCommandContext(),
           ).catch((err) => {
             reportError(err);
@@ -2910,7 +2924,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [buildCommandContext, controlPlayback, handleRedo, handleUndo, mutateSong, persistCurrentSong],
+    [buildCommandContext, controlPlayback, handleRedo, handleToggleNaturalSpacing, handleUndo, lang, mutateSong, persistCurrentSong, reportError],
   );
 
   const runOverlayMacro = useCallback(
@@ -3928,7 +3942,7 @@ export const App: React.FC = () => {
         confirmLabel: tPair(lang, "替换", "Replace"),
         cancelLabel: tr(lang, "cancel"),
       }).then((ok) => {
-        if (ok) runUpload();
+        if (ok && songRef.current?.name === targetName) runUpload();
       });
     },
     [lang, refreshLibrary, reportError, requestConfirm, setCurrentSong, setStatusText],
@@ -3954,10 +3968,12 @@ export const App: React.FC = () => {
             confirmLabel: tPair(lang, "替换", "Replace"),
             cancelLabel: tr(lang, "cancel"),
           });
-          if (!ok) return;
+          if (!ok || songRef.current?.name !== targetName) return;
           const replaced = await studioApi.confirmReplaceScore(targetName, preview.token);
           await refreshLibrary();
-          await loadSongByName(replaced.name || targetName, true);
+          if (songRef.current?.name === targetName) {
+            await loadSongByName(replaced.name || targetName, true);
+          }
         })
         .catch((e) => reportError(e))
         .finally(() => setBusyCount((c) => Math.max(0, c - 1)));
@@ -4599,7 +4615,10 @@ export const App: React.FC = () => {
               disabled: running,
               onSelect: () => {
                 setTrackedImportName(item.name);
-                void studioApi.processVideo(item.name, 8, "omr").then(() => refreshLibrary());
+                void studioApi.processVideo(item.name, 8, "omr").then(() => refreshLibrary()).catch((err) => {
+                  setTrackedImportName((cur) => (cur === item.name ? null : cur));
+                  reportError(err);
+                });
               },
             },
             {
@@ -4608,7 +4627,10 @@ export const App: React.FC = () => {
               disabled: running,
               onSelect: () => {
                 setTrackedImportName(item.name);
-                void studioApi.processVideo(item.name, 8, "adt").then(() => refreshLibrary());
+                void studioApi.processVideo(item.name, 8, "adt").then(() => refreshLibrary()).catch((err) => {
+                  setTrackedImportName((cur) => (cur === item.name ? null : cur));
+                  reportError(err);
+                });
               },
             },
             rerunWithAgent,
@@ -4621,7 +4643,10 @@ export const App: React.FC = () => {
                 disabled: running,
                 onSelect: () => {
                   setTrackedImportName(item.name);
-                  void studioApi.processVideo(item.name, 8, "omr").then(() => refreshLibrary());
+                  void studioApi.processVideo(item.name, 8, "omr").then(() => refreshLibrary()).catch((err) => {
+                    setTrackedImportName((cur) => (cur === item.name ? null : cur));
+                    reportError(err);
+                  });
                 },
               },
               rerunWithAgent,
@@ -4634,7 +4659,10 @@ export const App: React.FC = () => {
                   disabled: running,
                   onSelect: () => {
                     setTrackedImportName(item.name);
-                    void studioApi.processVideo(item.name, 8, "adt").then(() => refreshLibrary());
+                    void studioApi.processVideo(item.name, 8, "adt").then(() => refreshLibrary()).catch((err) => {
+                      setTrackedImportName((cur) => (cur === item.name ? null : cur));
+                      reportError(err);
+                    });
                   },
                 },
                 rerunWithAgent,

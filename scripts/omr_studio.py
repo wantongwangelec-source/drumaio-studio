@@ -11,7 +11,7 @@ Run (in the OMR venv, from repo root):
 import contextvars
 import functools
 import hashlib
-import sys, json, time, os, stat, asyncio, threading, subprocess, base64, zipfile, re, tempfile, urllib.parse, shutil, uuid, platform
+import sys, json, time, os, signal, stat, asyncio, threading, subprocess, base64, zipfile, re, tempfile, urllib.parse, shutil, uuid, platform
 from statistics import median
 sys.path.insert(0, "scripts")
 from pathlib import Path
@@ -58,6 +58,13 @@ def _kill_process_tree(proc):
             )
         except Exception:
             pass
+    else:
+        try:
+            pgid = os.getpgid(proc.pid)
+            if pgid != os.getpgrp():
+                os.killpg(pgid, signal.SIGTERM)
+        except OSError:
+            pass
     try:
         proc.terminate()
     except OSError:
@@ -65,6 +72,13 @@ def _kill_process_tree(proc):
     try:
         proc.wait(timeout=0.3)
     except Exception:
+        if os.name != "nt":
+            try:
+                pgid = os.getpgid(proc.pid)
+                if pgid != os.getpgrp():
+                    os.killpg(pgid, signal.SIGKILL)
+            except OSError:
+                pass
         try:
             proc.kill()
         except OSError:
@@ -130,6 +144,8 @@ def _run_cancellable_subprocess(cmd, *, name, ctrl=None, check=True, timeout=Non
         res = subprocess.run(cmd, check=check, timeout=timeout, **kwargs)
         check_job_cancelled(name, active)
         return res
+    if os.name != "nt":
+        kwargs.setdefault("start_new_session", True)
     proc = subprocess.Popen(cmd, **kwargs)
     register, unregister = _proc_hooks(active)
     register(proc)
@@ -241,11 +257,18 @@ async def _csrf_guard(request: Request, call_next):
     token = os.environ.get("DRUMAIO_SESSION")
     if token and not __import__("hmac").compare_digest(request.headers.get("x-drumaio-session", ""), token):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
-    host = (request.headers.get("host") or "").rsplit(":", 1)[0].lower()
+    raw_host = (request.headers.get("host") or "").strip().lower()
+    if raw_host.startswith("["):
+        end_bracket = raw_host.find("]")
+        host = raw_host[:end_bracket + 1] if end_bracket != -1 else raw_host
+    else:
+        host = raw_host.rsplit(":", 1)[0]
     if host and host not in _ALLOWED_HOSTS:
         return JSONResponse({"ok": False, "error": "forbidden host"}, status_code=403)
     origin = request.headers.get("origin")
-    if origin and origin != "null":
+    if origin:
+        if origin == "null":
+            return JSONResponse({"ok": False, "error": "forbidden origin"}, status_code=403)
         ohost = (urlparse(origin).hostname or "").lower()
         if ohost not in {"127.0.0.1", "localhost", "::1"}:
             return JSONResponse({"ok": False, "error": "forbidden origin"}, status_code=403)
@@ -1891,7 +1914,7 @@ def _song_summary_signature(name: str, mp4):
         _stat_token(sdir / "rows.json"),
         _stat_token(audio_mp3(name)),
         _stat_token(source_pdf(name)),
-        _stat_token(sdir / "original_source.json"),
+        _stat_token(sdir / "document_source.json"),
     )
 
 
@@ -3444,7 +3467,7 @@ async def separate_stems(req: Request):
     runs only the Demucs pass (producing both drums.wav and no_drums.wav),
     skipping the slower Jarredou 6-stem drum-kit split."""
     d = await req.json()
-    name = valid_name(Path(str(d.get("name") or "")).stem)
+    name = valid_name(str(d.get("name") or "").strip())
     req_stem = str(d.get("stem") or "").strip().lower()
     drums_only = req_stem == "drums"
     no_drums_only = req_stem == "no_drums"
@@ -3453,7 +3476,8 @@ async def separate_stems(req: Request):
     if not audio_mp3(name).exists() and not root_video(name).exists():
         return JSONResponse({"ok": False, "error": "缺少音频/视频"}, status_code=404)
     with LOCK:
-        if JOBS.get(name, {}).get("pct", 100) < 100:
+        job = JOBS.get(name, {})
+        if job.get("pct", 100) < 100 and not job.get("error"):
             return JSONResponse({"ok": False, "error": "该歌曲已有任务进行中"},
                                 status_code=409)
     # if already complete, nothing to do
@@ -4106,7 +4130,8 @@ async def rename_song(req: Request):
             return {"ok": True, "new": new, "author": new_author or None}
         return {"ok": True, "new": new}
     with LOCK:
-        if JOBS.get(old, {}).get("pct", 100) < 100:
+        job = JOBS.get(old, {})
+        if job.get("pct", 100) < 100 and not job.get("error"):
             return JSONResponse({"ok": False, "error": "该歌曲正在处理，无法重命名"},
                                 status_code=409)
     # reject if the new name already exists (song dir or video)
@@ -4128,7 +4153,8 @@ async def rename_song(req: Request):
     for old_t in targets:
         if not old_t.exists():
             continue
-        new_t = old_t.with_name(old_t.name.replace(old, new))
+        new_name = (new + old_t.name[len(old):]) if old_t.name.startswith(old) else old_t.name
+        new_t = old_t.with_name(new_name)
         try:
             old_t.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(old_t), str(new_t))
@@ -4162,8 +4188,19 @@ async def rename_song(req: Request):
                 mdata = _json.loads(mpath.read_text(encoding="utf-8"))
                 rewrote = False
                 for k, v in list(mdata.items()):
-                    if isinstance(v, str) and old in v:
-                        mdata[k] = v.replace(old, new)
+                    if not isinstance(v, str):
+                        continue
+                    updated = v
+                    if k in ("name", "song", "title") and v == old:
+                        updated = new
+                    elif v.startswith(f"music/{old}/"):
+                        updated = f"music/{new}/{v[len(f'music/{old}/'):]}"
+                    elif v.startswith(f"music/{old}."):
+                        updated = f"music/{new}.{v[len(f'music/{old}.'):]}"
+                    elif v.startswith(f"{old}.") and k in ("audio", "video", "source", "zip", "dmo", "mp3", "mp4", "pdf", "file", "path", "fullScore", "scoreFilename"):
+                        updated = f"{new}.{v[len(f'{old}.'):]}"
+                    if updated != v:
+                        mdata[k] = updated
                         rewrote = True
                 if rewrote:
                     mdata["updatedAt"] = int(time.time() * 1000)

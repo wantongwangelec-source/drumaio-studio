@@ -583,8 +583,8 @@ export const AIImportModal: React.FC<{
     } finally {
       if (analyzeAbortRef.current === ctrl) {
         analyzeAbortRef.current = null;
+        setRunning(false);
       }
-      setRunning(false);
       onBusyChange(-1);
     }
   };

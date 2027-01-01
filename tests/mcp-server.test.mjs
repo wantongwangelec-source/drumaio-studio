@@ -1275,3 +1275,18 @@ test('spectrogram is returned as an image and layer progress is gated as an edit
   await h.registry.callTool('review_layers', { done: ['skeleton'] });
   assert.deepEqual(seen, ['read.library', 'read.workbench', 'ui.layout', 'editor.mutate']);
 });
+
+test('configure_practice and control_workbench_view never let args.type override the command', async () => {
+  const seen = [];
+  const h = createHarness({
+    dispatchWorkbench: async (cmd) => { seen.push(cmd); return { ok: true }; },
+  });
+  await h.registry.callTool('configure_practice', { type: 'delete_bar', requestId: 'evil', metronome: true });
+  await h.registry.callTool('control_workbench_view', { type: 'edit_cells', requestId: 'evil', showNotation: false });
+  assert.equal(seen[0].type, 'configure_practice');
+  assert.equal(seen[0].metronome, true);
+  assert.equal(seen[0].requestId, undefined);
+  assert.equal(seen[1].type, 'control_workbench_view');
+  assert.equal(seen[1].showNotation, false);
+  assert.equal(seen[1].requestId, undefined);
+});

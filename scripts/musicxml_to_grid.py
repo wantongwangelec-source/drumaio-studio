@@ -134,11 +134,18 @@ def _has_open(n):
     return False
 
 
+MAX_MXL_BYTES = 64 * 1024 * 1024
+
+
 def load_xml(path: Path) -> ET.Element:
     if path.suffix == ".mxl":
         with zipfile.ZipFile(path) as z:
             name = next(n for n in z.namelist() if n.endswith(".xml") and "META-INF" not in n)
-            return ET.fromstring(z.read(name))
+            with z.open(name) as fh:
+                data = fh.read(MAX_MXL_BYTES + 1)
+            if len(data) > MAX_MXL_BYTES:
+                raise ValueError("MXL XML exceeds size limit")
+            return ET.fromstring(data)
     return ET.parse(path).getroot()
 
 
@@ -163,11 +170,14 @@ def parse(path: Path, cells_per_bar: int = 16, meta_out: dict | None = None,
     for mi, m in enumerate(measures):
         a = m.find("attributes")
         if a is not None and a.findtext("divisions"):
-            divisions = int(a.findtext("divisions"))
+            parsed_div = int(a.findtext("divisions"))
+            if parsed_div <= 0:
+                raise ValueError(f"Invalid MusicXML divisions: {parsed_div}")
+            divisions = parsed_div
         if a is not None and a.find("time") is not None:
             tb = a.findtext("time/beats")
             tt = a.findtext("time/beat-type")
-            if tb and tt and tb.isdigit() and tt.isdigit():
+            if tb and tt and tb.isdigit() and tt.isdigit() and int(tt) > 0:
                 ts_beats, ts_beat_type = int(tb), int(tt)
         offset = 0  # in divisions, from measure start
         last_start = 0
@@ -230,7 +240,11 @@ def parse(path: Path, cells_per_bar: int = 16, meta_out: dict | None = None,
                 key = drum, Fraction(start, divisions)
                 head = n.find("notehead")
                 state = 3 if drum in pending_grace else 2 if head is not None and head.get("parentheses") == "yes" else 1
-                attacks[key] = max(state, attacks.get(key, 0))
+                prev_state = attacks.get(key, 0)
+                if prev_state == 0:
+                    attacks[key] = state
+                elif state == 3 or (prev_state == 2 and state == 1):
+                    attacks[key] = state
                 pending_grace.discard(drum)
                 if 8 * dur == divisions:
                     short_notes.add(key)

@@ -386,7 +386,9 @@ def separate_drums(
 
     wav = _load_track(audio_path, model.audio_channels, model.samplerate)
     ref = wav.mean(0)
-    wav = (wav - ref.mean()) / ref.std()
+    ref_mean = ref.mean()
+    ref_std = ref.std()
+    wav = (wav - ref_mean) / ref_std if ref_std > 0 else wav - ref_mean
 
     samplerate = model.samplerate
     _total, available = machine_memory()
@@ -416,7 +418,7 @@ def separate_drums(
     else:
         raise RuntimeError(f"Demucs failed on all devices") from last_error
 
-    sources = sources * ref.std() + ref.mean()
+    sources = sources * ref_std + ref_mean if ref_std > 0 else sources + ref_mean
 
     drums_idx = model.sources.index("drums")
     drums = sources[drums_idx].cpu().numpy()  # (channels, samples)

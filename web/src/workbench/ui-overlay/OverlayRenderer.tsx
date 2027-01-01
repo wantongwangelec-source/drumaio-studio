@@ -4,7 +4,7 @@ import type { UINode, UISlotName, UIWidget, WorkspaceUISpec } from "./types";
 import { isChinese, type Lang } from "../i18n";
 
 const VALID_CSS_VAR_NAME = /^--[a-zA-Z0-9_-]+$/;
-const UNSAFE_CSS_VALUE = /[;{}]|expression\s*\(|javascript:/i;
+const UNSAFE_CSS_VALUE = /[;{}]|expression\s*\(|javascript:|url\s*\(/i;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

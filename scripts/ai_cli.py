@@ -571,7 +571,8 @@ def _unwrap_windows_cmd_shim(executable: str, env: dict[str, str]) -> list[str] 
             if local_node.exists():
                 node_exec = str(local_node)
             else:
-                node_exec = _find_cli_in_dirs('node', build_cli_search_dirs(platform='win32', env=env), platform='win32') or 'node'
+                search_path = os.pathsep.join(build_cli_search_dirs(platform='win32', env=env))
+                node_exec = shutil.which('node', path=search_path) or 'node'
             return [node_exec, *node_flags, str(script_path)]
     return None
 
@@ -1678,10 +1679,15 @@ def run_cli_agent_json(
             else:
                 result_obj = parsed
         except (ValueError, json.JSONDecodeError, OSError):
-            if result_file_path.is_file():
-                loaded = json.loads(result_file_path.read_text(encoding='utf-8'))
-                if isinstance(loaded, dict):
-                    result_obj = loaded
+            if result_file_path.exists():
+                resolved_result = result_file_path.resolve()
+                resolved_result.relative_to(work_dir.resolve())
+                if resolved_result.is_file() and resolved_result.stat().st_size <= 8 * 1024 * 1024:
+                    loaded = json.loads(resolved_result.read_text(encoding='utf-8'))
+                    if isinstance(loaded, dict):
+                        result_obj = loaded
+                else:
+                    raise ValueError('Local CLI result.json is invalid or too large')
             else:
                 raise
 
@@ -1690,12 +1696,15 @@ def run_cli_agent_json(
 
         parsed_score_obj: dict[str, Any] | None = None
         parsed_score_path = work_dir / 'parsed_score.json'
-        if parsed_score_path.is_file():
+        if parsed_score_path.exists():
             try:
-                loaded_score = json.loads(parsed_score_path.read_text(encoding='utf-8'))
-                if isinstance(loaded_score, dict):
-                    parsed_score_obj = loaded_score
-            except (OSError, json.JSONDecodeError):
+                resolved_parsed = parsed_score_path.resolve()
+                resolved_parsed.relative_to(work_dir.resolve())
+                if resolved_parsed.is_file() and resolved_parsed.stat().st_size <= 16 * 1024 * 1024:
+                    loaded_score = json.loads(resolved_parsed.read_text(encoding='utf-8'))
+                    if isinstance(loaded_score, dict):
+                        parsed_score_obj = loaded_score
+            except (OSError, ValueError, json.JSONDecodeError):
                 parsed_score_obj = None
 
         return result_obj, parsed_score_obj

@@ -417,8 +417,11 @@ test('desktop tees backend output to a rolling log and records crashes for expor
   const subframe = { sender: shell.window.webContents, senderFrame: { url: shell.window.webContents.getURL() } };
   await assert.rejects(shell.handlers.get('diagnostics-export')(subframe, {}), /Forbidden/);
   const destination = join(shell.root, 'support.md');
-  const result = await shell.invoke('diagnostics-export', { destination });
+  const evilDestination = join(shell.root, 'should-not-exist.md');
+  shell.electron.dialog.showSaveDialog.mock.mockImplementationOnce(async () => ({ canceled: false, filePath: destination }));
+  const result = await shell.invoke('diagnostics-export', { destination: evilDestination });
   assert.equal(result.path, destination);
+  assert.equal(shell.electron.dialog.showSaveDialog.mock.calls.length, 1);
   assert.ok(result.bytes > 0);
   const report = await readFile(destination, 'utf8');
   assert.match(report, /^## System\n/m);

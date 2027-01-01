@@ -243,7 +243,7 @@ def _suppress_simultaneous(
     group: list[tuple[float, str, float]] = [flat[0]]
     groups: list[list[tuple[float, str, float]]] = []
     for evt in flat[1:]:
-        if evt[0] - group[-1][0] <= window_sec:
+        if evt[0] - group[0][0] <= window_sec:
             group.append(evt)
         else:
             groups.append(group)

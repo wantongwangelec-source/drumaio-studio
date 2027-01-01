@@ -491,10 +491,16 @@ function createMcpServer({
     sendJson(res, 404, { error: 'Not found' });
   }
 
+  let startPromise = null;
+
   async function start() {
     if (running) {
       return getStatus();
     }
+    if (startPromise) {
+      return startPromise;
+    }
+    startPromise = (async () => {
     token = randomBytes(32).toString('hex');
     server = http.createServer((req, res) => {
       void handleRequest(req, res).catch((err) => {
@@ -544,6 +550,8 @@ function createMcpServer({
     }
 
     return getStatus();
+    })().finally(() => { startPromise = null; });
+    return startPromise;
   }
 
   async function stop() {

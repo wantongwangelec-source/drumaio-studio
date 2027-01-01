@@ -702,32 +702,30 @@ export const AgentDock: React.FC<AgentDockProps> = ({
   // Keep Agent 工坊 synced when AI 扒谱 / Settings updates shared CLI settings
   useEffect(() => {
     if (!externalSettings) return;
-    setSettings((prev) => {
-      const merged = normalizeAgentSettings(externalSettings, prev);
-      const same =
-        prev.provider === merged.provider &&
-        prev.cliPreset === merged.cliPreset &&
-        prev.cliCommand === merged.cliCommand &&
-        prev.cliArgs === merged.cliArgs &&
-        prev.cliModel === merged.cliModel &&
-        prev.cliEffort === merged.cliEffort &&
-        prev.endpoint === merged.endpoint &&
-        prev.model === merged.model &&
-        prev.hasKey === merged.hasKey &&
-        prev.mcpEnabled === merged.mcpEnabled &&
-        prev.activeSkills.length === merged.activeSkills.length &&
-        prev.activeSkills.every((s, i) => s === merged.activeSkills[i]);
-      if (same) return prev;
-      setCliPresetDraft(merged.cliPreset);
-      setCliCommandDraft(merged.cliCommand);
-      setCliArgsDraft(merged.cliArgs);
-      setCliModelDraft(merged.cliModel ?? "");
-      setCliEffortDraft(merged.cliEffort ?? "");
-      setEndpointDraft(merged.endpoint);
-      setModelDraft(merged.model);
-      return merged;
-    });
-  }, [externalSettings]);
+    const merged = normalizeAgentSettings(externalSettings, settings);
+    const same =
+      settings.provider === merged.provider &&
+      settings.cliPreset === merged.cliPreset &&
+      settings.cliCommand === merged.cliCommand &&
+      settings.cliArgs === merged.cliArgs &&
+      settings.cliModel === merged.cliModel &&
+      settings.cliEffort === merged.cliEffort &&
+      settings.endpoint === merged.endpoint &&
+      settings.model === merged.model &&
+      settings.hasKey === merged.hasKey &&
+      settings.mcpEnabled === merged.mcpEnabled &&
+      settings.activeSkills.length === merged.activeSkills.length &&
+      settings.activeSkills.every((s, i) => s === merged.activeSkills[i]);
+    if (same) return;
+    setSettings(merged);
+    setCliPresetDraft(merged.cliPreset);
+    setCliCommandDraft(merged.cliCommand);
+    setCliArgsDraft(merged.cliArgs);
+    setCliModelDraft(merged.cliModel ?? "");
+    setCliEffortDraft(merged.cliEffort ?? "");
+    setEndpointDraft(merged.endpoint);
+    setModelDraft(merged.model);
+  }, [externalSettings]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Auto-align cliPresetDraft to an installed CLI (or custom) whenever detection updates
   useEffect(() => {
@@ -1175,16 +1173,20 @@ export const AgentDock: React.FC<AgentDockProps> = ({
   };
 
   const handleNewChat = () => {
-    if (activeRunId && bridge?.cancelAgentRun) {
-      void bridge.cancelAgentRun(activeRunId).catch(() => {});
+    const cancelledId = activeRunId || activeRunIdRef.current;
+    if (cancelledId) {
+      // Ignore late stream events from the run being cancelled so it cannot resurrect in the fresh chat.
+      steeredRunsRef.current.add(cancelledId);
+      finalizedRunsRef.current.add(cancelledId);
+      if (bridge?.cancelAgentRun) {
+        void bridge.cancelAgentRun(cancelledId).catch(() => {});
+      }
     }
     setTurns([]);
     setActiveRunId(null);
     setDockError("");
     setExpandedStepsByRun({});
     setExpandedErrorByRun({});
-    finalizedRunsRef.current.clear();
-    steeredRunsRef.current.clear();
     activeRunIdRef.current = null;
     composerInputRef.current?.focus();
   };
@@ -1560,21 +1562,6 @@ export const AgentDock: React.FC<AgentDockProps> = ({
 
   const hardDenyList = policy?.hardDeny ?? HARD_DENY_FALLBACK;
 
-  if (!isOpen) {
-    return (
-      <aside className="wb-agent-dock collapsed" aria-label={tPair(lang, "Agent 面板", "Agent Dock")}>
-        <Button
-          size="sm"
-          className="wb-agent-dock-toggle"
-          aria-expanded={false}
-          onClick={handleToggleOpen}
-        >
-          {tPair(lang, "展开 Agent", "Open Agent")}
-        </Button>
-      </aside>
-    );
-  }
-
   const providerPillLabel = useMemo(
     () => formatProviderPillLabel(settings, lang, cliModelLabels),
     [cliModelLabels, settings, lang],
@@ -1604,6 +1591,21 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     const match = detectedClis.find((c) => c.id === settings.cliPreset);
     return match ? match.available : settings.cliPreset === "custom";
   }, [detectedClis, settings]);
+
+  if (!isOpen) {
+    return (
+      <aside className="wb-agent-dock collapsed" aria-label={tPair(lang, "Agent 面板", "Agent Dock")}>
+        <Button
+          size="sm"
+          className="wb-agent-dock-toggle"
+          aria-expanded={false}
+          onClick={handleToggleOpen}
+        >
+          {tPair(lang, "展开 Agent", "Open Agent")}
+        </Button>
+      </aside>
+    );
+  }
   const providerReady = isSettingsConfigured(settings) && activeCliDetected;
   const showConfigPanel = configExpanded;
   const showCliAdvanced =

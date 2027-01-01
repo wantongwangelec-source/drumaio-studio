@@ -1892,9 +1892,12 @@ function createToolRegistry({
         },
       },
       async handler(args) {
+        const safeArgs = { ...(args || {}) };
+        delete safeArgs.type;
+        delete safeArgs.requestId;
         return requireService(dispatchWorkbench, 'dispatchWorkbench')({
+          ...safeArgs,
           type: 'configure_practice',
-          ...args,
         });
       },
     },
@@ -2009,9 +2012,12 @@ function createToolRegistry({
         },
       },
       async handler(args) {
+        const safeArgs = { ...(args || {}) };
+        delete safeArgs.type;
+        delete safeArgs.requestId;
         return requireService(dispatchWorkbench, 'dispatchWorkbench')({
+          ...safeArgs,
           type: 'control_workbench_view',
-          ...args,
         });
       },
     },
@@ -2088,13 +2094,13 @@ function createToolRegistry({
       inputSchema: {
         type: 'object',
         properties: {
-          revision: { type: 'integer', minimum: 0 },
+          revision: { type: 'integer', minimum: 1 },
         },
         required: ['revision'],
       },
       async handler(args) {
-        if (!Number.isInteger(args.revision) || args.revision < 0) {
-          throw new Error('revision must be a non-negative integer');
+        if (!Number.isInteger(args.revision) || args.revision < 1) {
+          throw new Error('revision must be a positive integer');
         }
         return requireService(workspaceUI, 'workspaceUI').rollback(args.revision);
       },

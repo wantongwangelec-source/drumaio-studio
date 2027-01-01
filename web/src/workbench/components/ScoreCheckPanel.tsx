@@ -394,21 +394,37 @@ function Listen({ lang, song, listenFocus, onListenFocus, playRate, onPlayRate, 
   const label = (zh: string, en: string) => tPair(lang, zh, en);
   const [state, setState] = useState<{ song: SongPayload; result?: AudioCheckResult; error?: string; busy?: boolean } | null>(null);
   const latest = useRef(song);
+  const mountedRef = useRef(true);
+  const checkSeq = useRef(0);
+  const picSeq = useRef(0);
+  const soundSeq = useRef(0);
+  const pollCountRef = useRef(0);
   latest.current = song;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const run = useCallback(() => {
+    const seq = ++checkSeq.current;
+    pollCountRef.current = 0;
     setState({ song, busy: true });
     studioApi.checkScoreAudio(song).then(
-      (result) => { if (latest.current.name === song.name) setState({ song, result }); },
-      (e: unknown) => { if (latest.current.name === song.name) setState({ song, error: e instanceof Error ? e.message : String(e) }); },
+      (result) => { if (mountedRef.current && checkSeq.current === seq && latest.current.name === song.name) setState({ song, result }); },
+      (e: unknown) => { if (mountedRef.current && checkSeq.current === seq && latest.current.name === song.name) setState({ song, error: e instanceof Error ? e.message : String(e) }); },
     );
   }, [song]);
   const shown = state?.song.name === song.name ? state : null;
   // The first result is complete on its own. Add the second opinion when the detector has finished loading.
   useEffect(() => {
-    if (!state?.result?.secondPending) return;
+    if (!state?.result?.secondPending || pollCountRef.current >= 15) return;
     let current = true;
+    const seq = checkSeq.current;
     const timer = window.setTimeout(() => {
-      studioApi.checkScoreAudio(state.song).then((result) => { if (current) setState({ song: state.song, result }); }, () => {});
+      pollCountRef.current += 1;
+      studioApi.checkScoreAudio(state.song).then(
+        (result) => { if (current && mountedRef.current && checkSeq.current === seq) setState({ song: state.song, result }); },
+        () => {},
+      );
     }, 4000);
     return () => { current = false; window.clearTimeout(timer); };
   }, [state]);
@@ -429,12 +445,20 @@ function Listen({ lang, song, listenFocus, onListenFocus, playRate, onPlayRate, 
   }, [song.name, song.hasAudio, state]);
   const draw = () => {
     const bar = selectedBar! + 1;
+    const seq = ++picSeq.current;
     setPicture({ song, bar });
-    studioApi.spectrogram(song, bar, bar, stem).then((result) => setPicture({ song, bar, result }), (e) => setPicture({ song, bar, error: message(e) }));
+    studioApi.spectrogram(song, bar, bar, stem).then(
+      (result) => { if (mountedRef.current && picSeq.current === seq) setPicture({ song, bar, result }); },
+      (e) => { if (mountedRef.current && picSeq.current === seq) setPicture({ song, bar, error: message(e) }); },
+    );
   };
   const compareSound = () => {
+    const seq = ++soundSeq.current;
     setSound({ song, busy: true });
-    studioApi.compareTimbre(song).then((result) => setSound({ song, result }), (e) => setSound({ song, error: message(e) }));
+    studioApi.compareTimbre(song).then(
+      (result) => { if (mountedRef.current && soundSeq.current === seq) setSound({ song, result }); },
+      (e) => { if (mountedRef.current && soundSeq.current === seq) setSound({ song, error: message(e) }); },
+    );
   };
   if (!song.hasAudio) return <p className="wb-note">{label("先添加伴奏音频，再听辨核对。", "Add backing audio to listen and compare.")}</p>;
   return (
@@ -572,7 +596,15 @@ function Arrange({ lang, song, selectedBar, check, onEdit, player }: Props & { c
   const [groove, setGroove] = useState<{ song: SongPayload; range: string; result: GrooveResult } | null>(null);
   const range = `${first}-${last}`;
   const valid = [first, last].every((v) => /^\d+$/.test(v)) && Number(first) >= 1 && Number(first) <= Number(last) && Number(last) <= song.total;
-  const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
+  const runSeq = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const fail = (seq: number) => (e: unknown) => {
+    if (mountedRef.current && runSeq.current === seq) setError(e instanceof Error ? e.message : String(e));
+  };
   const sticking = plan?.song === song && plan.range === range ? plan.result : null;
   const simpler = easy?.song === song ? easy.result : null;
   const removed = simpler ? Object.values(simpler.counts).reduce((a, b) => a + b, 0) : 0;
@@ -587,7 +619,11 @@ function Arrange({ lang, song, selectedBar, check, onEdit, player }: Props & { c
           onChange={(e) => setLast(e.target.value)} />
         <Button id="suggestSticking" size="sm" disabled={!valid} onClick={() => {
           setError("");
-          studioApi.suggestSticking(song, Number(first), Number(last), player).then((result) => setPlan({ song, range, result }), fail);
+          const seq = ++runSeq.current;
+          studioApi.suggestSticking(song, Number(first), Number(last), player).then(
+            (result) => { if (mountedRef.current && runSeq.current === seq) setPlan({ song, range, result }); },
+            fail(seq),
+          );
         }}>{label("推算", "Suggest")}</Button>
       </div>
       {check && check.structure.fills.length > 0 && (
@@ -620,7 +656,11 @@ function Arrange({ lang, song, selectedBar, check, onEdit, player }: Props & { c
       <div className="wb-score-check-row">
         <Button id="matchGroove" size="sm" disabled={!valid} onClick={() => {
           setError("");
-          studioApi.matchGroove(song, Number(first), Number(last), languageTag(lang)).then((result) => setGroove({ song, range, result }), fail);
+          const seq = ++runSeq.current;
+          studioApi.matchGroove(song, Number(first), Number(last), languageTag(lang)).then(
+            (result) => { if (mountedRef.current && runSeq.current === seq) setGroove({ song, range, result }); },
+            fail(seq),
+          );
         }}>{label(`查找 #${first}–${last}`, `Find for #${first}–${last}`)}</Button>
       </div>
       {groove?.song === song && groove.range === range && (groove.result.matches.length === 0
@@ -652,7 +692,11 @@ function Arrange({ lang, song, selectedBar, check, onEdit, player }: Props & { c
       <div className="wb-score-check-row">
         <Button id="previewEasier" size="sm" disabled={!options.length} onClick={() => {
           setError("");
-          studioApi.simplifyScore(song, options, player).then((result) => setEasy({ song, result }), fail);
+          const seq = ++runSeq.current;
+          studioApi.simplifyScore(song, options, player).then(
+            (result) => { if (mountedRef.current && runSeq.current === seq) setEasy({ song, result }); },
+            fail(seq),
+          );
         }}>{label("计算改动", "Preview")}</Button>
         {simpler && <output>{removed ? label(`${removed} 处改动`, `${removed} change${removed === 1 ? "" : "s"}`) : label("无需改动", "Nothing to change")}</output>}
         {simpler && removed > 0 && (

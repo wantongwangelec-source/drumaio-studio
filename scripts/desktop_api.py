@@ -412,6 +412,23 @@ def _finalize_adopted_parsed_candidate(parsed, raw, filename, model_label, reaso
     return out
 
 
+def _extract_json_text(text):
+    text = text.strip()
+    if text.startswith('```'):
+        if '\n' in text:
+            body = text.split('\n', 1)[1]
+        else:
+            body = text[3:].lstrip()
+            for prefix in ('json', 'JSON'):
+                if body.startswith(prefix):
+                    body = body[len(prefix):].lstrip()
+                    break
+        if '```' in body:
+            body = body.rsplit('```', 1)[0]
+        return body.strip()
+    return text
+
+
 def _post_api_json(endpoint, model, key, content, *, max_tokens=16384, timeout=240):
     with httpx.Client(timeout=httpx.Timeout(timeout, connect=20), follow_redirects=False) as client:
         response = client.post(
@@ -426,10 +443,7 @@ def _post_api_json(endpoint, model, key, content, *, max_tokens=16384, timeout=2
         choice = response.json()['choices'][0]
         if choice.get('finish_reason') not in {'stop', None}:
             raise ValueError('AI response incomplete / AI 输出未完整结束')
-        text = choice['message']['content'].strip()
-        if text.startswith('```'):
-            text = text.split('\n', 1)[1].rsplit('```', 1)[0]
-        return json.loads(text)
+        return json.loads(_extract_json_text(choice['message']['content']))
 
 
 def _agent_triage_prompt(studio):
@@ -637,7 +651,12 @@ def _finalize_ai_candidate(result, raw, filename, model_label, images, sampling,
     from score_formats import events_in_bar
     from scripts.studio.meter import sixteenth_steps
     from studio_score_export import GM_PITCH
+    from scripts.studio.techniques import TECHNIQUES
     drum_by_pitch = {pitch: drum for drum, pitch in GM_PITCH.items()}
+    for drum_name, tech_map in TECHNIQUES.items():
+        for _stem, tech_pitch in tech_map.values():
+            if tech_pitch is not None and tech_pitch not in drum_by_pitch:
+                drum_by_pitch[tech_pitch] = drum_name
     expected = {(bi + 1, event['q'], drum_by_pitch[event['pitch']], event['kind'], event['grace']) for bi in range(payload['total']) for event in events_in_bar(payload, bi, payload['cellsPerBar'])}
     events = result.get('events')
     if not isinstance(events, list) or len(events) > 100000 or not isinstance(result.get('warnings'), list) or any(not isinstance(w, str) for w in result['warnings']):
@@ -713,10 +732,7 @@ def choose_ai_strategy(raw, filename, endpoint, model, key):
             )
             if response.status_code != 200 or len(response.content) > 1024 * 1024:
                 return 'vision', 'Fallback to AI vision recognition / 回退至 AI 图像识别'
-            text = response.json()['choices'][0]['message']['content'].strip()
-            if text.startswith('```'):
-                text = text.split('\n', 1)[1].rsplit('```', 1)[0]
-            parsed = json.loads(text)
+            parsed = json.loads(_extract_json_text(response.json()['choices'][0]['message']['content']))
             strategy = parsed.get('strategy')
             reason = str(parsed.get('reason') or '').strip()
             if strategy == 'omr':
@@ -772,10 +788,7 @@ def analyze(raw, filename, endpoint, model, key, studio):
             choice = response.json()['choices'][0]
             if choice.get('finish_reason') not in {'stop', None}:
                 raise ValueError('AI response incomplete / AI 输出未完整结束')
-            text = choice['message']['content'].strip()
-            if text.startswith('```'):
-                text = text.split('\n', 1)[1].rsplit('```', 1)[0]
-            result = json.loads(text)
+            result = json.loads(_extract_json_text(choice['message']['content']))
     except (httpx.HTTPError, KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
         raise ValueError('AI request failed or returned invalid JSON / AI 请求失败或返回无效 JSON') from exc
     return _finalize_ai_candidate(result, raw, filename, model, images, sampling, studio)
@@ -885,8 +898,8 @@ def install(app, studio):
             exports_dir.mkdir(parents=True, exist_ok=True)
             out_suffix = f'.compat{src_path.suffix}' if expand_flag and not out_stem.endswith('.compat') else src_path.suffix
             dest = exports_dir / f'{out_stem}{out_suffix}'
-            tmp = exports_dir / f'.{out_stem}{out_suffix}.tmp'
-            tmp.write_bytes(src_path.read_bytes())
+            tmp = exports_dir / f'.{out_stem}{out_suffix}.{uuid.uuid4().hex}.tmp'
+            shutil.copyfile(src_path, tmp)
             tmp.replace(dest)
             return {
                 'ok': True,
@@ -1136,8 +1149,9 @@ def install(app, studio):
         if not name:
             return JSONResponse({'error': 'Invalid name'}, status_code=400)
         replace = bool(data.get('replace'))
+        token = data.get('token')
         with PENDING_LOCK:
-            pending = PENDING.get(data.get('token'))
+            pending = PENDING.pop(token, None)
             if not pending or pending['expires'] < time.monotonic():
                 return JSONResponse({'error': 'Candidate expired / 候选已过期'}, status_code=409)
             result = dict(pending['result'])
@@ -1151,10 +1165,11 @@ def install(app, studio):
                 response = await run_in_threadpool(replace_score, studio, name, preview['token'])
             else:
                 response = await run_in_threadpool(create_score, studio, name, pending['filename'], result)
-            with PENDING_LOCK:
-                PENDING.pop(data.get('token'), None)
             return {**response, 'reviewStatus': 'candidate'}
         except ImportFailure as exc:
+            with PENDING_LOCK:
+                if len(PENDING) < 8 and pending['expires'] >= time.monotonic():
+                    PENDING[token] = pending
             return JSONResponse({'error': str(exc)}, status_code=exc.status)
 
     def _is_inside_root(path: Path) -> bool:
@@ -1728,22 +1743,25 @@ def install(app, studio):
                 clip_path = cache_dir / f'{clip_key}.mp3'
                 if not clip_path.exists():
                     dur = max(0.25, t1 - t0)
+                    tmp_clip = cache_dir / f'.{clip_key}.{uuid.uuid4().hex}.mp3'
                     cmd = [
                         ffmpeg_bin, '-y', '-loglevel', 'error',
                         '-ss', f'{t0:.3f}', '-t', f'{dur:.3f}',
                         '-i', str(src_audio),
                         '-vn', *audio_args,
-                        str(clip_path),
+                        str(tmp_clip),
                     ]
                     run_kwargs: dict = {'capture_output': True, 'timeout': 20, 'check': False}
                     if hasattr(subprocess, 'CREATE_NO_WINDOW'):
                         run_kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
                     try:
                         proc = subprocess.run(cmd, **run_kwargs)
-                        if proc.returncode != 0 and clip_path.exists():
-                            clip_path.unlink(missing_ok=True)
+                        if proc.returncode == 0 and tmp_clip.exists() and tmp_clip.stat().st_size > 0:
+                            tmp_clip.replace(clip_path)
+                        else:
+                            tmp_clip.unlink(missing_ok=True)
                     except Exception:
-                        clip_path.unlink(missing_ok=True)
+                        tmp_clip.unlink(missing_ok=True)
                 if clip_path.exists() and clip_path.stat().st_size > 0:
                     size = clip_path.stat().st_size
                     audio_clip.update({

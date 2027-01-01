@@ -40,6 +40,14 @@ except ModuleNotFoundError:
 MAX_EXPANDED = 256 * 1024 * 1024
 
 
+def _read_zip_bounded(archive, name, limit):
+    with archive.open(name) as fh:
+        data = fh.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError('DMO archive exceeds limits')
+    return data
+
+
 def read_document(raw, require_manifest=False):
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
@@ -50,16 +58,14 @@ def read_document(raw, require_manifest=False):
             if require_manifest and 'manifest.json' not in names:
                 raise ValueError('Missing DMO manifest')
             if 'manifest.json' in names:
-                if archive.getinfo('manifest.json').file_size > 4096:
-                    raise ValueError('Invalid DMO manifest size')
-                manifest = json.loads(archive.read('manifest.json'))
+                manifest = json.loads(_read_zip_bounded(archive, 'manifest.json', 4096))
                 if not isinstance(manifest, dict) or any(type(manifest.get(k)) is not type(v) or manifest.get(k) != v for k, v in MANIFEST.items()):
                     raise ValueError('Unsupported DMO manifest')
             if 'pattern.json' not in names or 'config.json' in names:
                 raise ValueError('Missing or ambiguous score document')
-            backup = json.loads(archive.read('pattern.json'))
+            backup = json.loads(_read_zip_bounded(archive, 'pattern.json', MAX_EXPANDED))
             validate_pattern_performance(backup)
-            return backup, json.loads(archive.read('studio.json')) if 'studio.json' in names else None
+            return backup, json.loads(_read_zip_bounded(archive, 'studio.json', MAX_EXPANDED)) if 'studio.json' in names else None
     except (zipfile.BadZipFile, KeyError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise ValueError('Invalid DMO document') from exc
 

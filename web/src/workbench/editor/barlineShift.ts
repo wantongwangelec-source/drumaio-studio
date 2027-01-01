@@ -48,7 +48,7 @@ function shiftIndexedMap<T>(
     const idx = Number(k);
     if (Number.isInteger(idx)) {
       const next = idx + barDelta;
-      if (next >= 0) out[String(next)] = v;
+      if (next >= 1) out[String(next)] = v;
     }
   }
   return out;

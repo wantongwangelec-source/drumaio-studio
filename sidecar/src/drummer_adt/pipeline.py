@@ -381,7 +381,7 @@ def _prune_short_crash_bleed(
         seg = y[i0:i1]
         if len(seg) < 64:
             return 0.0
-        spectrum = np.abs(np.fft.rfft(seg * np.hanning(len(seg))))
+        spectrum = np.abs(np.fft.rfft(seg * np.hanning(len(seg)))) / np.sqrt(len(seg))
         freqs = np.fft.rfftfreq(len(seg), 1.0 / sr)
         mask = (freqs >= fmin) & (freqs <= fmax)
         return float(np.sqrt(np.mean(spectrum[mask] ** 2))) if np.any(mask) else 0.0

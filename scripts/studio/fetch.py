@@ -145,13 +145,39 @@ def _ytdlp_exe():
     return [binary] if binary else [sys.executable, "-m", "yt_dlp"]
 
 
+def _assert_http_url(url):
+    parsed = urllib.parse.urlparse(str(url).strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"Unsupported URL scheme: {parsed.scheme or '(none)'}")
+    return parsed
+
+
+class _SameHostCookieRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _assert_http_url(newurl)
+        next_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if next_req is None:
+            return None
+        old_host = (urllib.parse.urlparse(req.full_url).hostname or "").lower()
+        new_host = (urllib.parse.urlparse(newurl).hostname or "").lower()
+        if old_host != new_host:
+            next_req.remove_header("Cookie")
+            next_req.remove_header("Referer")
+        return next_req
+
+
+def _open_http_url(req, *, timeout):
+    return urllib.request.build_opener(_SameHostCookieRedirect).open(req, timeout=timeout)
+
+
 def _fetch_og_title(url):
     try:
+        _assert_http_url(url)
         req = urllib.request.Request(
             str(url).strip(),
             headers={"User-Agent": BILI_UA, "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"},
         )
-        raw = urllib.request.urlopen(req, timeout=8).read(262144).decode("utf-8", errors="ignore")
+        raw = _open_http_url(req, timeout=8).read(262144).decode("utf-8", errors="ignore")
         m = re.search(r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']', raw, re.I)
         if not m:
             m = re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:title["\']', raw, re.I)
@@ -362,11 +388,13 @@ def snapany_resolve(url):
 def http_download(media_url, dst, name, label, set_status, check_cancel=None):
     if check_cancel:
         check_cancel(name)
-    req = urllib.request.Request(
-        media_url,
-        headers={"User-Agent": BILI_UA, "Referer": "https://www.bilibili.com/"},
-    )
-    with urllib.request.urlopen(req, timeout=60) as r, open(dst, "wb") as f:
+    parsed = _assert_http_url(media_url)
+    host = (parsed.hostname or "").lower()
+    headers = {"User-Agent": BILI_UA}
+    if host.endswith(".bilibili.com") or host == "bilibili.com" or host.endswith(".bilivideo.com") or host.endswith(".hdslb.com"):
+        headers["Referer"] = "https://www.bilibili.com/"
+    req = urllib.request.Request(media_url, headers=headers)
+    with _open_http_url(req, timeout=60) as r, open(dst, "wb") as f:
         total = int(r.headers.get("Content-Length") or 0)
         got = 0
         while True:
@@ -624,9 +652,11 @@ def bilibili_video_id(url):
     m = re.search(r"(?:^|/)(av\d+)", url, re.I)
     if m:
         return m.group(1)
-    if "b23." in url or "bili2233" in url:
+    parsed_host = (urllib.parse.urlparse(str(url)).hostname or "").lower()
+    if parsed_host in {"b23.tv", "bili2233.cn"} or parsed_host.endswith(".b23.tv") or parsed_host.endswith(".bili2233.cn"):
+        _assert_http_url(url)
         req = urllib.request.Request(url, headers={"User-Agent": BILI_UA})
-        final = urllib.request.urlopen(req, timeout=15).geturl()
+        final = _open_http_url(req, timeout=15).geturl()
         m = re.search(r"(BV[0-9A-Za-z]{10})", final)
         if m:
             return m.group(1)
@@ -653,12 +683,13 @@ def bili_sessdata(root):
 
 
 def bili_api(api, params, sessdata=None):
+    _assert_http_url(api)
     qs = urllib.parse.urlencode(params)
     headers = {"User-Agent": BILI_UA, "Referer": "https://www.bilibili.com/"}
     if sessdata:
         headers["Cookie"] = f"SESSDATA={sessdata}"
     req = urllib.request.Request(f"{api}?{qs}", headers=headers)
-    return json.loads(urllib.request.urlopen(req, timeout=30).read().decode("utf-8"))
+    return json.loads(_open_http_url(req, timeout=30).read().decode("utf-8"))
 
 
 def bilibili_fetch(url, name, out, root, set_status, studio=None):

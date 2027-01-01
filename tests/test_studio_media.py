@@ -1447,3 +1447,35 @@ def test_rename_song_updates_author_with_or_without_name_change(media):
     new_folder = studio.song_dir(new_name)
     assert json.loads((new_folder / "annotated_grid.json").read_text(encoding="utf-8"))["author"] == "FinalArtist"
     assert json.loads((new_folder / "omr_manifest.json").read_text(encoding="utf-8"))["author"] == "FinalArtist"
+
+
+def test_rename_song_does_not_corrupt_manifest_or_extensions_and_failed_stems_allow_retry(media):
+    old = "mp"
+    new = "rock"
+    folder = studio.song_dir(old)
+    folder.mkdir(parents=True, exist_ok=True)
+    studio.root_video(old).write_bytes(b"vid")
+    (folder / "omr_manifest.json").write_text(
+        json.dumps({"name": "mp", "source": "omr_mp", "reviewStatus": "saved", "audio": "mp.audio.mp3"}),
+        encoding="utf-8",
+    )
+    studio.set_status(old, "分离失败", 0, error="boom")
+    # Failed job must not lock rename with 409
+    r = media.post("/api/rename", json={"old": old, "new": new})
+    assert r.status_code == 200, r.text
+    assert studio.root_video(new).exists()
+    assert not (studio.ROOT / "music" / "rock.rock4").exists()
+    manifest = json.loads((studio.song_dir(new) / "omr_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["name"] == "rock"
+    assert manifest["source"] == "omr_mp"
+    assert manifest["audio"] == "rock.audio.mp3"
+
+    # Dotted song names must not be truncated by /api/separate-stems
+    dotted = "song.v2"
+    dfolder = studio.song_dir(dotted)
+    dfolder.mkdir(parents=True, exist_ok=True)
+    studio.audio_mp3(dotted).write_bytes(b"backing")
+    studio.set_status(dotted, "分离失败", 0, error="retry me")
+    resp = media.post("/api/separate-stems", json={"name": dotted, "stem": "drums"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["name"] == dotted

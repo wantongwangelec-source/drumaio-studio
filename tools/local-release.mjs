@@ -25,7 +25,7 @@ import {
   resolveReleasePlan,
   stampPackageVersion,
 } from "./resolve-release-version.mjs";
-import { generateManifestFromArtifacts } from "./generate-release-manifest.mjs";
+import { generateManifestFromArtifacts, signManifest } from "./generate-release-manifest.mjs";
 
 const RELEASE_EXTS = new Set([".exe", ".dmg", ".zip", ".appimage", ".deb"]);
 
@@ -222,6 +222,26 @@ function main() {
       cnBaseUrl,
       privateKeyPem: String(process.env.UPDATE_MANIFEST_SIGNING_KEY_PEM || "").trim(),
     });
+    if (releaseExists) {
+      const dlDir = join(stageDir, "existing");
+      const dlManifest = spawnSync(
+        "gh",
+        ["release", "download", tag, "--repo", repo, "-p", "latest.json", "-D", dlDir],
+        { cwd: root, stdio: "ignore" },
+      );
+      const existingManifestPath = join(dlDir, "latest.json");
+      if (dlManifest.status === 0 && existsSync(existingManifestPath)) {
+        const oldManifest = JSON.parse(readFileSync(existingManifestPath, "utf8"));
+        const newManifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+        if (oldManifest?.platforms && newManifest?.platforms) {
+          const merged = { ...newManifest, platforms: { ...oldManifest.platforms, ...newManifest.platforms } };
+          delete merged.signature;
+          const pem = String(process.env.UPDATE_MANIFEST_SIGNING_KEY_PEM || "").trim();
+          const finalManifest = pem ? signManifest(merged, pem) : merged;
+          writeFileSync(manifestPath, JSON.stringify(finalManifest, null, 2) + "\n", "utf8");
+        }
+      }
+    }
     uploadPaths.push(manifestPath);
 
     if (!releaseExists) {
