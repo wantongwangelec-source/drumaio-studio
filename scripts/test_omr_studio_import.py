@@ -445,7 +445,7 @@ def test_midi_and_gp5_export_current_edits_and_meter(client, beats):
     data["grid"][studio.DRUMS.index("Snare")][-1] = 13
     data.update(name="Song")
     assert client.post("/api/save", json=data).status_code == 200
-    midi_response = client.get("/api/export-midi?name=Song")
+    midi_response = client.get("/api/convert?format=mid&name=Song")
     assert midi_response.status_code == 200, midi_response.text
     mid = mido.MidiFile(file=io.BytesIO(midi_response.content))
     tick, notes = 0, []
@@ -456,7 +456,7 @@ def test_midi_and_gp5_export_current_edits_and_meter(client, beats):
     # The accent sits half a sixteenth before the last bar's end, whatever tick division is used.
     division = mid.ticks_per_beat
     assert (round((2 * beats * 4 - 0.5) * division / 4), 38, 127) in notes
-    gp_response = client.get("/api/export-gp5?name=Song")
+    gp_response = client.get("/api/convert?format=gp5&name=Song")
     assert gp_response.status_code == 200, gp_response.text
     score = gp.parse(io.BytesIO(gp_response.content))
     assert score.measureHeaders[0].timeSignature.numerator == beats
@@ -470,7 +470,7 @@ def test_real_gp7_via_shared_alphatab_exporter(client, tmp_path):
     from scripts.omr_studio_import import CODE_ROOT
     # Use the real imported score and alphaTab GP7 exporter to build a .gp.
     upload_score(client)
-    r = client.get("/api/export-gp5?name=Song")
+    r = client.get("/api/convert?format=gp5&name=Song")
     source = tmp_path / "source.gp5"
     source.write_bytes(r.content)
     target = tmp_path / "source.gp"

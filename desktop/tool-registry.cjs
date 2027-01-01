@@ -155,13 +155,8 @@ function resolveUiPatchCategory(ops, preview) {
   for (const op of ops) {
     raise(classifyUiOp(op));
   }
-  if (preview && typeof preview === 'object') {
-    raise(preview.category);
-    raise(preview.highestCategory);
-    raise(preview.riskCategory);
-    if (preview.touchesWidgets || preview.touchesMacros) raise('ui.widget');
-    if (preview.touchesShortcuts || preview.touchesState || preview.touchesComputed) raise('ui.interaction');
-    if (preview.touchesSlots || preview.touchesNodes || preview.touchesDensity) raise('ui.layout');
+  if (preview && typeof preview === 'object' && Array.isArray(preview.categories)) {
+    for (const cat of preview.categories) raise(cat);
   }
   return best;
 }

@@ -235,9 +235,9 @@ def test_smart_video_sampling_deduplicates_static_pages_and_reports_truncation(t
 
 
 def test_desktop_assets_conversion_errors_and_bad_names(client):
-    assert client.get('/desktop-theme.css').status_code==200
-    assert client.get('/desktop-ui.js').status_code==200
-    assert client.get('/desktop-i18n.json').json()['鼓谱工作台']=='Drumaio Studio'
+    assert client.get('/desktop-theme.css').status_code == 404
+    assert client.get('/desktop-ui.js').status_code == 404
+    assert client.get('/desktop-i18n.json').status_code == 404
     assert client.get('/api/document?name=../escape').status_code==400
     assert client.get('/api/convert?name=../escape&format=dmo').status_code==400
     assert client.get('/api/convert?name=Missing&format=invalid').status_code==400

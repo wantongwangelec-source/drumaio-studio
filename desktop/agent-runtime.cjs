@@ -2389,9 +2389,7 @@ function createAgentRuntime({
               ? primaryMessage
               : `Local CLI exited with code ${code}: ${primaryMessage}`,
           );
-          const rawDetails = [stderrText.trim(), summary?.streamError && stderrText.trim() ? '' : '']
-            .filter(Boolean)
-            .join('\n');
+          const rawDetails = stderrText.trim();
           if (rawDetails) {
             err.details = rawDetails;
           }

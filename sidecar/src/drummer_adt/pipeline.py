@@ -33,7 +33,6 @@ from .transcribe_per_stem import transcribe_from_stems
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUTPUTS = REPO_ROOT / "outputs"
 HYBRID_HH_DISAGREE_JACCARD = 0.30
-HYBRID_SNARE_DENSITY_RATIO = 1.15
 HYBRID_HH_DENSE_RATIO = 1.50
 HYBRID_HH_OPEN_THRESHOLD = 0.35
 HYBRID_HH_CLOSED_THRESHOLD = 0.50
@@ -677,50 +676,6 @@ def _suppress_tom_bleed(
         "tom_floor_moved": floor_tom_moved,
         "tom_low_energy_dropped": low_energy_dropped,
     }
-
-
-def _split_crash_by_centroid(
-    grid: list[list[int]],
-    crash1_idx: int,
-    crash2_idx: int,
-    crash_stem,
-    cell_times_sec: list[float],
-) -> dict[str, int]:
-    """Re-split the detected crash cells into Crash 1 / Crash 2 by the
-    audio's spectral centroid on the isolated crash stem.
-
-    The position-based heuristic in `_reclassify_crash_bleed` never moves
-    anything to Crash 2 when Crash 1 is dense (>80 cells) and the hat
-    source is ADTOF — so a kit's second (brighter/darker) crash collapses
-    entirely into Crash 1 (21Guns: ref has 38 Crash 2, heuristic produced
-    0). This replaces the 1/2 LABELLING with the audio-grounded split
-    (`disambiguate_cymbals.split_crash_onsets`), which keys off the actual
-    cymbal timbre and falls back to a single crash when the two are
-    spectrally indistinguishable.
-    """
-    from .disambiguate_cymbals import split_crash_onsets
-
-    cells = sorted(
-        {i for i, v in enumerate(grid[crash1_idx]) if v}
-        | {i for i, v in enumerate(grid[crash2_idx]) if v}
-    )
-    if len(cells) < 3:
-        return {"crash_centroid_to_c2": 0}
-    times = [cell_times_sec[c] for c in cells if c < len(cell_times_sec)]
-    if len(times) != len(cells):
-        return {"crash_centroid_to_c2": 0}
-    labels = split_crash_onsets(crash_stem, times)
-    for c in cells:
-        grid[crash1_idx][c] = 0
-        grid[crash2_idx][c] = 0
-    moved = 0
-    for c, lab in zip(cells, labels):
-        if lab == "Crash 2":
-            grid[crash2_idx][c] = 1
-            moved += 1
-        else:
-            grid[crash1_idx][c] = 1
-    return {"crash_centroid_to_c2": moved}
 
 
 def _reclassify_crash_bleed(

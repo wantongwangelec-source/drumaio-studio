@@ -26,7 +26,6 @@ const target = Number(process.env.DRUMAIO_COVERAGE_TARGET || 85);
 export const OS_GLUE = {
   python: {
     "scripts/omr_video.py": "developer CLI driving ffprobe/ffmpeg and a hard-coded Audiveris.exe path",
-    "scripts/omr_crops_check.py": "developer CLI reading music/<song>/ crops relative to the working directory",
   },
   desktop: {
     // Nothing yet. main.cjs stays measured on purpose: almost all of it runs

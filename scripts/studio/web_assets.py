@@ -1,5 +1,4 @@
 """Serve built Vite SPA assets (build/web/) with safe path resolution."""
-import os
 from pathlib import Path
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
@@ -13,15 +12,9 @@ def install_web_assets(app, studio):
                 spa_index.read_text(encoding="utf-8"),
                 headers={"Cache-Control": "no-store"},
             )
-        if os.environ.get("DRUMAIO_REQUIRE_SPA") == "1":
-            return JSONResponse(
-                {"error": "Built SPA bundle missing (build/web/index.html)"},
-                status_code=503,
-            )
-        legacy = Path(studio.__file__).with_name("omr_studio.html")
-        return HTMLResponse(
-            legacy.read_text(encoding="utf-8"),
-            headers={"Cache-Control": "no-store"},
+        return JSONResponse(
+            {"error": "Built SPA bundle missing (build/web/index.html); run npm run build"},
+            status_code=503,
         )
 
     @app.get("/assets/{asset_path:path}")

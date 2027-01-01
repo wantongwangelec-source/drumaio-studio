@@ -91,16 +91,17 @@ def test_web_assets_serves_built_spa_and_blocks_traversal(tmp_path, monkeypatch)
     assert r_bad.status_code in (400, 404)
 
 
-def test_web_assets_fallback_and_strict_spa_requirement(tmp_path, monkeypatch):
+def test_web_assets_requires_built_spa(tmp_path, monkeypatch):
     from scripts import omr_studio as studio
 
     monkeypatch.setattr(studio, "CODE_ROOT", tmp_path)
     monkeypatch.delenv("DRUMAIO_REQUIRE_SPA", raising=False)
     client = TestClient(studio.app, base_url="http://127.0.0.1")
+    # Legacy standalone HTML fallback was removed; missing build/web/index.html always fails cleanly with 503.
     r = client.get("/")
-    assert r.status_code == 200
+    assert r.status_code == 503
+    assert "npm run build" in r.json()["error"]
 
-    # Packaged mode sets DRUMAIO_REQUIRE_SPA=1 and must not silently serve legacy HTML
     monkeypatch.setenv("DRUMAIO_REQUIRE_SPA", "1")
     r_strict = client.get("/")
     assert r_strict.status_code == 503

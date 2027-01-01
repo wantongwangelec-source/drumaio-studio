@@ -1,9 +1,5 @@
-"""BDD: specs/bdd/legacy_export.feature — the standalone page's MIDI / GP5 export.
-
-The standalone HTML editor is served when the built SPA is missing, and its export buttons call
-``/api/export-midi`` and ``/api/export-gp5``. Those routes must obey the same rules as the unified
-``/api/convert`` route: the stored meter is written as is, tuplet positions stay exact, and data
-that the format cannot carry is refused instead of silently approximated.
+"""Unified MIDI / GP5 export contract via ``/api/convert?format=mid|gp5``: the stored meter is written as is,
+tuplet positions stay exact, and data that the format cannot carry is refused instead of silently approximated.
 """
 import io
 import json
@@ -82,7 +78,7 @@ def gp5_beats(payload):
 def test_midi_writes_the_stored_meter_not_a_quarter_denominator(client, tmp_path, beats, denominator, cells):
     store_score(tmp_path, "Compound", meter=(beats, denominator), bars=2, drums=["Kick"],
                 grid=grid_with(cells, 2, {cells: 1}))
-    r = client.get("/api/export-midi?name=Compound")
+    r = client.get("/api/convert?format=mid&name=Compound")
     assert r.status_code == 200, r.text
     mid, notes, signatures = midi_notes(r.content)
     assert signatures == [(0, beats, denominator)]
@@ -93,7 +89,7 @@ def test_midi_writes_the_stored_meter_not_a_quarter_denominator(client, tmp_path
 
 def test_gp5_writes_the_stored_meter_not_a_quarter_denominator(client, tmp_path):
     store_score(tmp_path, "Compound", meter=(6, 8), bars=1, drums=["Kick"], grid=grid_with(12, 1, {0: 1, 6: 1}))
-    r = client.get("/api/export-gp5?name=Compound")
+    r = client.get("/api/convert?format=gp5&name=Compound")
     assert r.status_code == 200, r.text
     score, _ = gp5_beats(r.content)
     header = score.measureHeaders[0]
@@ -110,7 +106,7 @@ def test_midi_restates_the_signature_where_the_meter_changes(client, tmp_path):
     grid = [([1] + [0] * 15) + ([1] + [0] * 15) + ([1] + [0] * 15)]
     store_score(tmp_path, "Mixed", meter=(4, 4), bars=3, drums=["Kick"], grid=grid,
                 bar_meters={2: (7, 8)})
-    r = client.get("/api/export-midi?name=Mixed")
+    r = client.get("/api/convert?format=mid&name=Mixed")
     assert r.status_code == 200, r.text
     mid, notes, signatures = midi_notes(r.content)
     division = mid.ticks_per_beat
@@ -123,7 +119,7 @@ def test_gp5_states_each_bars_own_meter(client, tmp_path):
     grid = [([1] + [0] * 15) + ([1] + [0] * 15) + ([1] + [0] * 15)]
     store_score(tmp_path, "Mixed", meter=(4, 4), bars=3, drums=["Kick"], grid=grid,
                 bar_meters={1: (7, 8), 2: (4, 4)})
-    r = client.get("/api/export-gp5?name=Mixed")
+    r = client.get("/api/convert?format=gp5&name=Mixed")
     assert r.status_code == 200, r.text
     score, _ = gp5_beats(r.content)
     meters = [(h.timeSignature.numerator, h.timeSignature.denominator.value) for h in score.measureHeaders]
@@ -136,11 +132,11 @@ def test_gp5_states_each_bars_own_meter(client, tmp_path):
 def test_mixed_meter_roll_stops_before_padding(client, tmp_path):
     store_score(tmp_path, "Roll", meter=(4, 4), bars=2, drums=["Kick"],
                 grid=grid_with(16, 2, {13: 14, 16: 1}), bar_meters={0: (7, 8)})
-    response = client.get("/api/export-midi?name=Roll")
+    response = client.get("/api/convert?format=mid&name=Roll")
     assert response.status_code == 200, response.text
     midi, notes, _ = midi_notes(response.content)
     assert [tick for tick, _, _ in notes] == [midi.ticks_per_beat * eighths // 8 for eighths in (26, 27, 28)]
-    response = client.get("/api/export-gp5?name=Roll")
+    response = client.get("/api/convert?format=gp5&name=Roll")
     assert response.status_code == 200, response.text
     _, notes = gp5_beats(response.content)
     assert [(bar, tick) for bar, tick, *_ in notes] == [(0, 3120), (0, 3240), (1, 0)]
@@ -152,7 +148,7 @@ def test_gp5_restores_default_tempo_after_bar_override(client, tmp_path):
     path = tmp_path / "music" / "Tempo" / "annotated_grid.json"
     score = json.loads(path.read_text())
     path.write_text(json.dumps({**score, "barBpm": {"2": 150}}))
-    response = client.get("/api/export-gp5?name=Tempo")
+    response = client.get("/api/convert?format=gp5&name=Tempo")
     assert response.status_code == 200, response.text
     score, _ = gp5_beats(response.content)
     assert score.tempo == 120
@@ -169,7 +165,7 @@ def test_midi_keeps_a_tuplet_at_its_exact_tick(client, tmp_path):
     # Third note of an eighth-note triplet on beat 3 of a 4/4 bar: 1 + 2/3 quarter notes.
     store_score(tmp_path, "Triplet", meter=(4, 4), bars=1, drums=["Snare"], grid=grid_with(16, 1, {}),
                 tuplets={0: TRIPLET})
-    r = client.get("/api/export-midi?name=Triplet")
+    r = client.get("/api/convert?format=mid&name=Triplet")
     assert r.status_code == 200, r.text
     mid, notes, _ = midi_notes(r.content)
     division = mid.ticks_per_beat
@@ -180,7 +176,7 @@ def test_midi_keeps_a_tuplet_at_its_exact_tick(client, tmp_path):
 def test_gp5_keeps_a_tuplet_at_its_exact_position_instead_of_rounding_it(client, tmp_path):
     store_score(tmp_path, "Triplet", meter=(4, 4), bars=1, drums=["Snare"], grid=grid_with(16, 1, {}),
                 tuplets={0: TRIPLET})
-    r = client.get("/api/export-gp5?name=Triplet")
+    r = client.get("/api/convert?format=gp5&name=Triplet")
     assert r.status_code == 200, r.text
     score, played = gp5_beats(r.content)
     # 1 + 2/3 quarter notes = 1600 ticks. A 32nd grid would have put it at 1568 or 1632.
@@ -197,7 +193,7 @@ def test_gp5_writes_a_septuplet_as_a_real_tuplet_instead_of_refusing_it(client, 
     septet = [{"start": 0, "len": 4, "count": 7, "hits": [{"slot": 1, "drums": {"Snare": 1}}]}]
     store_score(tmp_path, "Septet", meter=(4, 4), bars=1, drums=["Snare"], grid=grid_with(16, 1, {}),
                 tuplets={0: septet})
-    r = client.get("/api/export-gp5?name=Septet")
+    r = client.get("/api/convert?format=gp5&name=Septet")
     assert r.status_code == 200, r.text
     score, played = gp5_beats(r.content)
     beats = score.tracks[0].measures[0].voices[0].beats
@@ -216,9 +212,9 @@ def test_gp5_refuses_a_tuplet_ratio_the_format_cannot_carry(client, tmp_path):
     store_score(tmp_path, "Wide", meter=(4, 4), bars=1, drums=["Snare"], grid=grid_with(16, 1, {}),
                 tuplets={0: wide})
     out = tmp_path / "music" / "Wide" / "Wide.gp5"
-    r = client.get("/api/export-gp5?name=Wide")
-    assert r.status_code == 409, r.text
-    assert "rounding" in r.json()["err"]
+    r = client.get("/api/convert?format=gp5&name=Wide")
+    assert r.status_code == 400, r.text
+    assert "rounding" in r.json()["error"]
     assert not out.exists(), "a refused export must not leave a partial file"
 
 
@@ -226,17 +222,17 @@ def test_gp5_refuses_a_tuplet_ratio_the_format_cannot_carry(client, tmp_path):
 
 def test_midi_refuses_grace_notes_instead_of_inventing_an_early_hit(client, tmp_path):
     store_score(tmp_path, "Grace", meter=(4, 4), bars=1, drums=["Snare"], grid=grid_with(16, 1, {4: 3, 8: 1}))
-    r = client.get("/api/export-midi?name=Grace")
-    assert r.status_code == 409, r.text
-    assert "grace" in r.json()["err"].lower()
+    r = client.get("/api/convert?format=mid&name=Grace")
+    assert r.status_code == 400, r.text
+    assert "grace" in r.json()["error"].lower()
     assert not (tmp_path / "music" / "Grace" / "Grace.mid").exists()
     # GP5 has real grace notation, so the same score still exports there.
-    assert client.get("/api/export-gp5?name=Grace").status_code == 200
+    assert client.get("/api/convert?format=gp5&name=Grace").status_code == 200
 
 
 def test_gp5_keeps_a_grace_note_as_a_grace_note(client, tmp_path):
     store_score(tmp_path, "Flam", meter=(4, 4), bars=1, drums=["Snare"], grid=grid_with(16, 1, {4: 3, 8: 1}))
-    r = client.get("/api/export-gp5?name=Flam")
+    r = client.get("/api/convert?format=gp5&name=Flam")
     assert r.status_code == 200, r.text
     _, played = gp5_beats(r.content)
     assert sorted(onset for _, onset, pitch, *_ in played if pitch == 38) == [QUARTER, 2 * QUARTER]
@@ -247,18 +243,18 @@ def test_gp5_refuses_a_title_outside_the_legacy_text_encoding(client, tmp_path):
     # GP5 stores text in a legacy 8-bit charset; a Chinese title cannot be written, so it is refused.
     store_score(tmp_path, "鼓谱", meter=(4, 4), bars=1, drums=["Kick"], grid=grid_with(16, 1, {0: 1}))
     out = tmp_path / "music" / "鼓谱" / "鼓谱.gp5"
-    r = client.get("/api/export-gp5?name=鼓谱")
-    assert r.status_code == 409, r.text
-    assert "encode" in r.json()["err"]
+    r = client.get("/api/convert?format=gp5&name=鼓谱")
+    assert r.status_code == 400, r.text
+    assert "encode" in r.json()["error"]
     assert not out.exists()
     # MIDI carries no text: the same score still exports.
-    assert client.get("/api/export-midi?name=鼓谱").status_code == 200
+    assert client.get("/api/convert?format=mid&name=鼓谱").status_code == 200
 
 
-def test_a_missing_song_is_404_and_a_bad_name_is_400_on_both_routes(client):
-    for route in ("export-midi", "export-gp5"):
-        assert client.get(f"/api/{route}?name=Nope").status_code == 404
-        assert client.get(f"/api/{route}?name=..%2Fsecret").status_code == 400
+def test_a_missing_song_and_a_bad_name_are_refused_on_both_routes(client):
+    for route in ("mid", "gp5"):
+        assert client.get(f"/api/convert?format={route}&name=Nope").status_code == 400
+        assert client.get(f"/api/convert?format={route}&name=..%2Fsecret").status_code == 400
 
 
 # --- Scenario: the same lossless rule as /api/convert applies to the legacy routes ------
@@ -283,11 +279,11 @@ def store_with(root, name, extra):
 @pytest.mark.parametrize("feature", sorted(OVERLAYS))
 def test_an_overlay_a_third_party_format_cannot_carry_is_refused_on_both_routes(client, tmp_path, feature):
     store_with(tmp_path, "Layered", OVERLAYS[feature])
-    for route, suffix in (("export-midi", "mid"), ("export-gp5", "gp5")):
+    for route, suffix in (("mid", "mid"), ("gp5", "gp5")):
         out = tmp_path / "music" / "Layered" / f"Layered.{suffix}"
-        r = client.get(f"/api/{route}?name=Layered")
-        assert r.status_code == 409, (route, r.text)
-        assert "refusing a lossy conversion" in r.json()["err"]
+        r = client.get(f"/api/convert?format={route}&name=Layered")
+        assert r.status_code == 400, (route, r.text)
+        assert "refusing a lossy conversion" in r.json()["error"]
         assert not out.exists(), f"{route} must not write a file"
 
 
@@ -295,7 +291,7 @@ def test_shuffle_feel_is_exact_in_midi_and_refused_in_gp5(client, tmp_path):
     # Off-beat 16ths: under shuffle-8 the second 16th of each beat sits at 1/3 of the beat.
     store_with(tmp_path, "Swing", {"grooveFeel": "shuffle-8",
                                    "grid": [[1, 1, 0, 0] * 4]})
-    r = client.get("/api/export-midi?name=Swing")
+    r = client.get("/api/convert?format=mid&name=Swing")
     assert r.status_code == 200, r.text
     mid, notes, _ = midi_notes(r.content)
     division = mid.ticks_per_beat
@@ -303,9 +299,9 @@ def test_shuffle_feel_is_exact_in_midi_and_refused_in_gp5(client, tmp_path):
     onsets = [tick for tick, _, _ in notes]
     assert onsets == [beat * division + offset * division for beat in range(4) for offset in (0, 1 / 3)]
     assert all(float(o).is_integer() for o in onsets)
-    r = client.get("/api/export-gp5?name=Swing")
-    assert r.status_code == 409, r.text
-    assert "Shuffle feel requires DMO or MIDI" in r.json()["err"]
+    r = client.get("/api/convert?format=gp5&name=Swing")
+    assert r.status_code == 400, r.text
+    assert "Shuffle feel requires DMO or MIDI" in r.json()["error"]
     assert not (tmp_path / "music" / "Swing" / "Swing.gp5").exists()
 
 
@@ -318,7 +314,7 @@ def test_plain_sixteenth_grid_exports_its_hits_at_the_right_ticks(client, tmp_pa
     store_score(tmp_path, "Plain", meter=(4, 4), bars=2, drums=["Kick", "Snare"],
                 grid=[kick_bar + kick_bar + kick_bar + [1, 0, 0, 0, 1, 0, 0, 13],
                       snare_bar + [0] * 8 + snare_bar + [0] * 8])
-    r = client.get("/api/export-midi?name=Plain")
+    r = client.get("/api/convert?format=mid&name=Plain")
     assert r.status_code == 200, r.text
     mid, notes, signatures = midi_notes(r.content)
     assert signatures == [(0, 4, 4)]
@@ -331,7 +327,7 @@ def test_plain_sixteenth_grid_exports_its_hits_at_the_right_ticks(client, tmp_pa
     velocity = {(tick, note): vel for tick, note, vel in notes}
     assert velocity[(6 * sixteenth, 38)] < velocity[(4 * sixteenth, 38)] < velocity[(accent, 36)]
 
-    r = client.get("/api/export-gp5?name=Plain")
+    r = client.get("/api/convert?format=gp5&name=Plain")
     assert r.status_code == 200, r.text
     score, played = gp5_beats(r.content)
     assert len(score.measureHeaders) == 2

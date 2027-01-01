@@ -828,18 +828,6 @@ def analyze_with_cli(raw, filename, preset, command, cli_args, studio, *, cli_mo
 
 
 def install(app, studio):
-    @app.get('/desktop-theme.css')
-    def theme():
-        return FileResponse(studio.CODE_ROOT / 'scripts' / 'desktop-theme.css', media_type='text/css')
-
-    @app.get('/desktop-ui.js')
-    def ui():
-        return FileResponse(studio.CODE_ROOT / 'scripts' / 'desktop-ui.js', media_type='text/javascript')
-
-    @app.get('/desktop-i18n.json')
-    def translations():
-        return FileResponse(studio.CODE_ROOT / 'scripts' / 'desktop-i18n.json', media_type='application/json')
-
     @app.get('/api/document')
     def document(name: str, bgm: str = ''):
         name = studio.valid_name(name)

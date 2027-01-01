@@ -223,15 +223,6 @@ def rows_advanced(fpsA, fpsB):
     return best[1]
 
 
-def ocr_number_above(gray, top, sp, xa, xb):
-    """Read the bold repeat count printed above a multi-measure rest. Tesseract
-    needs the digits isolated with a white quiet-zone (else the bold music-font
-    '12' misreads as '42'), so locate the number blob, upscale, and pad.
-
-    Only the CENTRAL 40% of the cell is sampled: rest counts are centered
-    above the rest bar, while the printed BAR NUMBER sits at the row's left
-    edge — sampling the full width read DL's bar number "29" as a count and
-    turned a normal bar into a phantom 9-bar rest."""
 def _normalize_glyph_24x32(patch):
     """Resize binary glyph preserving aspect ratio, centered inside a 24x32 frame."""
     h, w = patch.shape[:2]

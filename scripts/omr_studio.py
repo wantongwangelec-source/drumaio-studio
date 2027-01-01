@@ -1796,36 +1796,6 @@ def build_zip(name, grid, total, bpm_override=None, offset_override=None, bar_bp
 _install_web_assets(app, sys.modules[__name__])
 
 
-@app.get("/omr-studio-timeline.js")
-def timeline_script():
-    """Serve the workbench's testable playhead/time-mapping helpers."""
-    return FileResponse(
-        Path(__file__).with_name("omr_studio_timeline.js"),
-        media_type="application/javascript",
-        headers={"Cache-Control": "no-store"},
-    )
-
-
-@app.get("/omr-studio-editor.js")
-def editor_script():
-    """Serve testable manual-editing, offset-ruler and print-layout helpers."""
-    return FileResponse(
-        Path(__file__).with_name("omr_studio_editor.js"),
-        media_type="application/javascript",
-        headers={"Cache-Control": "no-store"},
-    )
-
-
-@app.get("/omr-studio-notation.js")
-def notation_script():
-    """Serve the VexFlow drum-notation renderer (ported from the drummer app)."""
-    return FileResponse(
-        Path(__file__).with_name("omr_studio_notation.js"),
-        media_type="application/javascript",
-        headers={"Cache-Control": "no-store"},
-    )
-
-
 @app.get("/vexflow.js")
 def vexflow_script():
     """Serve the VexFlow UMD build (node_modules/vexflow) for browser use."""
@@ -2924,47 +2894,6 @@ def song(name: str):
             "sourceTempo": source_tempo,
             "removeDrumsFromBgm": bool(stored.get("removeDrumsFromBgm", False)) if stored else False,
             **score_meta}
-
-
-@app.get("/api/export-gp5")
-def export_gp5_ep(name: str):
-    """Export the song grid as a native Guitar Pro 5 drum track."""
-    name = valid_name(name)
-    if not name:
-        return JSONResponse({"err": "bad name"}, status_code=400)
-    try:
-        from export_gp5 import export_gp5 as _export
-        out = _export(name, root=ROOT)
-    except FileNotFoundError as e:
-        return JSONResponse({"err": str(e)}, status_code=404)
-    except ValueError as e:
-        # The score has something GP5 cannot carry without loss (an unrepresentable position, a
-        # name outside the format's legacy text encoding). Refuse rather than approximate.
-        return JSONResponse({"err": str(e)}, status_code=409)
-    except Exception as e:  # noqa: BLE001
-        return JSONResponse({"err": str(e)}, status_code=500)
-    return FileResponse(str(out), media_type="application/octet-stream",
-                        filename=out.name)
-
-
-@app.get("/api/export-midi")
-def export_midi_ep(name: str):
-    """Export the song grid as a GM drum MIDI (openable in Guitar Pro/DAWs)."""
-    name = valid_name(name)
-    if not name:
-        return JSONResponse({"err": "bad name"}, status_code=400)
-    try:
-        from export_midi import export_midi as _export
-        out = _export(name, root=ROOT)
-    except FileNotFoundError as e:
-        return JSONResponse({"err": str(e)}, status_code=404)
-    except ValueError as e:
-        # Same rule as /api/song and /api/convert: data the format cannot carry exactly is refused.
-        return JSONResponse({"err": str(e)}, status_code=409)
-    except Exception as e:  # noqa: BLE001
-        return JSONResponse({"err": str(e)}, status_code=500)
-    return FileResponse(str(out), media_type="audio/midi",
-                        filename=out.name)
 
 
 @app.get("/api/sounds")
