@@ -56,7 +56,7 @@ test('agentSettings: defaults, encryption, readPublic secrecy, validation, and c
       cliModel: '',
       cliEffort: '',
       mcpEnabled: true,
-      activeSkills: ['drum-score-review', 'workbench-customize'],
+      activeSkills: [],
     });
     assert.equal('key' in initial, false);
     assert.equal('encryptedKey' in initial, false);
@@ -289,7 +289,7 @@ test('openai-compatible mode executes multi-turn tool calls with skills & tools 
       {
         name: 'get_workbench_state',
         args: { includeBars: true },
-        ctx: { source: 'chat-agent' },
+        ctx: { source: 'chat-agent', activeSkills: ['drum-score-review'] },
       },
     ]);
 
@@ -1065,15 +1065,11 @@ process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_err
     const sysIdx = captured.argv.indexOf('--append-system-prompt-file');
     assert.ok(sysIdx >= 0);
     const sysPrompt = captured.systemPrompt;
-    assert.match(sysPrompt, /edit_cells/);
-    assert.match(sysPrompt, /edit_tuplet/);
-    assert.match(sysPrompt, /save_current_song/);
+    assert.match(sysPrompt, /edit_score_notes/);
+    assert.match(sysPrompt, /edit_score_structure/);
+    assert.match(sysPrompt, /manage_score_history/);
     assert.match(sysPrompt, /startBar/);
-    assert.match(sysPrompt, /patch_ui_spec/);
-    assert.doesNotMatch(sysPrompt, /preview_ui_patch|apply_ui_patch/);
-    assert.match(sysPrompt, /drum-groove-arrange/);
-    assert.match(sysPrompt, /drum-transcription-method/);
-    assert.match(sysPrompt, /drum-notation-articulation/);
+    assert.doesNotMatch(sysPrompt, /preview_ui_patch|apply_ui_patch|edit_cells|edit_tuplet/);
     assert.match(sysPrompt, /read-only/i);
     assert.doesNotMatch(sysPrompt, /no filesystem or shell tools are needed or available/i);
   } finally {
@@ -1410,7 +1406,7 @@ for (const l of [
     assert.equal(cap.mcpConfig.mcpServers.drumaio.env.ELECTRON_RUN_AS_NODE, undefined);
     assert.equal(cap.mcpConfig.mcpServers.drumaio.env.DRUMAIO_MCP_TOKEN, 'tok-agy');
     assert.match(cap.rulesMd, /SKILL_AGY_MARKER/);
-    assert.match(cap.rulesMd, /edit_cells/);
+    assert.match(cap.rulesMd, /edit_score_notes/);
 
     // Temp cwd for agy must be cleaned up
     await assert.rejects(access(cap.cwd), { code: 'ENOENT' });
@@ -1835,6 +1831,122 @@ test('discoverCliModels includes codex contextWindow and readCliUsage parses cod
     assert.equal(claudeUsage.updatedAt, '2026-12-28');
     assert.ok(claudeUsage.stats.some((s) => s.label === 'Sessions' && s.value === '9'));
     assert.ok(!JSON.stringify(claudeUsage).includes('MUST_NOT_READ'));
+
+    // 5. Codex skips newer empty-window rate_limits (e.g. limit_id: "premium") to recover real windows
+    const codexMixedHome = await mkdtemp(join(tmpdir(), 'drumaio-codex-mixed-'));
+    try {
+      const mixedSessions = join(codexMixedHome, '.codex', 'sessions', '2027', '01', '02');
+      await mkdir(mixedSessions, { recursive: true });
+      await writeFile(
+        join(mixedSessions, 'rollout-mixed.jsonl'),
+        [
+          JSON.stringify({
+            timestamp: '2027-01-02T04:33:29Z',
+            payload: {
+              type: 'token_count',
+              rate_limits: {
+                limit_id: 'codex',
+                plan_type: 'plus',
+                primary: { used_percent: 100, window_minutes: 300, resets_at: 1798879264 },
+                secondary: { used_percent: 36, window_minutes: 10080, resets_at: 1799379342 },
+              },
+            },
+          }),
+          JSON.stringify({
+            timestamp: '2027-01-02T04:33:30Z',
+            payload: {
+              type: 'token_count',
+              rate_limits: {
+                limit_id: 'premium',
+                plan_type: 'plus',
+                primary: null,
+                secondary: null,
+                credits: { has_credits: true, unlimited: false, balance: '4.00' },
+              },
+            },
+          }),
+        ].join('\n'),
+      );
+      const mixedUsage = await readCliUsage('codex', { homeDir: codexMixedHome, env: {} });
+      assert.equal(mixedUsage.source, 'session');
+      assert.equal(mixedUsage.plan, 'plus');
+      assert.equal(mixedUsage.credits, '4.00');
+      assert.equal(mixedUsage.updatedAt, '2027-01-02T04:33:29Z');
+      assert.equal(mixedUsage.windows.length, 2);
+      assert.equal(mixedUsage.windows[0].remainingPercent, 0);
+      assert.equal(mixedUsage.windows[1].remainingPercent, 64);
+    } finally {
+      await rm(codexMixedHome, { recursive: true, force: true });
+    }
+
+    // 6. Codex with only metadata and no windows returns hint: 'codex /status'
+    const codexEmptyHome = await mkdtemp(join(tmpdir(), 'drumaio-codex-empty-'));
+    try {
+      const emptySessions = join(codexEmptyHome, '.codex', 'sessions', '2027', '01', '02');
+      await mkdir(emptySessions, { recursive: true });
+      await writeFile(
+        join(emptySessions, 'rollout-empty.jsonl'),
+        JSON.stringify({
+          timestamp: '2027-01-02T04:33:30Z',
+          payload: {
+            type: 'token_count',
+            rate_limits: { limit_id: 'premium', plan_type: 'plus', primary: null, secondary: null },
+          },
+        }),
+      );
+      const emptyUsage = await readCliUsage('codex', { homeDir: codexEmptyHome, env: {} });
+      assert.equal(emptyUsage.windows.length, 0);
+      assert.equal(emptyUsage.plan, 'plus');
+      assert.equal(emptyUsage.hint, 'codex /status');
+    } finally {
+      await rm(codexEmptyHome, { recursive: true, force: true });
+    }
+
+    // 7. Cross-file Codex merge + unlimited credits + missing timestamp mtime fallback
+    const codexCrossHome = await mkdtemp(join(tmpdir(), 'drumaio-codex-cross-'));
+    try {
+      const crossSessions = join(codexCrossHome, '.codex', 'sessions', '2027', '01', '02');
+      await mkdir(crossSessions, { recursive: true });
+      const olderFile = join(crossSessions, 'rollout-older.jsonl');
+      const newerFile = join(crossSessions, 'rollout-newer.jsonl');
+      await writeFile(
+        olderFile,
+        JSON.stringify({
+          payload: {
+            type: 'token_count',
+            rate_limits: {
+              limit_id: 'codex',
+              primary: { used_percent: 25, window_minutes: 300, resets_at: 1798879264 },
+            },
+          },
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 25));
+      await writeFile(
+        newerFile,
+        JSON.stringify({
+          timestamp: '2027-01-02T06:00:00Z',
+          payload: {
+            type: 'token_count',
+            rate_limits: {
+              limit_id: 'premium',
+              plan_type: 'pro',
+              credits: { unlimited: true },
+              primary: null,
+              secondary: null,
+            },
+          },
+        }),
+      );
+      const crossUsage = await readCliUsage('codex', { homeDir: codexCrossHome, env: {} });
+      assert.equal(crossUsage.plan, 'pro');
+      assert.equal(crossUsage.credits, 'unlimited');
+      assert.equal(crossUsage.windows.length, 1);
+      assert.equal(crossUsage.windows[0].remainingPercent, 75);
+      assert.ok(typeof crossUsage.updatedAt === 'string' && !Number.isNaN(Date.parse(crossUsage.updatedAt)));
+    } finally {
+      await rm(codexCrossHome, { recursive: true, force: true });
+    }
   } finally {
     await rm(home, { recursive: true, force: true });
   }

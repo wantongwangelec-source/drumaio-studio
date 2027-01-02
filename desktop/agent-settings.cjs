@@ -29,7 +29,7 @@ const CLI_EFFORT_LEVELS = Object.freeze([
   'ultra',
   'persistent',
 ]);
-const DEFAULT_ACTIVE_SKILLS = Object.freeze(['drum-score-review', 'workbench-customize']);
+const DEFAULT_ACTIVE_SKILLS = Object.freeze([]);
 
 const DEFAULT_SETTINGS = Object.freeze({
   provider: 'openai-compatible',

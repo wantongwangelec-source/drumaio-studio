@@ -211,26 +211,13 @@ test('ToolRegistry lists all 61 expected tools with categories and schemas', () 
     'manage_lan_share',
     'get_workbench_state',
     'open_song',
-    'edit_cells',
-    'copy_bars',
-    'edit_bar_bpm',
-    'edit_bar_meter',
-    'insert_bar',
-    'delete_bar',
-    'set_tempo',
-    'set_groove_feel',
-    'edit_tuplet',
-    'edit_techniques',
-    'edit_sticking',
-    'edit_dynamics',
-    'edit_score_layout',
+    'edit_score_notes',
+    'edit_score_structure',
+    'manage_score_history',
     'set_playback',
     'configure_practice',
     'configure_drum_kit',
     'control_workbench_view',
-    'save_current_song',
-    'undo_editor',
-    'redo_editor',
     'get_ui_spec',
     'patch_ui_spec',
     'list_ui_history',
@@ -253,7 +240,7 @@ test('ToolRegistry lists all 61 expected tools with categories and schemas', () 
   }
 });
 
-test('ToolRegistry routes fetch_video_url, process_video, set_groove_feel, and edit_tuplet', async () => {
+test('ToolRegistry routes fetch_video_url, process_video, groove_feel, and tuplet ops', async () => {
   const h = createHarness();
 
   await h.registry.callTool('fetch_video_url', { url: 'https://www.bilibili.com/video/BV1igWGzqERG', name: 'lemon' });
@@ -282,10 +269,10 @@ test('ToolRegistry routes fetch_video_url, process_video, set_groove_feel, and e
     options: { method: 'POST', body: { name: 'lemon', route: 'omr', step: 8 } },
   });
 
-  await h.registry.callTool('set_groove_feel', { grooveFeel: 'shuffle-8' });
+  await h.registry.callTool('edit_score_structure', { op: 'groove_feel', grooveFeel: 'shuffle-8' });
   assert.deepEqual(h.workbenchActions.at(-1), { type: 'set_groove_feel', grooveFeel: 'shuffle-8' });
 
-  await h.registry.callTool('edit_tuplet', { barIndex: 0, start: 12, len: 4, count: 3 });
+  await h.registry.callTool('edit_score_notes', { op: 'tuplet', barIndex: 0, start: 12, len: 4, count: 3 });
   assert.deepEqual(h.workbenchActions.at(-1), {
     type: 'edit_tuplet',
     barIndex: 0,
@@ -330,7 +317,8 @@ test('ToolRegistry enforces allow, ask (allow-once / allow-session / deny), deny
 
   // ask -> allow-once
   nextApproval = 'allow-once';
-  await h.registry.callTool('edit_cells', {
+  await h.registry.callTool('edit_score_notes', {
+    op: 'cells',
     barIndex: 0,
     edits: [
       { drum: 'kick', cell: 0, state: 1 },
@@ -344,13 +332,13 @@ test('ToolRegistry enforces allow, ask (allow-once / allow-session / deny), deny
 
   // ask -> allow-session
   nextApproval = { decision: 'allow-session' };
-  await h.registry.callTool('insert_bar', { afterBarIndex: 1 });
+  await h.registry.callTool('edit_score_structure', { op: 'insert_bar', afterBarIndex: 1 });
   assert.deepEqual(h.sessionGrants, ['editor.mutate']);
   assert.equal(h.workbenchActions.at(-1).afterBarIndex, 1);
 
   // ask -> deny
   nextApproval = 'deny';
-  await assert.rejects(() => h.registry.callTool('undo_editor', {}), /User denied action/);
+  await assert.rejects(() => h.registry.callTool('manage_score_history', { action: 'undo' }), /User denied action/);
   assert.equal(h.auditLog.at(-1).ok, false);
   assert.equal(h.auditLog.at(-1).decision, 'deny');
 
@@ -363,15 +351,15 @@ test('ToolRegistry enforces allow, ask (allow-once / allow-session / deny), deny
   nextApproval = 'allow-once';
   await h.registry.callTool('open_song', { name: 'Test Beat' });
   assert.equal(h.workbenchActions.at(-1).type, 'open_song');
-  await h.registry.callTool('edit_bar_bpm', { barIndex: 0, bpm: null });
+  await h.registry.callTool('edit_score_structure', { op: 'bar_bpm', barIndex: 0, bpm: null });
   assert.deepEqual(h.workbenchActions.at(-1), { type: 'edit_bar_bpm', barIndex: 0, bpm: null });
-  await h.registry.callTool('delete_bar', { barIndex: 1 });
+  await h.registry.callTool('edit_score_structure', { op: 'delete_bar', barIndex: 1 });
   assert.deepEqual(h.workbenchActions.at(-1), { type: 'delete_bar', barIndex: 1 });
-  await h.registry.callTool('set_tempo', { bpm: 135, offsetMs: -12 });
+  await h.registry.callTool('edit_score_structure', { op: 'tempo', bpm: 135, offsetMs: -12 });
   assert.deepEqual(h.workbenchActions.at(-1), { type: 'set_tempo', bpm: 135, offsetMs: -12 });
-  await h.registry.callTool('save_current_song', {});
+  await h.registry.callTool('manage_score_history', { action: 'save' });
   assert.equal(h.workbenchActions.at(-1).type, 'save_current_song');
-  await h.registry.callTool('redo_editor', {});
+  await h.registry.callTool('manage_score_history', { action: 'redo' });
   assert.equal(h.workbenchActions.at(-1).type, 'redo_editor');
 
   assert.equal((await h.registry.callTool('get_ui_spec', {})).revision, 3);
@@ -607,7 +595,7 @@ test('McpServer binds 127.0.0.1, enforces Host & Bearer token, writes/cleans bri
       token: status.token,
       body: { jsonrpc: '2.0', id: 3, method: 'tools/list' },
     });
-    assert.equal(listToolsRes.json.result.tools.length, 61);
+    assert.equal(listToolsRes.json.result.tools.length, 48);
 
     const callToolRes = await sendHttp({
       port,
@@ -763,7 +751,7 @@ test('mcp-stdio.cjs end-to-end bridges NDJSON stdin/stdout to live McpServer and
     assert.equal(online.lines[0].id, 1);
     assert.equal(online.lines[0].result.protocolVersion, '2025-03-26');
     assert.equal(online.lines[1].id, 2);
-    assert.equal(online.lines[1].result.tools.length, 61);
+    assert.equal(online.lines[1].result.tools.length, 48);
     assert.equal(online.lines[2].id, 3);
     assert.match(online.lines[2].result.content[0].text, /Test Beat/);
     assert.equal(online.lines[3].id, 4);
@@ -1027,12 +1015,12 @@ test('full-workbench MCP tools, dynamic categories, and expanded resources cover
   assert.equal(categoriesSeen.find((c) => c.action === 'configure_drum_kit' && c.category === 'ui.theme')?.category, 'ui.theme');
 
   // Workbench editor & view tools dispatch cleanly
-  await h.registry.callTool('copy_bars', { sourceStartBar: 0, sourceEndBar: 1, repeatCount: 2 });
-  await h.registry.callTool('edit_bar_meter', { barIndex: 0, meter: [6, 8] });
-  await h.registry.callTool('edit_techniques', { edits: [{ barIndex: 0, drum: 'Snare', cell: 4, technique: 'snare-rimshot' }] });
-  await h.registry.callTool('edit_sticking', { edits: [{ barIndex: 0, drum: 'Snare', cell: 4, hand: 'R' }] });
-  await h.registry.callTool('edit_dynamics', { action: 'add', startBar: 0, startCell: 0, len: 16, mode: 'crescendo' });
-  await h.registry.callTool('edit_score_layout', { scoreTitle: 'Title', systemBreaks: [5, 9] });
+  await h.registry.callTool('edit_score_structure', { op: 'copy_bars', sourceStartBar: 0, sourceEndBar: 1, repeatCount: 2 });
+  await h.registry.callTool('edit_score_structure', { op: 'bar_meter', barIndex: 0, meter: [6, 8] });
+  await h.registry.callTool('edit_score_notes', { op: 'techniques', edits: [{ barIndex: 0, drum: 'Snare', cell: 4, technique: 'snare-rimshot' }] });
+  await h.registry.callTool('edit_score_notes', { op: 'sticking', edits: [{ barIndex: 0, drum: 'Snare', cell: 4, hand: 'R' }] });
+  await h.registry.callTool('edit_score_notes', { op: 'dynamics', action: 'add', startBar: 0, startCell: 0, len: 16, mode: 'crescendo' });
+  await h.registry.callTool('edit_score_structure', { op: 'layout', scoreTitle: 'Title', systemBreaks: [5, 9] });
   await h.registry.callTool('configure_practice', { loopRange: [0, 3], metronome: true, speedLadder: { step: 0.05, every: 2, target: 1 } });
   await h.registry.callTool('control_workbench_view', { showNotation: true, openModal: 'performance' });
   await h.registry.callTool('restore_song_original', { name: 'Demo' });
@@ -1250,14 +1238,165 @@ test('score tools read the live score by default, the saved one by name, and gat
 
 test('tool schemas describe what the workbench does', () => {
   const tools = Object.fromEntries(createHarness().registry.listTools().map((t) => [t.name, t]));
-  assert.equal(tools.edit_bar_meter.inputSchema.properties.reflow, undefined);
-  assert.deepEqual(tools.set_tempo.inputSchema.properties.bpm, { type: 'number', minimum: 20, maximum: 360 });
+  assert.equal(tools.edit_score_structure.inputSchema.properties.reflow, undefined);
+  assert.deepEqual(tools.edit_score_structure.inputSchema.properties.bpm, { type: ['number', 'null'], minimum: 20, maximum: 360 });
   for (const text of [tools.manage_stems.inputSchema.properties.stem.description, tools.configure_practice.inputSchema.properties.backingStem.description]) {
     assert.doesNotMatch(text, /vocals|bass|other/);
     assert.match(text, /kick/);
   }
-  assert.ok(tools.edit_score_layout.inputSchema.properties.sectionMarks);
+  assert.ok(tools.edit_score_structure.inputSchema.properties.sectionMarks);
   assert.ok(tools.set_playback.inputSchema.properties.listenFocus);
+});
+
+test('listTools and callTool enforce skill gating for non-objective tools', async () => {
+  const h = createHarness();
+  const minimal = h.registry.listTools({ activeSkills: [] }).map((t) => t.name);
+  assert.equal(minimal.length, 16);
+  assert.ok(minimal.includes('get_bar_spectrogram'));
+  assert.ok(minimal.includes('get_song_media_excerpt'));
+  assert.ok(minimal.includes('edit_score_notes'));
+  assert.ok(minimal.includes('edit_score_structure'));
+  assert.ok(minimal.includes('manage_score_history'));
+  assert.ok(!minimal.includes('check_score'));
+  assert.ok(!minimal.includes('manage_stems'));
+  assert.ok(!minimal.includes('compare_score_audio'));
+  assert.ok(!minimal.includes('match_groove'));
+  assert.ok(!minimal.includes('patch_ui_spec'));
+
+  await assert.rejects(
+    () => h.registry.callTool('check_score', {}, { activeSkills: [] }),
+    /requires enabling a matching skill pack/i,
+  );
+
+  const audioUnlocked = h.registry.listTools({ activeSkills: ['audio-stem-analysis'] }).map((t) => t.name);
+  assert.ok(audioUnlocked.includes('manage_stems'));
+  assert.ok(audioUnlocked.includes('compare_score_audio'));
+  assert.ok(audioUnlocked.includes('get_bar_evidence'));
+  assert.ok(audioUnlocked.includes('analyze_timbre'));
+  assert.ok(audioUnlocked.includes('align_song_tempo'));
+  assert.ok(!audioUnlocked.includes('check_score'));
+});
+
+test('MCP server applies dynamic getActiveSkills filtering on tools/list and tools/call', async () => {
+  let activeSkills = [];
+  const h = createHarness();
+  const server = createMcpServer({
+    toolRegistry: h.registry,
+    getActiveSkills: async () => activeSkills,
+  });
+  try {
+    const status = await server.start();
+    const port = Number(new URL(status.url).port);
+    const listRes1 = await sendHttp({
+      port,
+      path: '/mcp',
+      token: status.token,
+      body: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+    });
+    assert.equal(listRes1.json.result.tools.length, 16);
+
+    const deniedCall = await sendHttp({
+      port,
+      path: '/mcp',
+      token: status.token,
+      body: { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'manage_stems', arguments: { action: 'status' } } },
+    });
+    assert.equal(deniedCall.json.result.isError, true);
+    assert.match(deniedCall.json.result.content[0].text, /audio-stem-analysis/);
+
+    activeSkills = ['audio-stem-analysis'];
+    const listRes2 = await sendHttp({
+      port,
+      path: '/mcp',
+      token: status.token,
+      body: { jsonrpc: '2.0', id: 3, method: 'tools/list' },
+    });
+    const names2 = listRes2.json.result.tools.map((t) => t.name);
+    assert.ok(names2.includes('manage_stems'));
+    assert.ok(!names2.includes('patch_ui_spec'));
+
+    const stillDenied = await sendHttp({
+      port,
+      path: '/mcp',
+      token: status.token,
+      body: { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'patch_ui_spec', arguments: { ops: [] } } },
+    });
+    assert.equal(stillDenied.json.result.isError, true);
+  } finally {
+    await server.stop();
+  }
+});
+
+test('consolidated edit tools validate inputs, opCount, dynamic policy categories, and trimToDrums sync', async () => {
+  const categories = [];
+  const backendCalls = [];
+  const h = createHarness({
+    policy: {
+      evaluate: ({ category }) => {
+        categories.push(category);
+        return { decision: 'allow' };
+      },
+      recordAudit() {},
+    },
+    callBackend: async (url, options) => {
+      backendCalls.push({ url, options });
+      if (url === '/api/start-mode') throw new Error('offline');
+      return { ok: true };
+    },
+    dispatchWorkbench: async (cmd) => {
+      if (cmd.type === 'edit_score_layout') return { ok: true, name: 'DemoSong' };
+      return { ok: true, cmd };
+    },
+  });
+
+  // edit_score_notes validation branches
+  await assert.rejects(() => h.registry.callTool('edit_score_notes', { op: 'unknown' }), /Unsupported edit_score_notes op/);
+  await assert.rejects(() => h.registry.callTool('edit_score_notes', { op: 'cells', barIndex: -1, edits: [{ drum: 'Kick', cell: 0, state: 1 }] }), /barIndex/);
+  await assert.rejects(() => h.registry.callTool('edit_score_notes', { op: 'cells', barIndex: 0, edits: [] }), /non-empty/);
+  await assert.rejects(
+    () => h.registry.callTool('edit_score_notes', { op: 'cells', barIndex: 0, edits: Array.from({ length: 129 }, () => ({ drum: 'Kick', cell: 0, state: 1 })) }),
+    /128/,
+  );
+  await assert.rejects(() => h.registry.callTool('edit_score_notes', { op: 'cells', barEdits: [{ barIndex: -1, edits: [{ drum: 'Kick', cell: 0, state: 1 }] }] }), /barIndex/);
+  await assert.rejects(() => h.registry.callTool('edit_score_notes', { op: 'cells', barEdits: [{ barIndex: 0, edits: [] }] }), /non-empty/);
+  await assert.rejects(
+    () => h.registry.callTool('edit_score_notes', { op: 'cells', barEdits: [{ barIndex: 0, edits: Array.from({ length: 129 }, () => ({ drum: 'Kick', cell: 0, state: 1 })) }] }),
+    /128/,
+  );
+  await assert.rejects(() => h.registry.callTool('edit_score_notes', { op: 'tuplet', barIndex: -1, start: 0, len: 2, count: 3 }), /barIndex/);
+  await assert.rejects(() => h.registry.callTool('edit_score_notes', { op: 'tuplet', barIndex: 0, start: 0, len: 0, count: 3 }), /start and len/);
+  await assert.rejects(() => h.registry.callTool('edit_score_notes', { op: 'tuplet', barIndex: 0, start: 0, len: 2, count: 13 }), /0\.\.12/);
+  await assert.rejects(() => h.registry.callTool('edit_score_notes', { op: 'techniques', edits: [] }), /non-empty/);
+  await assert.rejects(() => h.registry.callTool('edit_score_notes', { op: 'sticking', edits: [] }), /non-empty/);
+  await assert.rejects(() => h.registry.callTool('edit_score_notes', { op: 'dynamics', action: 'bogus' }), /action must be/);
+  await h.registry.callTool('edit_score_notes', { op: 'tuplet', barIndex: 0, start: 0, len: 2, count: 0, restoreNotes: true, rows: ['Snare'] });
+
+  // edit_score_structure validation branches + layout trimToDrums sync tolerates backend error
+  await assert.rejects(() => h.registry.callTool('edit_score_structure', { op: 'unknown' }), /Unsupported edit_score_structure op/);
+  await assert.rejects(() => h.registry.callTool('edit_score_structure', { op: 'copy_bars', sourceStartBar: -1 }), /sourceStartBar/);
+  await assert.rejects(() => h.registry.callTool('edit_score_structure', { op: 'copy_bars', sourceStartBar: 2, sourceEndBar: 1 }), /sourceEndBar/);
+  await assert.rejects(() => h.registry.callTool('edit_score_structure', { op: 'copy_bars', sourceStartBar: 0, mode: 'overwrite', targetBarIndex: -1 }), /targetBarIndex/);
+  await assert.rejects(() => h.registry.callTool('edit_score_structure', { op: 'copy_bars', sourceStartBar: 0, repeatCount: 17 }), /repeatCount/);
+  await assert.rejects(() => h.registry.callTool('edit_score_structure', { op: 'insert_bar', afterBarIndex: -2 }), /afterBarIndex/);
+  await assert.rejects(() => h.registry.callTool('edit_score_structure', { op: 'delete_bar', barIndex: -1 }), /barIndex/);
+  await assert.rejects(() => h.registry.callTool('edit_score_structure', { op: 'bar_bpm', barIndex: -1, bpm: 120 }), /barIndex/);
+  await assert.rejects(() => h.registry.callTool('edit_score_structure', { op: 'bar_bpm', barIndex: 0, bpm: 0 }), /bpm/);
+  await assert.rejects(() => h.registry.callTool('edit_score_structure', { op: 'bar_meter', meter: [0, 4] }), /meter/);
+  await assert.rejects(() => h.registry.callTool('edit_score_structure', { op: 'bar_meter', meter: [4, 4], barIndex: -1 }), /barIndex/);
+  await assert.rejects(() => h.registry.callTool('edit_score_structure', { op: 'groove_feel', grooveFeel: 'latin' }), /grooveFeel/);
+  await h.registry.callTool('edit_score_structure', { op: 'tempo', bpm: 130, offsetMs: -12 });
+  const layoutRes = await h.registry.callTool('edit_score_structure', { op: 'layout', trimToDrums: true });
+  assert.equal(layoutRes.ok, true);
+  assert.equal(backendCalls[0].url, '/api/start-mode');
+  assert.deepEqual(backendCalls[0].options.body, { name: 'DemoSong', trimToDrums: true });
+
+  // manage_score_history categories and unknown action
+  categories.length = 0;
+  await h.registry.callTool('manage_score_history', { action: 'save' });
+  await h.registry.callTool('manage_score_history', { action: 'undo' });
+  await h.registry.callTool('manage_score_history', { action: 'redo' });
+  await assert.rejects(() => h.registry.callTool('manage_score_history', { action: 'squash' }), /Unsupported manage_score_history action/);
+  assert.deepEqual(categories, ['library.write', 'editor.mutate', 'editor.mutate', 'editor.mutate']);
 });
 
 test('spectrogram is returned as an image and layer progress is gated as an edit', async () => {

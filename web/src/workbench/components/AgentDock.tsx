@@ -41,6 +41,14 @@ import { AgentUIOverlayStrip } from "./agent/AgentUIOverlayStrip";
 import { McpSafetyTab } from "./agent/McpSafetyTab";
 import { SkillsTab } from "./agent/SkillsTab";
 import {
+  countUnlockedTools,
+  detectActivePreset,
+  SKILL_CATEGORIES,
+  SKILL_META,
+  SKILL_PRESETS,
+  skillCategoryOf,
+} from "./agent/skillCatalog";
+import {
   buildExternalMcpPrompt,
   copyTextToClipboard,
   DEFAULT_SETTINGS,
@@ -151,6 +159,10 @@ export const AgentDock: React.FC<AgentDockProps> = ({
   const [cliContextWindows, setCliContextWindows] = useState<Record<string, number>>({});
   const [cliUsage, setCliUsage] = useState<CliUsageResult | null>(null);
   const [cliUsageLoading, setCliUsageLoading] = useState(false);
+  const cliUsageReqRef = useRef(0);
+  const loadCliUsageRef = useRef<(refresh?: boolean) => Promise<void>>(async () => {});
+  const settingsRef = useRef<AgentPublicSettings>(settings);
+  settingsRef.current = settings;
   const [settingsSavedNote, setSettingsSavedNote] = useState("");
   const [configExpanded, setConfigExpanded] = useState(false);
   const [cliAdvancedOpen, setCliAdvancedOpen] = useState(true);
@@ -198,6 +210,9 @@ export const AgentDock: React.FC<AgentDockProps> = ({
 
   // Skills state
   const [skills, setSkills] = useState<SkillRecord[]>([]);
+  const [skillsPopoverOpen, setSkillsPopoverOpen] = useState(false);
+  const skillsBtnRef = useRef<HTMLButtonElement>(null);
+  const skillsPopoverRef = useRef<HTMLDivElement>(null);
   const [inspectedSkill, setInspectedSkill] = useState<SkillRecord | null>(null);
   const [skillFormOpen, setSkillFormOpen] = useState(false);
   const [skillAdvancedOpen, setSkillAdvancedOpen] = useState(false);
@@ -512,6 +527,13 @@ export const AgentDock: React.FC<AgentDockProps> = ({
           steps: turn.steps.map((s) => (s.status === "running" ? { ...s, status: "done" } : s)),
         }));
         setActiveRunId((curr) => (curr === runId ? null : curr));
+        const curSettings = settingsRef.current;
+        if (
+          curSettings.provider === "local-cli" &&
+          (curSettings.cliPreset === "codex" || curSettings.cliPreset === "claude")
+        ) {
+          void loadCliUsageRef.current(true);
+        }
         if (typeof document !== "undefined" && (!document.hasFocus() || document.hidden || isCheckModeRef.current || !isOpenRef.current)) {
           notifySystem(
             tPair(lang, "Agent 对话已完成", "Agent response ready"),
@@ -615,12 +637,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     setSettingsSavedNote("");
   };
 
-  const handleToggleSkillActive = async (skillId: string) => {
-    const exists = settings.activeSkills.includes(skillId);
-    const nextActive = exists
-      ? settings.activeSkills.filter((id) => id !== skillId)
-      : [...settings.activeSkills, skillId];
-
+  const handleApplySkillPreset = async (nextActive: string[]) => {
     if (!bridge?.writeAgentSettings) {
       setSettings((prev) => ({ ...prev, activeSkills: nextActive }));
       return;
@@ -633,6 +650,14 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     } catch (err) {
       setDockError(formatError(err));
     }
+  };
+
+  const handleToggleSkillActive = async (skillId: string) => {
+    const exists = settings.activeSkills.includes(skillId);
+    const nextActive = exists
+      ? settings.activeSkills.filter((id) => id !== skillId)
+      : [...settings.activeSkills, skillId];
+    await handleApplySkillPreset(nextActive);
   };
 
   const handleRefreshClis = async () => {
@@ -830,6 +855,29 @@ export const AgentDock: React.FC<AgentDockProps> = ({
       return next;
     });
   }, [activeSessionId, lang, turns]);
+
+  useEffect(() => {
+    if (!skillsPopoverOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (skillsPopoverRef.current?.contains(target) || skillsBtnRef.current?.contains(target)) return;
+      setSkillsPopoverOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setSkillsPopoverOpen(false);
+        skillsBtnRef.current?.focus();
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [skillsPopoverOpen]);
 
   useEffect(() => {
     if (!historyOpen) return;
@@ -1185,6 +1233,9 @@ export const AgentDock: React.FC<AgentDockProps> = ({
   }, [bridge, settings.cliCommand, settings.cliModel, settings.cliPreset, settings.provider]);
 
   const contextStats = useMemo(() => {
+    const unlockedTools = countUnlockedTools(settings.activeSkills);
+    // Measured against serialized desktop/tool-registry.cjs schemas (~208–220 tok/tool) + base prompt.
+    const system = 500 + unlockedTools * 210;
     let messages = 0;
     let tools = 0;
     for (const turn of turns) {
@@ -1201,20 +1252,22 @@ export const AgentDock: React.FC<AgentDockProps> = ({
         skillTokens += estimateTextTokens(skill.name) + estimateTextTokens(skill.description);
       }
     }
-    const total = messages + tools + draft + skillTokens;
-    const modelKey = `${settings.cliPreset}:${settings.cliModel?.trim() || ""}`;
+    const total = system + messages + tools + draft + skillTokens;
+    const activeCliModel = settings.cliModel?.trim() || cliDefaultModels[settings.cliPreset]?.trim() || "";
+    const modelKey = `${settings.cliPreset}:${activeCliModel}`;
     const limit =
       settings.provider === "local-cli" && cliContextWindows[modelKey]
         ? cliContextWindows[modelKey]
         : estimateContextLimit(settings);
     const ratio = Math.min(1, total / Math.max(1, limit));
     const pct = Math.min(100, Math.round(ratio * 100));
-    return { messages, tools, draft, skills: skillTokens, total, limit, ratio, pct };
-  }, [cliContextWindows, promptText, settings, skills, turns]);
+    return { system, messages, tools, draft, skills: skillTokens, total, limit, ratio, pct };
+  }, [cliContextWindows, cliDefaultModels, promptText, settings, skills, turns]);
 
   const loadCliUsage = useCallback(
     async (refresh = false) => {
       if (settings.provider !== "local-cli" || !bridge?.readCliUsage) return;
+      const reqId = ++cliUsageReqRef.current;
       setCliUsageLoading(true);
       try {
         const res = await bridge.readCliUsage({
@@ -1222,8 +1275,10 @@ export const AgentDock: React.FC<AgentDockProps> = ({
           command: settings.cliCommand || "",
           refresh,
         });
+        if (cliUsageReqRef.current !== reqId) return;
         setCliUsage(res);
       } catch (err) {
+        if (cliUsageReqRef.current !== reqId) return;
         setCliUsage({
           preset: settings.cliPreset,
           source: "none",
@@ -1232,18 +1287,25 @@ export const AgentDock: React.FC<AgentDockProps> = ({
           error: formatError(err),
         });
       } finally {
-        setCliUsageLoading(false);
+        if (cliUsageReqRef.current === reqId) setCliUsageLoading(false);
       }
     },
     [bridge, settings.cliCommand, settings.cliPreset, settings.provider],
   );
+  loadCliUsageRef.current = loadCliUsage;
+
+  useEffect(() => {
+    cliUsageReqRef.current += 1;
+    setCliUsage(null);
+    setCliUsageLoading(false);
+  }, [settings.cliCommand, settings.cliPreset, settings.provider]);
 
   useEffect(() => {
     if (!ctxPopoverOpen || settings.provider !== "local-cli" || !bridge?.readCliUsage) return;
-    // Only auto-read instant local files (codex session snapshot / claude stats-cache);
+    // Always re-read instant local files (codex session snapshot / claude stats-cache) on open;
     // subprocess commands (agy usage, opencode stats) run only when triggered manually.
     if (settings.cliPreset !== "codex" && settings.cliPreset !== "claude") return;
-    void loadCliUsage(false);
+    void loadCliUsage(true);
   }, [bridge?.readCliUsage, ctxPopoverOpen, loadCliUsage, settings.cliPreset, settings.provider]);
 
   useEffect(() => {
@@ -2002,6 +2064,80 @@ export const AgentDock: React.FC<AgentDockProps> = ({
               )}
 
               <div className="wb-agent-composer-wrap">
+                {skillsPopoverOpen && (() => {
+                  const activePresetId = detectActivePreset(settings.activeSkills);
+                  const unlockedToolCount = countUnlockedTools(settings.activeSkills);
+                  const grouped = SKILL_CATEGORIES.map((cat) => ({
+                    cat,
+                    items: skills.filter((s) => skillCategoryOf(s.id, s.origin) === cat.id),
+                  })).filter((g) => g.items.length > 0);
+                  return (
+                    <div
+                      ref={skillsPopoverRef}
+                      className="wb-agent-skills-popover"
+                      role="dialog"
+                      aria-label={tPair(lang, "技能与工具档位", "Skills & tool tier")}
+                    >
+                      <div className="wb-agent-ctx-head">
+                        <strong>{tPair(lang, "技能与工具档位", "Skills & tool tier")}</strong>
+                        <Badge>{tPair(lang, `${unlockedToolCount} 工具`, `${unlockedToolCount} tools`)}</Badge>
+                      </div>
+                      <div className="wb-skill-presets" role="group" aria-label={tPair(lang, "快速档位预设", "Quick tier presets")}>
+                        {SKILL_PRESETS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            className={`wb-skill-preset-btn${activePresetId === preset.id ? " active" : ""}`}
+                            title={tPair(lang, preset.descZh, preset.descEn)}
+                            onClick={() => void handleApplySkillPreset(preset.skills)}
+                          >
+                            <strong>{tPair(lang, preset.zh, preset.en)}</strong>
+                            <span>{tPair(lang, `${preset.skills.length} 技能`, `${preset.skills.length}`)}</span>
+                          </button>
+                        ))}
+                      </div>
+                      <div className="wb-skill-popover-scroll">
+                        {grouped.map(({ cat, items }) => (
+                          <div key={cat.id} className="wb-skill-cat-group">
+                            <div className="wb-skill-cat-title">{tPair(lang, cat.zh, cat.en)}</div>
+                            {items.map((skill) => {
+                              const checked = settings.activeSkills.includes(skill.id);
+                              const toolDelta = SKILL_META[skill.id]?.unlocksTools.length ?? 0;
+                              return (
+                                <label key={skill.id} className="wb-skill-check-row" title={skill.description}>
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => void handleToggleSkillActive(skill.id)}
+                                  />
+                                  <span className="wb-skill-check-name">{skill.name}</span>
+                                  {toolDelta > 0 && (
+                                    <span className="wb-skill-check-meta">+{toolDelta}</span>
+                                  )}
+                                </label>
+                              );
+                            })}
+                          </div>
+                        ))}
+                      </div>
+                      <div className="wb-skill-popover-foot">
+                        <span className="wb-note">
+                          {tPair(lang, "强模型推荐极简；弱/无多模态可选完整", "Minimal for strong models; Full for ML helpers")}
+                        </span>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => {
+                            setSkillsPopoverOpen(false);
+                            setActiveTab("skills");
+                          }}
+                        >
+                          {tPair(lang, "管理技能", "Manage")}
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })()}
                 {ctxPopoverOpen && settings.provider !== "external-mcp" && (
                   <div
                     ref={ctxPopoverRef}
@@ -2026,6 +2162,8 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                         ~{formatTokenCount(contextStats.total)} / {formatTokenCount(contextStats.limit)} tokens
                       </div>
                       <div className="wb-agent-ctx-grid">
+                        <span>{tPair(lang, "系统与工具", "System & tools")}</span>
+                        <span>~{formatTokenCount(contextStats.system)}</span>
                         <span>{tPair(lang, "对话历史", "Messages")}</span>
                         <span>~{formatTokenCount(contextStats.messages)}</span>
                         <span>{tPair(lang, "工具记录", "Tools")}</span>
@@ -2123,7 +2261,13 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                           )}
                           {cliUsage.source === "session" && cliUsage.updatedAt && (
                             <p className="wb-note" style={{ margin: 0 }}>
-                              {tPair(lang, "来自本地会话快照", "From local session snapshot")}
+                              {(() => {
+                                const d = new Date(cliUsage.updatedAt);
+                                const ts = Number.isNaN(d.getTime())
+                                  ? cliUsage.updatedAt
+                                  : `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+                                return tPair(lang, `来自本地会话快照 (${ts})`, `From local session snapshot (${ts})`);
+                              })()}
                             </p>
                           )}
                         </div>
@@ -2151,26 +2295,42 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                                 )}
                           </p>
                         </>
-                      ) : (
+                      ) : !bridge?.readCliUsage ? (
                         <p className="wb-note" style={{ margin: 0 }}>
-                          {cliUsage?.error
-                            ? tPair(
-                                lang,
-                                `读取失败：${cliUsage.error}${cliUsage.hint ? `（可在终端运行 ${cliUsage.hint}）` : ""}`,
-                                `Unavailable: ${cliUsage.error}${cliUsage.hint ? ` (run ${cliUsage.hint})` : ""}`,
-                              )
-                            : cliUsage?.hint
+                          {tPair(
+                            lang,
+                            "需在桌面应用中读取本地 CLI 配额（若刚更新代码，请重启应用）。",
+                            "Local CLI quota requires the desktop app (restart the app if you just updated it).",
+                          )}
+                        </p>
+                      ) : (
+                        <>
+                          {cliUsage?.credits && (
+                            <div className="wb-agent-ctx-grid">
+                              <span>{tPair(lang, "额外额度", "Credits")}</span>
+                              <span>{cliUsage.credits}</span>
+                            </div>
+                          )}
+                          <p className="wb-note" style={{ margin: 0 }}>
+                            {cliUsage?.error
                               ? tPair(
                                   lang,
-                                  `未找到本地配额记录，请在终端运行 ${cliUsage.hint} 查看订阅余额。`,
-                                  `No local quota data found. Run ${cliUsage.hint} in your terminal.`,
+                                  `读取失败：${cliUsage.error}${cliUsage.hint ? `（可在终端运行 ${cliUsage.hint}）` : ""}`,
+                                  `Unavailable: ${cliUsage.error}${cliUsage.hint ? ` (run ${cliUsage.hint})` : ""}`,
                                 )
-                              : tPair(
-                                  lang,
-                                  "当前 CLI 未提供订阅余额查询接口。",
-                                  "This CLI does not expose subscription balance to Drumaio.",
-                                )}
-                        </p>
+                              : cliUsage?.hint
+                                ? tPair(
+                                    lang,
+                                    `未找到本地配额记录，请在终端运行 ${cliUsage.hint} 查看订阅余额。`,
+                                    `No local quota data found. Run ${cliUsage.hint} in your terminal.`,
+                                  )
+                                : tPair(
+                                    lang,
+                                    "当前 CLI 未提供订阅余额查询接口。",
+                                    "This CLI does not expose subscription balance to Drumaio.",
+                                  )}
+                          </p>
+                        </>
                       )}
                     </div>
                   </div>
@@ -2233,24 +2393,39 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                         <span className="wb-agent-model-pill-text">{providerPillLabel}</span>
                         <ChevronDown size={11} aria-hidden="true" />
                       </button>
-                      {settings.activeSkills.length > 0 && (
-                        <button
-                          type="button"
-                          className="wb-agent-skills-pill"
-                          title={tPair(lang, "查看已启用技能", "View active skills")}
-                          onClick={() => setActiveTab("skills")}
-                        >
-                          <Sparkles size={10} aria-hidden="true" />
-                          <span>
-                            {settings.activeSkills.length}{" "}
-                            {tPair(lang, "技能", settings.activeSkills.length === 1 ? "skill" : "skills")}
-                          </span>
-                        </button>
-                      )}
+                      {(() => {
+                        const presetId = detectActivePreset(settings.activeSkills);
+                        const preset = SKILL_PRESETS.find((p) => p.id === presetId);
+                        const pillText = preset
+                          ? tPair(lang, preset.zh, preset.en)
+                          : `${settings.activeSkills.length} ${tPair(lang, "技能", settings.activeSkills.length === 1 ? "skill" : "skills")}`;
+                        return (
+                          <button
+                            ref={skillsBtnRef}
+                            type="button"
+                            className={`wb-agent-skills-pill${skillsPopoverOpen ? " active" : ""}`}
+                            aria-label={tPair(lang, "技能与工具档位", "Skills & tool tier")}
+                            aria-expanded={skillsPopoverOpen}
+                            title={tPair(
+                              lang,
+                              `切换技能分类与工具档位（当前 ${countUnlockedTools(settings.activeSkills)} 工具）`,
+                              `Switch skills & tool tier (${countUnlockedTools(settings.activeSkills)} tools active)`,
+                            )}
+                            onClick={() => {
+                              setCtxPopoverOpen(false);
+                              setSkillsPopoverOpen((v) => !v);
+                            }}
+                          >
+                            <Sparkles size={10} aria-hidden="true" />
+                            <span>{pillText}</span>
+                          </button>
+                        );
+                      })()}
                       {settings.provider !== "external-mcp" && (() => {
                         const r = 7;
                         const c = 2 * Math.PI * r;
-                        const offset = c * (1 - contextStats.ratio);
+                        const ringRatio = contextStats.total > 0 ? Math.max(0.025, contextStats.ratio) : 0;
+                        const offset = c * (1 - ringRatio);
                         const tone =
                           contextStats.pct >= 85 ? "danger" : contextStats.pct >= 60 ? "warn" : "ok";
                         return (
@@ -2265,7 +2440,10 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                               `上下文（估算）~${formatTokenCount(contextStats.total)} / ${formatTokenCount(contextStats.limit)} (${contextStats.pct}%) · 点击查看详情与订阅余额`,
                               `Context (est.) ~${formatTokenCount(contextStats.total)} / ${formatTokenCount(contextStats.limit)} (${contextStats.pct}%) · Click for details & quota`,
                             )}
-                            onClick={() => setCtxPopoverOpen((v) => !v)}
+                            onClick={() => {
+                              setSkillsPopoverOpen(false);
+                              setCtxPopoverOpen((v) => !v);
+                            }}
                           >
                             <svg width="16" height="16" viewBox="0 0 18 18" aria-hidden="true">
                               <circle className="wb-agent-ctx-ring-track" cx="9" cy="9" r={r} strokeWidth="2.2" fill="none" />
@@ -2390,6 +2568,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
           skillBodyDraft={skillBodyDraft}
           onInspectSkill={(skill) => void handleInspectSkill(skill)}
           onToggleSkillActive={(skillId) => void handleToggleSkillActive(skillId)}
+          onApplyPreset={(presetSkills) => void handleApplySkillPreset(presetSkills)}
           onEditSkillInForm={(skill) => void handleEditSkillInForm(skill)}
           onDeleteUserSkill={(skillId) => void handleDeleteUserSkill(skillId)}
           onOpenNewSkillForm={() => {

@@ -2,7 +2,7 @@
 name: drum-groove-arrange
 description: Compose, arrange, and simplify complete drum parts with playable limbs, sensible sticking, section growth, fills, meters, tuplets, articulations and dynamics.
 tags: [groove, fills, arrangement, editing, composition, simplify]
-recommendedTools: [get_workbench_state, create_draft_song, list_rhythm_packs, edit_cells, copy_bars, edit_tuplet, edit_bar_meter, edit_techniques, edit_sticking, edit_dynamics, edit_score_layout, set_tempo, set_groove_feel, check_score, suggest_sticking, simplify_score, export_song, undo_editor]
+recommendedTools: [get_workbench_state, create_draft_song, list_rhythm_packs, edit_score_notes, edit_score_structure, check_score, suggest_sticking, simplify_score, export_song, manage_score_history]
 ---
 
 # Drum Groove & Fill Arrangement
@@ -22,9 +22,9 @@ Use this skill to write a part from scratch or built-in patterns, extend an exis
 ## Workflow
 1. Inspect `get_workbench_state` for `drums`, `meter`, `cellsPerBar`, `grooveFeel` and existing `tuplets`. To start fresh, use `create_draft_song` or browse `list_rhythm_packs`.
 2. Plan the song flow before notes (groove, timeline voice and energy level for each bar range). Write `sectionMarks` or `systemBreaks` only if the user explicitly asks to label sections or insert line breaks.
-3. Write the skeleton (kick and snare) for one typical bar, then the timeline. Use multi-bar `edit_cells({ barEdits: [...] })` (up to 128 cells per call) and `copy_bars` for repeats.
+3. Write the skeleton (kick and snare) for one typical bar, then the timeline. Use multi-bar `edit_score_notes({ op: "cells", barEdits: [...] })` (up to 128 cells per call) and `edit_score_structure({ op: "copy_bars", ... })` for repeats.
 4. Add fills at section changes: one beat, two beats or a bar, by importance. Land on a crash with a kick, and drop the timeline stroke under the crash.
-5. Add nuance last: ghosts on weak sixteenths, `edit_techniques`, `edit_dynamics`, `edit_tuplet`, `set_groove_feel`.
+5. Add nuance last: ghosts on weak sixteenths, `edit_score_notes` (`op: "techniques"`, `"dynamics"`, `"tuplet"`), and `edit_score_structure({ op: "groove_feel" })`.
 6. Run `check_score()`. A part you wrote should have no `error` or `warning`. Then run `suggest_sticking({ startBar, endBar })` on each fill and its landing bar. Rewrite a fill that is not playable. Apply sticking only if the user wants it printed.
 
 ## Playability while writing
@@ -38,4 +38,4 @@ Use this skill to write a part from scratch or built-in patterns, extend an exis
 2. `simplify_score({ options })` previews ghosts, ornaments, double-kick and timeline reductions. Set `apply: true` to write them in one undoable edit.
 3. Shorten or rewrite fills by hand, and keep the figures that make the song recognizable.
 
-Respect existing `tuplets` overlays. Never overwrite tuplet-covered cells via `edit_cells`.
+Respect existing `tuplets` overlays. Never overwrite tuplet-covered cells via `edit_score_notes({ op: "cells" })`.

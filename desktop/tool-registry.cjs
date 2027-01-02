@@ -1,5 +1,7 @@
 'use strict';
 
+const { resolveAllowedTools, requiredSkillsForTool } = require('./skill-catalog.cjs');
+
 const EXPORT_FORMAT_METADATA = {
   dmo: {
     format: 'dmo',
@@ -463,7 +465,7 @@ function createToolRegistry({
     },
     {
       name: 'judge_strokes',
-      description: 'Record that the chart is right about disputed strokes from compare_score_audio, so they are not raised again. kind missing: nothing should be added there. kind extra: the written stroke stays. For wrong strokes use edit_cells instead. Undoable, and shown to the user as an Agent decision.',
+      description: 'Record that the chart is right about disputed strokes from compare_score_audio, so they are not raised again. kind missing: nothing should be added there. kind extra: the written stroke stays. For wrong strokes use edit_score_notes (op="cells") instead. Undoable, and shown to the user as an Agent decision.',
       category: 'editor.mutate',
       inputSchema: {
         type: 'object',
@@ -559,7 +561,7 @@ function createToolRegistry({
     },
     {
       name: 'suggest_sticking',
-      description: 'Work out playable right/left sticking for a bar range, including crash landings, tuplets and ghost notes. Returns edit_sticking entries; set apply to write them to the open score in one undoable edit. playable:false means the bars have no workable hand assignment.',
+      description: 'Work out playable right/left sticking for a bar range, including crash landings, tuplets and ghost notes. Returns edit_score_notes (op="sticking") entries; set apply to write them to the open score in one undoable edit. playable:false means the bars have no workable hand assignment.',
       category: 'read.library',
       resolveCategory: (args) => (args?.apply === true ? 'editor.mutate' : 'read.library'),
       inputSchema: {
@@ -1305,11 +1307,11 @@ function createToolRegistry({
       },
     },
     {
-      name: 'edit_cells',
-      description: 'Directly edit drum grid cells in one bar (barIndex + edits) or multiple bars (barEdits) of the active score in one undoable transaction (respecting per-bar meter steps and tuplet coverage; up to 128 cell edits per call).',
+      name: 'edit_score_notes',
+      description: 'Edit note-level content in the active score in one undoable transaction. Use op="cells" (grid hits, up to 128 edits per call, single barIndex+edits or multi-bar barEdits), op="tuplet" (create/update/remove rational tuplets with graceDrums & sticking), op="techniques" (cross-stick, rimshot, ride-bell, hihat-pedal, hihat-half, cymbal-choke), op="sticking" (R/L/r/l or two-char mask), or op="dynamics" (crescendo/diminuendo hairpins).',
       category: 'editor.mutate',
       opCount: (args) => {
-        if (Array.isArray(args?.barEdits) && args.barEdits.length > 0) {
+        if (args?.op === 'cells' && Array.isArray(args.barEdits) && args.barEdits.length > 0) {
           return Math.max(1, args.barEdits.length);
         }
         return 1;
@@ -1317,486 +1319,239 @@ function createToolRegistry({
       inputSchema: {
         type: 'object',
         properties: {
-          barIndex: { type: 'integer', minimum: 0, description: '0-based bar index (single-bar mode)' },
+          op: { type: 'string', enum: ['cells', 'tuplet', 'techniques', 'sticking', 'dynamics'] },
+          barIndex: { type: 'integer', minimum: 0, description: '0-based bar index (cells single-bar or tuplet)' },
           edits: {
             type: 'array',
             minItems: 1,
             maxItems: 128,
-            items: {
-              type: 'object',
-              properties: {
-                drum: { type: 'string' },
-                cell: { type: 'integer', minimum: 0 },
-                state: {
-                  type: 'integer',
-                  minimum: 0,
-                  maximum: 14,
-                  description: '0=off, 1=normal, 2=ghost, 3=flam/grace, 4=double-32nd, 5=first-32nd, 6=second-32nd, 7-9=ghost-32nd, 10=accent, 11-13=accent-32nd, 14=roll',
-                },
-              },
-              required: ['drum', 'cell', 'state'],
-            },
+            description: 'Edit items for op="cells", "techniques", or "sticking"',
+            items: { type: 'object' },
           },
           barEdits: {
             type: 'array',
             minItems: 1,
             maxItems: 16,
-            description: 'Optional multi-bar batch: [{ barIndex, edits: [{ drum, cell, state }] }]',
-            items: {
-              type: 'object',
-              properties: {
-                barIndex: { type: 'integer', minimum: 0 },
-                edits: {
-                  type: 'array',
-                  minItems: 1,
-                  items: {
-                    type: 'object',
-                    properties: {
-                      drum: { type: 'string' },
-                      cell: { type: 'integer', minimum: 0 },
-                      state: { type: 'integer', minimum: 0, maximum: 14 },
-                    },
-                    required: ['drum', 'cell', 'state'],
-                  },
-                },
-              },
-              required: ['barIndex', 'edits'],
-            },
+            description: 'Optional multi-bar batch for op="cells": [{ barIndex, edits: [{ drum, cell, state }] }]',
+            items: { type: 'object' },
           },
-        },
-      },
-      async handler(args) {
-        if (Array.isArray(args.barEdits) && args.barEdits.length > 0) {
-          let totalEdits = 0;
-          for (const batch of args.barEdits) {
-            if (!batch || !Number.isInteger(batch.barIndex) || batch.barIndex < 0) {
-              throw new Error('Each barEdits entry must have a non-negative integer barIndex');
-            }
-            if (!Array.isArray(batch.edits) || batch.edits.length === 0) {
-              throw new Error('Each barEdits entry must have a non-empty edits array');
-            }
-            totalEdits += batch.edits.length;
-          }
-          if (totalEdits > 128) {
-            throw new Error(`Too many cell edits in one call (${totalEdits} > 128); split across calls`);
-          }
-          return requireService(dispatchWorkbench, 'dispatchWorkbench')({
-            type: 'edit_cells',
-            barEdits: args.barEdits,
-          });
-        }
-        if (!Number.isInteger(args.barIndex) || args.barIndex < 0) {
-          throw new Error('barIndex must be a non-negative integer');
-        }
-        if (!Array.isArray(args.edits) || args.edits.length === 0) {
-          throw new Error('edits must be a non-empty array');
-        }
-        if (args.edits.length > 128) {
-          throw new Error(`Too many cell edits in one call (${args.edits.length} > 128); split across calls`);
-        }
-        return requireService(dispatchWorkbench, 'dispatchWorkbench')({
-          type: 'edit_cells',
-          barIndex: args.barIndex,
-          edits: args.edits,
-        });
-      },
-    },
-    {
-      name: 'copy_bars',
-      description: 'Duplicate or copy a contiguous range of bars (preserving notes, tuplets, techniques, sticking, meter, and bar BPM) either by inserting copies after targetBarIndex or overwriting starting at targetBarIndex.',
-      category: 'editor.mutate',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          sourceStartBar: { type: 'integer', minimum: 0, description: '0-based inclusive source start bar' },
-          sourceEndBar: { type: 'integer', minimum: 0, description: '0-based inclusive source end bar (defaults to sourceStartBar)' },
-          mode: { type: 'string', enum: ['insert', 'overwrite'], description: 'insert (default) inserts cloned bars after targetBarIndex; overwrite replaces existing bars starting at targetBarIndex' },
-          targetBarIndex: { type: 'integer', minimum: -1, description: '0-based target bar index (for insert, defaults to sourceEndBar; -1 inserts at start)' },
-          repeatCount: { type: 'integer', minimum: 1, maximum: 16, description: 'Number of copies to insert/paste (default 1)' },
-        },
-        required: ['sourceStartBar'],
-      },
-      async handler(args) {
-        if (!Number.isInteger(args.sourceStartBar) || args.sourceStartBar < 0) {
-          throw new Error('sourceStartBar must be a non-negative integer');
-        }
-        const sourceEndBar = args.sourceEndBar !== undefined ? args.sourceEndBar : args.sourceStartBar;
-        if (!Number.isInteger(sourceEndBar) || sourceEndBar < args.sourceStartBar) {
-          throw new Error('sourceEndBar must be an integer >= sourceStartBar');
-        }
-        const mode = args.mode === 'overwrite' ? 'overwrite' : 'insert';
-        const targetBarIndex =
-          args.targetBarIndex !== undefined ? args.targetBarIndex : sourceEndBar;
-        if (!Number.isInteger(targetBarIndex) || targetBarIndex < (mode === 'insert' ? -1 : 0)) {
-          throw new Error('Invalid targetBarIndex');
-        }
-        const repeatCount = args.repeatCount !== undefined ? args.repeatCount : 1;
-        if (!Number.isInteger(repeatCount) || repeatCount < 1 || repeatCount > 16) {
-          throw new Error('repeatCount must be an integer 1..16');
-        }
-        return requireService(dispatchWorkbench, 'dispatchWorkbench')({
-          type: 'copy_bars',
-          sourceStartBar: args.sourceStartBar,
-          sourceEndBar,
-          mode,
-          targetBarIndex,
-          repeatCount,
-        });
-      },
-    },
-    {
-      name: 'edit_bar_bpm',
-      description: 'Set or clear a per-bar BPM override in the active score.',
-      category: 'editor.mutate',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          barIndex: { type: 'integer', minimum: 0 },
-          bpm: { type: ['number', 'null'], description: 'Bar BPM override or null to clear' },
-        },
-        required: ['barIndex', 'bpm'],
-      },
-      async handler(args) {
-        if (!Number.isInteger(args.barIndex) || args.barIndex < 0) {
-          throw new Error('barIndex must be a non-negative integer');
-        }
-        if (args.bpm !== null && (typeof args.bpm !== 'number' || !Number.isFinite(args.bpm) || args.bpm <= 0)) {
-          throw new Error('bpm must be a positive number or null');
-        }
-        return requireService(dispatchWorkbench, 'dispatchWorkbench')({
-          type: 'edit_bar_bpm',
-          barIndex: args.barIndex,
-          bpm: args.bpm,
-        });
-      },
-    },
-    {
-      name: 'edit_bar_meter',
-      description: 'Change the default song time signature (omit barIndex) or set a per-bar meter override (pass barIndex), supporting compound and odd meters like 6/8, 7/8, 5/4, 12/8. Music keeps its position and bar lines move, so the bar count can change.',
-      category: 'editor.mutate',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          meter: {
-            type: 'array',
-            items: { type: 'integer' },
-            minItems: 2,
-            maxItems: 2,
-            description: 'Time signature [numerator, denominator], e.g. [4, 4], [6, 8], [7, 8], [5, 4]',
-          },
-          barIndex: { type: 'integer', minimum: 0, description: 'Optional 0-based bar index; omit to change the song default meter' },
-        },
-        required: ['meter'],
-      },
-      async handler(args) {
-        if (!Array.isArray(args.meter) || args.meter.length !== 2 || !args.meter.every((n) => Number.isInteger(n) && n > 0)) {
-          throw new Error('meter must be [numerator, denominator] of positive integers');
-        }
-        if (args.barIndex !== undefined && (!Number.isInteger(args.barIndex) || args.barIndex < 0)) {
-          throw new Error('barIndex must be a non-negative integer');
-        }
-        return requireService(dispatchWorkbench, 'dispatchWorkbench')({
-          type: 'edit_bar_meter',
-          meter: args.meter,
-          ...(args.barIndex !== undefined ? { barIndex: args.barIndex } : {}),
-          ...(args.reflow !== undefined ? { reflow: Boolean(args.reflow) } : {}),
-        });
-      },
-    },
-    {
-      name: 'insert_bar',
-      description: 'Insert a new empty bar after the specified bar index.',
-      category: 'editor.mutate',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          afterBarIndex: { type: 'integer', minimum: -1 },
-        },
-        required: ['afterBarIndex'],
-      },
-      async handler(args) {
-        if (!Number.isInteger(args.afterBarIndex) || args.afterBarIndex < -1) {
-          throw new Error('afterBarIndex must be an integer >= -1');
-        }
-        return requireService(dispatchWorkbench, 'dispatchWorkbench')({
-          type: 'insert_bar',
-          afterBarIndex: args.afterBarIndex,
-        });
-      },
-    },
-    {
-      name: 'delete_bar',
-      description: 'Delete a bar at the specified index from the active score.',
-      category: 'editor.mutate',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          barIndex: { type: 'integer', minimum: 0 },
-        },
-        required: ['barIndex'],
-      },
-      async handler(args) {
-        if (!Number.isInteger(args.barIndex) || args.barIndex < 0) {
-          throw new Error('barIndex must be a non-negative integer');
-        }
-        return requireService(dispatchWorkbench, 'dispatchWorkbench')({
-          type: 'delete_bar',
-          barIndex: args.barIndex,
-        });
-      },
-    },
-    {
-      name: 'set_tempo',
-      description: 'Update global score BPM and/or audio offset in milliseconds.',
-      category: 'editor.mutate',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          bpm: { type: 'number', minimum: 20, maximum: 360 },
-          offsetMs: { type: 'number' },
-        },
-      },
-      async handler(args) {
-        const payload = { type: 'set_tempo' };
-        if (args.bpm !== undefined) payload.bpm = args.bpm;
-        if (args.offsetMs !== undefined) payload.offsetMs = args.offsetMs;
-        return requireService(dispatchWorkbench, 'dispatchWorkbench')(payload);
-      },
-    },
-    {
-      name: 'set_groove_feel',
-      description: 'Set the active score groove feel ("straight" or "shuffle-8" triplet swing).',
-      category: 'editor.mutate',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          grooveFeel: { type: 'string', enum: ['straight', 'shuffle-8'] },
-        },
-        required: ['grooveFeel'],
-      },
-      async handler(args) {
-        if (!['straight', 'shuffle-8'].includes(args.grooveFeel)) {
-          throw new Error('grooveFeel must be "straight" or "shuffle-8"');
-        }
-        return requireService(dispatchWorkbench, 'dispatchWorkbench')({
-          type: 'set_groove_feel',
-          grooveFeel: args.grooveFeel,
-        });
-      },
-    },
-    {
-      name: 'edit_tuplet',
-      description: 'Create, update, or remove (count=0) a rational tuplet overlay in a bar, with tuplet flams (graceDrums) and sticking. One tuplet fits a time range: hits must be passed to replace one that has notes. Removal drops its notes unless restoreNotes is true, which reports strokes moved to the nearest sixteenth.',
-      category: 'editor.mutate',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          barIndex: { type: 'integer', minimum: 0 },
-          start: { type: 'integer', minimum: 0 },
-          len: { type: 'integer', minimum: 1 },
-          count: { type: 'integer', minimum: 0, maximum: 12 },
-          rows: { type: 'array', items: { type: 'string' } },
+          start: { type: 'integer', minimum: 0, description: '0-based start cell (op="tuplet")' },
+          len: { type: 'integer', minimum: 1, description: 'Span length in 16th-note cells (op="tuplet" or "dynamics")' },
+          count: { type: 'integer', minimum: 0, maximum: 12, description: 'Tuplet count; 0 removes (op="tuplet")' },
+          rows: { type: 'array', items: { type: 'string' }, description: 'Optional drum row scope (op="tuplet" or "dynamics")' },
           hits: {
             type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                slot: { type: 'integer', minimum: 0 },
-                drums: { type: 'object', description: 'Map of drum name -> 1 (normal) | 2 (ghost) | 3 (accent)' },
-                graceDrums: { type: 'array', items: { type: 'string' }, description: 'Optional drums played as flam/grace notes on this slot' },
-                sticking: { type: 'string', enum: ['R', 'L', 'r', 'l'] },
-              },
-              required: ['slot', 'drums'],
-            },
+            description: 'Tuplet slot hits (op="tuplet"): [{ slot, drums: { Drum: 1|2|3 }, graceDrums?, sticking? }]',
+            items: { type: 'object' },
           },
-          restoreNotes: { type: 'boolean', description: 'When count=0, restore tuplet hits back onto straight grid cells (default false)' },
+          restoreNotes: { type: 'boolean', description: 'When count=0 on op="tuplet", restore hits onto straight grid cells' },
+          action: { type: 'string', enum: ['add', 'set', 'remove', 'clear'], description: 'Dynamics action (op="dynamics")' },
+          startBar: { type: 'integer', minimum: 0, description: '0-based start bar (op="dynamics")' },
+          startCell: { type: 'integer', minimum: 0, description: '0-based start cell (op="dynamics")' },
+          mode: { type: 'string', enum: ['crescendo', 'diminuendo'], description: 'Hairpin direction (op="dynamics")' },
+          dynamics: { type: 'array', description: 'Full replacement array for op="dynamics", action="set"', items: { type: 'object' } },
         },
-        required: ['barIndex', 'start', 'len', 'count'],
+        required: ['op'],
       },
       async handler(args) {
-        if (!Number.isInteger(args.barIndex) || args.barIndex < 0) {
-          throw new Error('barIndex must be a non-negative integer');
+        const dispatch = requireService(dispatchWorkbench, 'dispatchWorkbench');
+        if (args.op === 'cells') {
+          if (Array.isArray(args.barEdits) && args.barEdits.length > 0) {
+            let totalEdits = 0;
+            for (const batch of args.barEdits) {
+              if (!batch || !Number.isInteger(batch.barIndex) || batch.barIndex < 0) {
+                throw new Error('Each barEdits entry must have a non-negative integer barIndex');
+              }
+              if (!Array.isArray(batch.edits) || batch.edits.length === 0) {
+                throw new Error('Each barEdits entry must have a non-empty edits array');
+              }
+              totalEdits += batch.edits.length;
+            }
+            if (totalEdits > 128) {
+              throw new Error(`Too many cell edits in one call (${totalEdits} > 128); split across calls`);
+            }
+            return dispatch({ type: 'edit_cells', barEdits: args.barEdits });
+          }
+          if (!Number.isInteger(args.barIndex) || args.barIndex < 0) {
+            throw new Error('barIndex must be a non-negative integer');
+          }
+          if (!Array.isArray(args.edits) || args.edits.length === 0) {
+            throw new Error('edits must be a non-empty array');
+          }
+          if (args.edits.length > 128) {
+            throw new Error(`Too many cell edits in one call (${args.edits.length} > 128); split across calls`);
+          }
+          return dispatch({ type: 'edit_cells', barIndex: args.barIndex, edits: args.edits });
         }
-        if (!Number.isInteger(args.start) || args.start < 0 || !Number.isInteger(args.len) || args.len < 1) {
-          throw new Error('start and len must be valid integers');
+        if (args.op === 'tuplet') {
+          if (!Number.isInteger(args.barIndex) || args.barIndex < 0) {
+            throw new Error('barIndex must be a non-negative integer');
+          }
+          if (!Number.isInteger(args.start) || args.start < 0 || !Number.isInteger(args.len) || args.len < 1) {
+            throw new Error('start and len must be valid integers');
+          }
+          if (!Number.isInteger(args.count) || args.count < 0 || args.count > 12) {
+            throw new Error('count must be an integer 0..12');
+          }
+          return dispatch({
+            type: 'edit_tuplet',
+            barIndex: args.barIndex,
+            start: args.start,
+            len: args.len,
+            count: args.count,
+            ...(Array.isArray(args.rows) ? { rows: args.rows } : {}),
+            ...(Array.isArray(args.hits) ? { hits: args.hits } : {}),
+            ...(args.restoreNotes === true ? { restoreNotes: true } : {}),
+          });
         }
-        if (!Number.isInteger(args.count) || args.count < 0 || args.count > 12) {
-          throw new Error('count must be an integer 0..12');
+        if (args.op === 'techniques' || args.op === 'sticking') {
+          if (!Array.isArray(args.edits) || args.edits.length === 0) {
+            throw new Error('edits must be a non-empty array');
+          }
+          return dispatch({
+            type: args.op === 'techniques' ? 'edit_techniques' : 'edit_sticking',
+            edits: args.edits,
+          });
         }
-        const payload = {
-          type: 'edit_tuplet',
-          barIndex: args.barIndex,
-          start: args.start,
-          len: args.len,
-          count: args.count,
-        };
-        if (Array.isArray(args.rows)) payload.rows = args.rows;
-        if (Array.isArray(args.hits)) payload.hits = args.hits;
-        if (args.restoreNotes === true) payload.restoreNotes = true;
-        return requireService(dispatchWorkbench, 'dispatchWorkbench')(payload);
+        if (args.op === 'dynamics') {
+          if (!['add', 'set', 'remove', 'clear'].includes(args.action)) {
+            throw new Error('action must be add, set, remove, or clear');
+          }
+          return dispatch({
+            type: 'edit_dynamics',
+            action: args.action,
+            ...(args.startBar !== undefined ? { startBar: args.startBar } : {}),
+            ...(args.startCell !== undefined ? { startCell: args.startCell } : {}),
+            ...(args.len !== undefined ? { len: args.len } : {}),
+            ...(args.mode !== undefined ? { mode: args.mode } : {}),
+            ...(Array.isArray(args.rows) ? { rows: args.rows } : {}),
+            ...(Array.isArray(args.dynamics) ? { dynamics: args.dynamics } : {}),
+          });
+        }
+        throw new Error(`Unsupported edit_score_notes op: ${args.op}`);
       },
     },
     {
-      name: 'edit_techniques',
-      description: 'Set or clear drum articulation techniques on active cells (Snare: snare-cross-stick / snare-rimshot; Ride: ride-bell; Hi-Hat Closed: hihat-pedal; Hi-Hat Open: hihat-half; Crash 1/Crash 2/China: cymbal-choke).',
+      name: 'edit_score_structure',
+      description: 'Edit bar structure, tempo, meter, groove feel, or score metadata/layout. Use op="copy_bars", "insert_bar", "delete_bar", "bar_bpm", "bar_meter", "tempo", "groove_feel", or "layout". Only change sectionMarks or systemBreaks when the user explicitly asks.',
       category: 'editor.mutate',
       inputSchema: {
         type: 'object',
         properties: {
-          edits: {
-            type: 'array',
-            minItems: 1,
-            maxItems: 128,
-            items: {
-              type: 'object',
-              properties: {
-                barIndex: { type: 'integer', minimum: 0 },
-                drum: { type: 'string' },
-                cell: { type: 'integer', minimum: 0 },
-                technique: {
-                  type: ['string', 'null'],
-                  enum: ['snare-cross-stick', 'snare-rimshot', 'ride-bell', 'hihat-pedal', 'hihat-half', 'cymbal-choke', null],
-                },
-              },
-              required: ['barIndex', 'drum', 'cell', 'technique'],
-            },
-          },
-        },
-        required: ['edits'],
-      },
-      async handler(args) {
-        if (!Array.isArray(args.edits) || args.edits.length === 0) {
-          throw new Error('edits must be a non-empty array');
-        }
-        return requireService(dispatchWorkbench, 'dispatchWorkbench')({
-          type: 'edit_techniques',
-          edits: args.edits,
-        });
-      },
-    },
-    {
-      name: 'edit_sticking',
-      description: 'Set or clear hand sticking marks (R, L, r, l, or two-char mask like "RL" for double-32nd cells; null clears) on grid cells or tuplet slots.',
-      category: 'editor.mutate',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          edits: {
-            type: 'array',
-            minItems: 1,
-            maxItems: 128,
-            items: {
-              type: 'object',
-              properties: {
-                barIndex: { type: 'integer', minimum: 0 },
-                drum: { type: 'string', description: 'Drum name for grid cell sticking' },
-                cell: { type: 'integer', minimum: 0, description: 'Cell index for grid cell sticking' },
-                part: { type: 'integer', enum: [0, 1], description: 'Attack part for double-32nd cells (0=first, 1=second)' },
-                tupletIndex: { type: 'integer', minimum: 0, description: 'Alternative: 0-based tuplet index in bar' },
-                slot: { type: 'integer', minimum: 0, description: 'Alternative: 0-based slot inside tuplet' },
-                hand: { type: ['string', 'null'], description: '"R", "L", "r", "l", two-char mask (e.g. "RL"), or null to clear' },
-              },
-              required: ['barIndex', 'hand'],
-            },
-          },
-        },
-        required: ['edits'],
-      },
-      async handler(args) {
-        if (!Array.isArray(args.edits) || args.edits.length === 0) {
-          throw new Error('edits must be a non-empty array');
-        }
-        return requireService(dispatchWorkbench, 'dispatchWorkbench')({
-          type: 'edit_sticking',
-          edits: args.edits,
-        });
-      },
-    },
-    {
-      name: 'edit_dynamics',
-      description: 'Add, replace, remove, or clear crescendo/diminuendo dynamic hairpins across global cell ranges (optionally scoped to specific drum rows).',
-      category: 'editor.mutate',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          action: { type: 'string', enum: ['add', 'set', 'remove', 'clear'], description: 'add=append/replace overlapping hairpin, set=replace entire dynamics list, remove=remove overlapping hairpin, clear=remove all' },
-          startBar: { type: 'integer', minimum: 0, description: '0-based start bar (converted with startCell into global flat cell index)' },
-          startCell: { type: 'integer', minimum: 0, description: '0-based cell within startBar (or global cell if startBar omitted)' },
-          len: { type: 'integer', minimum: 1, description: 'Span length in 16th-note cells' },
-          mode: { type: 'string', enum: ['crescendo', 'diminuendo'] },
-          rows: { type: 'array', items: { type: 'string' }, description: 'Optional drum row scope; omit for full-kit dynamics' },
-          dynamics: {
-            type: 'array',
-            description: 'Full replacement dynamics array when action="set"',
-            items: {
-              type: 'object',
-              properties: {
-                start: { type: 'integer', minimum: 0 },
-                len: { type: 'integer', minimum: 1 },
-                mode: { type: 'string', enum: ['crescendo', 'diminuendo'] },
-                rows: { type: 'array', items: { type: 'string' } },
-              },
-              required: ['start', 'len', 'mode'],
-            },
-          },
-        },
-        required: ['action'],
-      },
-      async handler(args) {
-        if (!['add', 'set', 'remove', 'clear'].includes(args.action)) {
-          throw new Error('action must be add, set, remove, or clear');
-        }
-        return requireService(dispatchWorkbench, 'dispatchWorkbench')({
-          type: 'edit_dynamics',
-          action: args.action,
-          ...(args.startBar !== undefined ? { startBar: args.startBar } : {}),
-          ...(args.startCell !== undefined ? { startCell: args.startCell } : {}),
-          ...(args.len !== undefined ? { len: args.len } : {}),
-          ...(args.mode !== undefined ? { mode: args.mode } : {}),
-          ...(Array.isArray(args.rows) ? { rows: args.rows } : {}),
-          ...(Array.isArray(args.dynamics) ? { dynamics: args.dynamics } : {}),
-        });
-      },
-    },
-    {
-      name: 'edit_score_layout',
-      description: 'Update score metadata (scoreTitle, subtitle, author), notation system line breaks (1-based bar numbers), rehearsal marks (sectionMarks), independent backing sourceTempo, or trimToDrums start mode. Text fields are not part of Undo.',
-      category: 'editor.mutate',
-      inputSchema: {
-        type: 'object',
-        properties: {
+          op: { type: 'string', enum: ['copy_bars', 'insert_bar', 'delete_bar', 'bar_bpm', 'bar_meter', 'tempo', 'groove_feel', 'layout'] },
+          sourceStartBar: { type: 'integer', minimum: 0 },
+          sourceEndBar: { type: 'integer', minimum: 0 },
+          mode: { type: 'string', enum: ['insert', 'overwrite'] },
+          targetBarIndex: { type: 'integer', minimum: -1 },
+          repeatCount: { type: 'integer', minimum: 1, maximum: 16 },
+          afterBarIndex: { type: 'integer', minimum: -1 },
+          barIndex: { type: 'integer', minimum: 0 },
+          bpm: { type: ['number', 'null'], minimum: 20, maximum: 360 },
+          offsetMs: { type: 'number' },
+          meter: { type: 'array', items: { type: 'integer' }, minItems: 2, maxItems: 2 },
+          grooveFeel: { type: 'string', enum: ['straight', 'shuffle-8'] },
           scoreTitle: { type: 'string', maxLength: 120 },
           subtitle: { type: 'string', maxLength: 120 },
           author: { type: 'string', maxLength: 120 },
-          systemBreaks: { type: 'array', items: { type: 'integer', minimum: 1 }, description: 'Full list of 1-based bar numbers that start a new stave system. Only change when the user explicitly asks for line breaks.' },
-          sectionMarks: { type: 'object', additionalProperties: { type: 'string' }, description: 'Full map of rehearsal marks by 1-based bar, e.g. { "1": "Intro", "9": "A" }. Omitted bars lose their mark. Only change when the user explicitly asks to mark sections.' },
-          toggleSystemBreakBar: { type: 'integer', minimum: 1, description: 'Toggle a single 1-based bar number system break' },
-          sourceTempo: {
-            type: ['object', 'null'],
-            description: 'Independent backing-track source tempo { bpm, barBpmOverrides?: { "0": 116 } }, or null to follow score tempo',
-          },
-          trimToDrums: { type: 'boolean', description: 'Toggle skipping leading non-drum intro bars for ADT processing' },
+          systemBreaks: { type: 'array', items: { type: 'integer', minimum: 1 }, description: '1-based bar numbers starting a new system. Only change when explicitly asked.' },
+          sectionMarks: { type: 'object', additionalProperties: { type: 'string' }, description: '1-based rehearsal marks map. Only change when explicitly asked.' },
+          toggleSystemBreakBar: { type: 'integer', minimum: 1 },
+          sourceTempo: { type: ['object', 'null'] },
+          trimToDrums: { type: 'boolean' },
         },
+        required: ['op'],
       },
       async handler(args) {
-        const res = await requireService(dispatchWorkbench, 'dispatchWorkbench')({
-          type: 'edit_score_layout',
-          ...(args.scoreTitle !== undefined ? { scoreTitle: args.scoreTitle } : {}),
-          ...(args.subtitle !== undefined ? { subtitle: args.subtitle } : {}),
-          ...(args.author !== undefined ? { author: args.author } : {}),
-          ...(Array.isArray(args.systemBreaks) ? { systemBreaks: args.systemBreaks } : {}),
-          ...(args.sectionMarks !== undefined ? { sectionMarks: args.sectionMarks } : {}),
-          ...(args.toggleSystemBreakBar !== undefined ? { toggleSystemBreakBar: args.toggleSystemBreakBar } : {}),
-          ...(args.sourceTempo !== undefined ? { sourceTempo: args.sourceTempo } : {}),
-          ...(typeof args.trimToDrums === 'boolean' ? { trimToDrums: args.trimToDrums } : {}),
-        });
-        if (typeof args.trimToDrums === 'boolean' && res?.name) {
-          await requireService(callBackend, 'callBackend')('/api/start-mode', {
-            method: 'POST',
-            body: { name: res.name, trimToDrums: args.trimToDrums },
-          }).catch(() => {});
+        const dispatch = requireService(dispatchWorkbench, 'dispatchWorkbench');
+        switch (args.op) {
+          case 'copy_bars': {
+            if (!Number.isInteger(args.sourceStartBar) || args.sourceStartBar < 0) {
+              throw new Error('sourceStartBar must be a non-negative integer');
+            }
+            const sourceEndBar = args.sourceEndBar !== undefined ? args.sourceEndBar : args.sourceStartBar;
+            if (!Number.isInteger(sourceEndBar) || sourceEndBar < args.sourceStartBar) {
+              throw new Error('sourceEndBar must be an integer >= sourceStartBar');
+            }
+            const mode = args.mode === 'overwrite' ? 'overwrite' : 'insert';
+            const targetBarIndex = args.targetBarIndex !== undefined ? args.targetBarIndex : sourceEndBar;
+            if (!Number.isInteger(targetBarIndex) || targetBarIndex < (mode === 'insert' ? -1 : 0)) {
+              throw new Error('Invalid targetBarIndex');
+            }
+            const repeatCount = args.repeatCount !== undefined ? args.repeatCount : 1;
+            if (!Number.isInteger(repeatCount) || repeatCount < 1 || repeatCount > 16) {
+              throw new Error('repeatCount must be an integer 1..16');
+            }
+            return dispatch({ type: 'copy_bars', sourceStartBar: args.sourceStartBar, sourceEndBar, mode, targetBarIndex, repeatCount });
+          }
+          case 'insert_bar': {
+            if (!Number.isInteger(args.afterBarIndex) || args.afterBarIndex < -1) {
+              throw new Error('afterBarIndex must be an integer >= -1');
+            }
+            return dispatch({ type: 'insert_bar', afterBarIndex: args.afterBarIndex });
+          }
+          case 'delete_bar': {
+            if (!Number.isInteger(args.barIndex) || args.barIndex < 0) {
+              throw new Error('barIndex must be a non-negative integer');
+            }
+            return dispatch({ type: 'delete_bar', barIndex: args.barIndex });
+          }
+          case 'bar_bpm': {
+            if (!Number.isInteger(args.barIndex) || args.barIndex < 0) {
+              throw new Error('barIndex must be a non-negative integer');
+            }
+            if (args.bpm !== null && (typeof args.bpm !== 'number' || !Number.isFinite(args.bpm) || args.bpm <= 0)) {
+              throw new Error('bpm must be a positive number or null');
+            }
+            return dispatch({ type: 'edit_bar_bpm', barIndex: args.barIndex, bpm: args.bpm });
+          }
+          case 'bar_meter': {
+            if (!Array.isArray(args.meter) || args.meter.length !== 2 || !args.meter.every((n) => Number.isInteger(n) && n > 0)) {
+              throw new Error('meter must be [numerator, denominator] of positive integers');
+            }
+            if (args.barIndex !== undefined && (!Number.isInteger(args.barIndex) || args.barIndex < 0)) {
+              throw new Error('barIndex must be a non-negative integer');
+            }
+            return dispatch({
+              type: 'edit_bar_meter',
+              meter: args.meter,
+              ...(args.barIndex !== undefined ? { barIndex: args.barIndex } : {}),
+            });
+          }
+          case 'tempo': {
+            const payload = { type: 'set_tempo' };
+            if (args.bpm !== undefined) payload.bpm = args.bpm;
+            if (args.offsetMs !== undefined) payload.offsetMs = args.offsetMs;
+            return dispatch(payload);
+          }
+          case 'groove_feel': {
+            if (!['straight', 'shuffle-8'].includes(args.grooveFeel)) {
+              throw new Error('grooveFeel must be "straight" or "shuffle-8"');
+            }
+            return dispatch({ type: 'set_groove_feel', grooveFeel: args.grooveFeel });
+          }
+          case 'layout': {
+            const res = await dispatch({
+              type: 'edit_score_layout',
+              ...(args.scoreTitle !== undefined ? { scoreTitle: args.scoreTitle } : {}),
+              ...(args.subtitle !== undefined ? { subtitle: args.subtitle } : {}),
+              ...(args.author !== undefined ? { author: args.author } : {}),
+              ...(Array.isArray(args.systemBreaks) ? { systemBreaks: args.systemBreaks } : {}),
+              ...(args.sectionMarks !== undefined ? { sectionMarks: args.sectionMarks } : {}),
+              ...(args.toggleSystemBreakBar !== undefined ? { toggleSystemBreakBar: args.toggleSystemBreakBar } : {}),
+              ...(args.sourceTempo !== undefined ? { sourceTempo: args.sourceTempo } : {}),
+              ...(typeof args.trimToDrums === 'boolean' ? { trimToDrums: args.trimToDrums } : {}),
+            });
+            if (typeof args.trimToDrums === 'boolean' && res?.name) {
+              await requireService(callBackend, 'callBackend')('/api/start-mode', {
+                method: 'POST',
+                body: { name: res.name, trimToDrums: args.trimToDrums },
+              }).catch(() => {});
+            }
+            return res;
+          }
+          default:
+            throw new Error(`Unsupported edit_score_structure op: ${args.op}`);
         }
-        return res;
       },
     },
     {
@@ -1947,7 +1702,7 @@ function createToolRegistry({
     },
     {
       name: 'control_workbench_view',
-      description: 'Control workbench UI view toggles, layout preferences, theme, language, cursor navigation, home view, and opening/closing modals (performance print/MP4 recording, backing offset, practice, score info, full score, draft, sounds, AI import, library backup, LAN share, shortcuts).',
+      description: 'Control workbench UI view toggles, layout preferences, theme, language, cursor navigation, home view, and opening/closing modals (performance print/MP4 recording, backing offset, practice, full score, AI import, draft, sounds, AI settings, updates, LAN share, shortcuts, score check).',
       category: 'ui.layout',
       inputSchema: {
         type: 'object',
@@ -2004,30 +1759,23 @@ function createToolRegistry({
       },
     },
     {
-      name: 'save_current_song',
-      description: 'Persist the active workbench score edits to disk.',
-      category: 'library.write',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-      async handler() {
-        return requireService(dispatchWorkbench, 'dispatchWorkbench')({ type: 'save_current_song' });
-      },
-    },
-    {
-      name: 'undo_editor',
-      description: 'Undo the last edit in the workbench editor history.',
+      name: 'manage_score_history',
+      description: 'Persist or step editor history: action="save" writes current edits to disk, "undo" reverts the last edit, "redo" reapplies an undone edit.',
       category: 'editor.mutate',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-      async handler() {
-        return requireService(dispatchWorkbench, 'dispatchWorkbench')({ type: 'undo_editor' });
+      resolveCategory: (args) => (args?.action === 'save' ? 'library.write' : 'editor.mutate'),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['save', 'undo', 'redo'] },
+        },
+        required: ['action'],
       },
-    },
-    {
-      name: 'redo_editor',
-      description: 'Redo a previously undone edit in the workbench editor history.',
-      category: 'editor.mutate',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-      async handler() {
-        return requireService(dispatchWorkbench, 'dispatchWorkbench')({ type: 'redo_editor' });
+      async handler(args) {
+        const dispatch = requireService(dispatchWorkbench, 'dispatchWorkbench');
+        if (args.action === 'save') return dispatch({ type: 'save_current_song' });
+        if (args.action === 'undo') return dispatch({ type: 'undo_editor' });
+        if (args.action === 'redo') return dispatch({ type: 'redo_editor' });
+        throw new Error(`Unsupported manage_score_history action: ${args.action}`);
       },
     },
     {
@@ -2182,13 +1930,19 @@ function createToolRegistry({
     }
   }
 
-  function listTools() {
-    return tools.map(({ name, description, category, inputSchema }) => ({
-      name,
-      description,
-      category,
-      inputSchema,
-    }));
+  function listTools(options = {}) {
+    const activeSkills = options && Array.isArray(options.activeSkills) ? options.activeSkills : null;
+    const allowed = activeSkills
+      ? resolveAllowedTools(activeSkills, tools.map((t) => t.name))
+      : null;
+    return tools
+      .filter((t) => !allowed || allowed.has(t.name))
+      .map(({ name, description, category, inputSchema }) => ({
+        name,
+        description,
+        category,
+        inputSchema,
+      }));
   }
 
   async function callTool(name, rawArgs = {}, context = { source: 'mcp' }) {
@@ -2198,6 +1952,15 @@ function createToolRegistry({
     }
     const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
     const ctx = { source: 'mcp', ...(context && typeof context === 'object' ? context : {}) };
+    if (Array.isArray(ctx.activeSkills)) {
+      const allowed = resolveAllowedTools(ctx.activeSkills, tools.map((t) => t.name));
+      if (!allowed.has(name)) {
+        const owners = requiredSkillsForTool(name);
+        throw new Error(
+          `Tool "${name}" requires enabling a matching skill pack first${owners.length ? ` (${owners.join(', ')})` : ''}.`,
+        );
+      }
+    }
     const target = args.name || args.id || args.oldName || undefined;
 
     let category = typeof tool.resolveCategory === 'function' ? tool.resolveCategory(args) : tool.category;

@@ -135,28 +135,44 @@ test('Windows batch shims get shorter instructions instead of failing on the com
     assert.ok(buildCliSpawnSpec('C:\\npm\\cli.cmd', args(full), windows).args.join(' ').length > 8191, preset);
     const spec = planCliSpawn('C:\\npm\\cli.cmd', args, [full, compact], windows);
     assert.ok([spec.command, ...spec.args].join(' ').length < 8191, preset);
-    assert.match(spec.args.join(' '), /exact-restoration/);
+    assert.match(spec.args.join(' '), /edit_score_notes/);
     // Every other launcher keeps the full text.
     assert.deepEqual(planCliSpawn('/usr/bin/cli', args, [full, compact], { platform: 'linux', env: {} }).args, args(full));
     assert.deepEqual(planCliSpawn('C:\\npm\\cli.exe', args, [full, compact], windows).args, args(full));
   }
   assert.match(compact, /read_skill/);
-  assert.match(compact, /drum-groove-arrange/);
-  assert.match(compact, /drum-notation-articulation/);
+  assert.match(compact, /edit_score_notes/);
   assert.match(compact, /groove/);
   assert.throws(() => planCliSpawn('C:\\npm\\cli.cmd', () => ['x'.repeat(9000)], [full, compact], windows), /too long.*太长/s);
 });
 
-test('buildSystemPrompt stays concise, routes built-in skills, and matches each mode', async () => {
+test('buildSystemPrompt stays concise in minimal mode and appends active skills when enabled', async () => {
   const { buildSystemPrompt } = require('../desktop/agent-runtime.cjs');
   const apiPrompt = await buildSystemPrompt([], { readSkill: async () => null }, { mode: 'openai-compatible' });
   const cliPrompt = await buildSystemPrompt([], { readSkill: async () => null }, { mode: 'local-cli' });
   for (const prompt of [apiPrompt, cliPrompt]) {
-    assert.ok(prompt.length < 3500, `Expected concise prompt, got ${prompt.length}`);
-    for (const skill of ['drum-transcription-method', 'drum-groove-arrange', 'drum-notation-articulation', 'arrangement-proofreading', 'exact-restoration', 'video-transcription-workflow', 'workbench-customize']) {
-      assert.match(prompt, new RegExp(skill));
-    }
+    assert.ok(prompt.length < 2500, `Expected ultra-concise minimal prompt, got ${prompt.length}`);
+    assert.match(prompt, /minimal mode/i);
+    assert.match(prompt, /edit_score_notes/);
+    assert.match(prompt, /edit_score_structure/);
+    assert.match(prompt, /manage_score_history/);
+    assert.doesNotMatch(prompt, /drum-transcription-method/);
   }
+  const activePrompt = await buildSystemPrompt(
+    ['drum-score-review'],
+    { readSkill: async (id) => ({ name: id, content: 'REVIEW_SKILL_ACTIVE' }) },
+    { mode: 'openai-compatible' },
+  );
+  assert.match(activePrompt, /REVIEW_SKILL_ACTIVE/);
+  assert.match(activePrompt, /secondary hints/i);
+  const activeCompact = await buildSystemPrompt(['drum-score-review'], { readSkill: async () => null }, { compact: true });
+  assert.match(activeCompact, /Active skills: drum-score-review/);
+  const brokenSkillPrompt = await buildSystemPrompt(
+    ['missing-skill'],
+    { readSkill: async () => { throw new Error('boom'); } },
+    { mode: 'local-cli' },
+  );
+  assert.match(brokenSkillPrompt, /secondary hints/i);
   assert.match(apiPrompt, /no filesystem or shell tools/i);
   assert.doesNotMatch(cliPrompt, /no filesystem or shell tools/i);
   assert.match(cliPrompt, /read-only/i);

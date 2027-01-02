@@ -164,6 +164,7 @@ const mcpServer = createMcpServer({
   workspaceUI,
   skillsManager,
   getWorkbenchState: () => dispatchWorkbench({ type: 'get_workbench_state' }),
+  getActiveSkills: async () => (await agentSettings.read()).activeSkills,
   execPath: process.execPath,
   isPackaged: app.isPackaged,
   codeRoot,

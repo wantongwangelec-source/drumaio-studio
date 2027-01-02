@@ -931,6 +931,7 @@ function parseCodexWindow(raw, fallbackLabel) {
 
 function readCodexLocalUsage(codexHome) {
   const files = collectRecentJsonlFiles(join(codexHome, 'sessions'), 10);
+  let fallbackMeta = null;
   for (const item of files) {
     let text = '';
     try {
@@ -949,28 +950,47 @@ function readCodexLocalUsage(codexHome) {
       }
       const rl = parsed?.payload?.rate_limits || parsed?.rate_limits;
       if (!rl || typeof rl !== 'object') continue;
-      const windows = [];
-      const primary = parseCodexWindow(rl.primary, '5h');
-      const secondary = parseCodexWindow(rl.secondary, '7d');
-      if (primary) windows.push(primary);
-      if (secondary) windows.push(secondary);
-      if (!windows.length && !rl.plan_type && !rl.credits) continue;
+      const plan = typeof rl.plan_type === 'string' && rl.plan_type.trim() ? rl.plan_type.trim() : undefined;
       let credits;
       if (rl.credits?.unlimited) credits = 'unlimited';
       else if (rl.credits?.has_credits && rl.credits.balance !== undefined && rl.credits.balance !== null) {
         credits = String(rl.credits.balance);
       }
+      const updatedAt = typeof parsed?.timestamp === 'string' ? parsed.timestamp : new Date(item.mtimeMs).toISOString();
+      const windows = [];
+      const primary = parseCodexWindow(rl.primary, '5h');
+      const secondary = parseCodexWindow(rl.secondary, '7d');
+      if (primary) windows.push(primary);
+      if (secondary) windows.push(secondary);
+      if (!windows.length) {
+        // Newer Codex CLI builds emit auxiliary rate_limits records (e.g. limit_id: "premium")
+        // with null primary/secondary windows; keep metadata and continue scanning for real windows.
+        if (!fallbackMeta && (plan || credits)) {
+          fallbackMeta = {
+            source: 'session',
+            ...(plan ? { plan } : {}),
+            ...(credits ? { credits } : {}),
+            windows: [],
+            stats: [],
+            updatedAt,
+            hint: 'codex /status',
+          };
+        }
+        continue;
+      }
+      const mergedPlan = plan || fallbackMeta?.plan;
+      const mergedCredits = credits || fallbackMeta?.credits;
       return {
         source: 'session',
-        ...(typeof rl.plan_type === 'string' && rl.plan_type.trim() ? { plan: rl.plan_type.trim() } : {}),
-        ...(credits ? { credits } : {}),
+        ...(mergedPlan ? { plan: mergedPlan } : {}),
+        ...(mergedCredits ? { credits: mergedCredits } : {}),
         windows,
         stats: [],
-        updatedAt: typeof parsed?.timestamp === 'string' ? parsed.timestamp : new Date(item.mtimeMs).toISOString(),
+        updatedAt,
       };
     }
   }
-  return null;
+  return fallbackMeta;
 }
 
 function parseAgyUsageOutput(stdout) {
@@ -1697,23 +1717,26 @@ async function buildSystemPrompt(activeSkills, skillsManager, { compact = false,
     ? 'Use drumaio MCP tools for score edits, approvals and Undo. Paths returned by get_song_media / get_song_media_excerpt stay inside DRUMAIO_DATA_DIR and may be inspected read-only if your CLI has file/media tools; never modify library files outside MCP.'
     : 'Use drumaio tools for all workbench and media access; no filesystem or shell tools are available. The app handles approval and Undo.';
   if (compact) {
-    const skills = Array.isArray(activeSkills) && activeSkills.length ? [`Active skills: ${activeSkills.join(', ')}. Read each with read_skill before you start.`] : [];
+    const skills = Array.isArray(activeSkills) && activeSkills.length
+      ? [`Active skills: ${activeSkills.join(', ')}. Read each with read_skill before you start.`]
+      : [];
     return [
       `You are the built-in AI assistant for Drumaio Studio, a bilingual drum score workbench connected via the drumaio MCP server. ${envLine}`,
-      'Keep rational tuplets exact. Never overwrite tuplet-covered cells with grid hits (use edit_tuplet).',
-      'Skills: read_skill "drum-transcription-method" (whole-song transcription/large review), "drum-groove-arrange" (composing/arranging/fills/simplifying), "drum-notation-articulation" (meters/tuplets/techniques/sticking/dynamics/layout), "arrangement-proofreading" (level 2), "exact-restoration" (level 3), "video-transcription-workflow" (URL jobs/tempo), "workbench-customize" (live UI).',
-      'Do not present a guess as something you saw or heard, and do not discard notes just to clear a finding. Do not add or modify sectionMarks or systemBreaks (or call check_score with applySections:true) unless the user explicitly asks to mark sections or line breaks. State what you inferred and could not verify. Tool calls are not limited.',
+      'Tools: edit_score_notes, edit_score_structure, manage_score_history. Keep rational tuplets exact; never overwrite tuplet-covered cells with grid hits (use op="tuplet").',
+      'Do not present a guess as something you saw or heard, and do not discard notes just to clear a finding. Do not add or modify sectionMarks or systemBreaks unless the user explicitly asks. State what you inferred and could not verify. Tool calls are not limited.',
       ...skills,
     ].join('\n\n');
   }
+  const hasSkills = Array.isArray(activeSkills) && activeSkills.length > 0;
   const sections = [
     'You are the built-in AI assistant for Drumaio Studio, a bilingual drum score workbench connected live via the drumaio MCP server.',
     envLine,
-    'The live tool schemas describe every available action across library management, undoable score editing (edit_cells, edit_tuplet, save_current_song, etc.), playback/practice/kits, skills, and live UI customization (patch_ui_spec). Key indexing conventions: check_score, compare_score_audio, suggest_sticking, get_bar_images, and sectionMarks are 1-based; edit_cells and get_song startBar/endBar slices are 0-based (pass source:"live" on get_song to include unsaved edits).',
-    'Built-in skill routing — call read_skill(...) when a request enters these areas, even if the user did not name a skill:\n- "drum-transcription-method": whole-song transcription or large review (clock, structure, layered checks, timbre cues).\n- "drum-groove-arrange": composing, arranging, fills, section growth, or simplifying parts.\n- "drum-notation-articulation": odd/compound meters, rational tuplets/flams, techniques, sticking, dynamics, layout.\n- "arrangement-proofreading": level 2 proofreading (arrangement & playing reasonableness).\n- "exact-restoration": level 3 proofreading (stroke-by-stroke restoration against audio evidence).\n- "video-transcription-workflow": Bilibili/YouTube downloads via fetch_video_url (omit `name` to auto-resolve the title; poll get_job_status until done=true) and tempo alignment.\n- "workbench-customize": live theme tokens, layout slots, shortcuts, macros, and widgets (get_ui_spec / patch_ui_spec).',
-    'Invariants & evidence: keep rational tuplets exact and never overwrite tuplet-covered cells with grid hits (use edit_tuplet). Do not present a guess as something you saw or heard, and do not discard notes just to clear a finding. Do not add or modify sectionMarks or systemBreaks, and do not pass applySections:true to check_score, unless the user explicitly asks to mark sections or insert line breaks — automatic bar grouping is error-prone and disrupts score display. Check tools mark places to inspect. State what you inferred and what you could not verify.',
-    'Multimodal inspection: get_song_media lists available images, PDF, video, audio, and stems; get_bar_images returns cropped bars; get_pdf_pages renders original PDF pages (legends, repeats, meters, layout); get_song_media_excerpt returns video frames and/or audio clips (stereo high quality by default when includeAudioBase64 is true). When both notation and audio exist, cross-check them and report conflicts.',
-    'There is no limit on tool calls. For long work, save with save_current_song at natural points when the user asked for the result to be kept, and continue until the request is finished.',
+    'The live tool schemas describe your currently enabled actions. Core tools stay minimal and objective (workbench state, score data, raw images/PDF/audio/video, physical spectrogram, edit_score_notes, edit_score_structure, manage_score_history, set_playback, list_skills, read_skill). Key indexing: get_bar_images and sectionMarks are 1-based; edit_score_notes/edit_score_structure barIndex and get_song startBar/endBar are 0-based (pass source:"live" on get_song to include unsaved edits).',
+    'Invariants & evidence: keep rational tuplets exact and never overwrite tuplet-covered cells with grid hits (use edit_score_notes op="tuplet"). Do not present a guess as something you saw or heard, and do not discard notes just to clear a finding. Do not add or modify sectionMarks or systemBreaks unless the user explicitly asks — automatic bar grouping disrupts score display. State what you inferred and what you could not verify.',
+    'Multimodal inspection: get_song_media lists available images, PDF, video, audio, and stems; get_bar_images returns cropped bars; get_pdf_pages renders original PDF pages (legends, repeats, meters, layout); get_song_media_excerpt returns video frames and/or audio clips (stereo high quality by default when includeAudioBase64 is true); get_bar_spectrogram renders the objective STFT energy plot. When both notation and audio exist, cross-check them and report conflicts.',
+    hasSkills
+      ? 'Active skill packs unlock extra heuristic or model-assisted tools; read active skills carefully and treat ML/stem/rule outputs as secondary hints to verify against raw evidence. There is no limit on tool calls.'
+      : 'Running in minimal mode with zero constraint skills enabled: rely on your own multimodal judgment over raw evidence and objective tools. Call list_skills/read_skill only if needed. There is no limit on tool calls.',
   ];
 
   if (skillsManager && typeof skillsManager.readSkill === 'function' && Array.isArray(activeSkills)) {
@@ -1738,11 +1761,11 @@ async function buildSystemPrompt(activeSkills, skillsManager, { compact = false,
   return sections.join('\n\n');
 }
 
-function toOpenAiTools(toolRegistry) {
+function toOpenAiTools(toolRegistry, activeSkills) {
   if (!toolRegistry || typeof toolRegistry.listTools !== 'function') {
     return [];
   }
-  const tools = toolRegistry.listTools();
+  const tools = toolRegistry.listTools(Array.isArray(activeSkills) ? { activeSkills } : undefined);
   if (!Array.isArray(tools)) {
     return [];
   }
@@ -1836,7 +1859,7 @@ function createAgentRuntime({
     }
   };
 
-  async function executeToolCall(runId, tc) {
+  async function executeToolCall(runId, tc, activeSkills) {
     const fnName = tc?.function?.name || tc?.name || '';
     const parsed = parseToolArguments(tc?.function?.arguments);
     const callId = tc?.id ? String(tc.id) : undefined;
@@ -1853,7 +1876,10 @@ function createAgentRuntime({
 
     emit({ runId, type: 'tool-call', ...(callId ? { callId } : {}), tool: fnName, args: parsed.args });
     try {
-      const rawResult = await toolRegistry.callTool(fnName, parsed.args, { source: 'chat-agent' });
+      const rawResult = await toolRegistry.callTool(fnName, parsed.args, {
+        source: 'chat-agent',
+        ...(Array.isArray(activeSkills) ? { activeSkills } : {}),
+      });
       if (rawResult && typeof rawResult === 'object' && rawResult.ok === false) {
         const errMsg = String(rawResult.error || 'Tool execution failed');
         emit({ runId, type: 'tool-result', ...(callId ? { callId } : {}), tool: fnName, ok: false, error: errMsg });
@@ -2028,7 +2054,7 @@ function createAgentRuntime({
     }
 
     const systemPrompt = await buildSystemPrompt(settings.activeSkills, skillsManager, { mode: 'openai-compatible' });
-    const openAiTools = toOpenAiTools(toolRegistry);
+    const openAiTools = toOpenAiTools(toolRegistry, settings.activeSkills);
     const messages = [
       { role: 'system', content: systemPrompt },
       ...sanitizeHistory(history),
@@ -2080,7 +2106,7 @@ function createAgentRuntime({
         if (runState.cancelled || runState.abortController.signal.aborted) {
           throw createAbortError();
         }
-        const toolResult = await executeToolCall(runId, tc);
+        const toolResult = await executeToolCall(runId, tc, settings.activeSkills);
         if (toolResult && toolResult.message && Array.isArray(toolResult.imageBlocks)) {
           messages.push(toolResult.message);
           outcomes.push(toolResult.message.content);

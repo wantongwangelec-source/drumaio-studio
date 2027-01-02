@@ -2,7 +2,7 @@
 name: sound-mix-and-recording
 description: Customize drum kit presets, per-drum sample variants, per-drum volume/color mixing, backing balance, and prepare performance score printing or 1080p dynamic score video recording.
 tags: [sounds, drum-kit, mix, audio, recording, performance]
-recommendedTools: [get_workbench_state, configure_drum_kit, set_playback, manage_stems, edit_score_layout, control_workbench_view]
+recommendedTools: [get_workbench_state, configure_drum_kit, set_playback, manage_stems, edit_score_structure, control_workbench_view]
 ---
 
 # Drum Sound Mixing & Performance Recording
@@ -18,5 +18,5 @@ Use this skill when the user wants to tailor drum tones, balance individual drum
 
 ## Performance Print & 1080p Recording Prep
 1. Balance `drumVolume` and `backingVolume` via `set_playback` (and select `no_drums` stem via `manage_stems` if recording over drumless backing).
-2. Polish score header metadata (`scoreTitle`, `subtitle`, `author`) and `systemBreaks` via `edit_score_layout` so phrases fit cleanly on 6 stave rows at 1920x1080.
+2. Polish score header metadata (`scoreTitle`, `subtitle`, `author`) and `systemBreaks` via `edit_score_structure({ op: "layout" })` so phrases fit cleanly on 6 stave rows at 1920x1080.
 3. Open the Performance modal via `control_workbench_view({ openModal: "performance" })` for PDF printing or dynamic score MP4 recording.

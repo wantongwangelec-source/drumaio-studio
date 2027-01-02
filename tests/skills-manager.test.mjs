@@ -23,6 +23,7 @@ test('listSkills and readSkill load built-in skills and parse YAML frontmatter a
     const ids = list.map((s) => s.id).sort();
     assert.deepEqual(ids, [
       'arrangement-proofreading',
+      'audio-stem-analysis',
       'drum-groove-arrange',
       'drum-notation-articulation',
       'drum-score-review',
@@ -154,5 +155,62 @@ test('built-in skills only recommend tools that exist', () => {
     }
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('skill-catalog covers every tool with zero drift and matches web skillCatalog.ts', () => {
+  const { createToolRegistry } = require('../desktop/tool-registry.cjs');
+  const catalog = require('../desktop/skill-catalog.cjs');
+  const allNames = createToolRegistry({}).listTools().map((t) => t.name);
+  assert.equal(allNames.length, 48);
+  assert.equal(catalog.CORE_TOOL_NAMES.length, 16);
+
+  const coreSet = new Set(catalog.CORE_TOOL_NAMES);
+  const allUnlocked = new Set();
+  for (const meta of Object.values(catalog.SKILL_META)) {
+    for (const t of meta.unlocksTools) allUnlocked.add(t);
+  }
+  assert.deepEqual(allNames.filter((t) => !coreSet.has(t) && !allUnlocked.has(t)), []);
+  assert.deepEqual([...coreSet].filter((t) => !allNames.includes(t)), []);
+  assert.deepEqual([...allUnlocked].filter((t) => !allNames.includes(t)), []);
+
+  // Exact tool counts per tier preset
+  const presetMap = Object.fromEntries(catalog.SKILL_PRESETS.map((p) => [p.id, p.skills]));
+  assert.equal(catalog.resolveAllowedTools(presetMap.minimal, allNames).size, 16);
+  assert.equal(catalog.resolveAllowedTools(presetMap.standard, allNames).size, 23);
+  assert.equal(catalog.resolveAllowedTools(presetMap.full, allNames).size, 32);
+
+  // Unknown skill IDs are ignored and allToolNames filters out nonexistent tools
+  assert.equal(catalog.resolveAllowedTools(['nonexistent-skill'], [...catalog.CORE_TOOL_NAMES, 'ghost']).size, 16);
+  assert.deepEqual(catalog.requiredSkillsForTool('get_bar_spectrogram'), []);
+  assert.ok(catalog.requiredSkillsForTool('manage_stems').includes('audio-stem-analysis'));
+  assert.ok(catalog.requiredSkillsForTool('manage_stems').includes('practice-coach-setup'));
+
+  // Built-in skill directories match SKILL_META keys exactly
+  const dataRoot = makeTempDir();
+  try {
+    const builtinIds = createSkillsManager({ codeRoot: repoRoot, dataRoot })
+      .listSkills()
+      .map((s) => s.id)
+      .sort();
+    assert.deepEqual(builtinIds, Object.keys(catalog.SKILL_META).sort());
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+
+  // Parity check against web/src/workbench/components/agent/skillCatalog.ts
+  const tsSource = readFileSync(join(repoRoot, 'web', 'src', 'workbench', 'components', 'agent', 'skillCatalog.ts'), 'utf8');
+  assert.match(tsSource, new RegExp(`CORE_TOOL_COUNT\\s*=\\s*${catalog.CORE_TOOL_NAMES.length}\\b`));
+  for (const cat of catalog.SKILL_CATEGORIES) {
+    assert.ok(tsSource.includes(`id: "${cat.id}"`), `skillCatalog.ts missing category ${cat.id}`);
+  }
+  for (const [skillId, meta] of Object.entries(catalog.SKILL_META)) {
+    assert.ok(tsSource.includes(`"${skillId}"`), `skillCatalog.ts missing skill ${skillId}`);
+    for (const tool of meta.unlocksTools) {
+      assert.ok(tsSource.includes(`"${tool}"`), `skillCatalog.ts missing tool ${tool} for ${skillId}`);
+    }
+  }
+  for (const preset of catalog.SKILL_PRESETS) {
+    assert.ok(tsSource.includes(`id: "${preset.id}"`), `skillCatalog.ts missing preset ${preset.id}`);
   }
 });

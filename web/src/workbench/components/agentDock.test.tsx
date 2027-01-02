@@ -8,6 +8,7 @@ import type {
   AgentChatEvent,
   AgentPolicyState,
   AgentPublicSettings,
+  CliUsageResult,
   DetectedLocalCli,
   McpStatus,
   SkillRecord,
@@ -395,7 +396,7 @@ describe("AgentDock", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Skills" }));
     expect(await screen.findByText("Drum Score Review")).toBeInTheDocument();
     expect(screen.getByText("Built-in")).toBeInTheDocument();
-    expect(screen.getByText("Custom")).toBeInTheDocument();
+    expect(screen.getAllByText("Custom").length).toBeGreaterThanOrEqual(2);
   });
 
   it("Chat tab: expands config to switch provider, streams messages, and hides starter chips once sent", async () => {
@@ -758,9 +759,9 @@ describe("AgentDock", () => {
     expect(copiedPrompt).toContain("mcp-stdio.cjs");
     expect(copiedPrompt).toContain("http://127.0.0.1:41234/mcp");
     expect(copiedPrompt).toContain("get_workbench_state");
-    expect(copiedPrompt).toContain("edit_cells");
-    expect(copiedPrompt).toContain("edit_bar_bpm");
-    expect(copiedPrompt).toContain("save_current_song");
+    expect(copiedPrompt).toContain("edit_score_notes");
+    expect(copiedPrompt).toContain("edit_score_structure");
+    expect(copiedPrompt).toContain("manage_score_history");
     expect(await screen.findByText(/已复制 Prompt/)).toBeInTheDocument();
 
     // Toggle prompt preview
@@ -1239,25 +1240,233 @@ describe("AgentDock", () => {
     render(<AgentDock lang="zh" bridge={bridge} />);
 
     const composerLeft = document.querySelector(".wb-agent-composer-left") as HTMLElement;
-    const skillsPill = await within(composerLeft).findByTitle("查看已启用技能");
+    const skillsPill = await within(composerLeft).findByRole("button", { name: /技能与工具档位/ });
     const ringBtn = within(composerLeft).getByRole("button", { name: "上下文窗口与余额" });
     expect(
       Boolean(skillsPill.compareDocumentPosition(ringBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
     ).toBe(true);
 
-    // Clicking the ring opens the details & balance popover
+    // Clicking the skills pill opens categorized skills popover with 3 tier presets
+    fireEvent.click(skillsPill);
+    const skillsPopover = await screen.findByRole("dialog", { name: "技能与工具档位" });
+    expect(within(skillsPopover).getByRole("button", { name: /极简/ })).toBeInTheDocument();
+    expect(within(skillsPopover).getByRole("button", { name: /标准/ })).toBeInTheDocument();
+    expect(within(skillsPopover).getByRole("button", { name: /完整/ })).toBeInTheDocument();
+    fireEvent.click(within(skillsPopover).getByRole("button", { name: /极简/ }));
+    await waitFor(() => {
+      expect(bridge.writeAgentSettings).toHaveBeenCalledWith({ activeSkills: [] });
+    });
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    // Clicking the ring opens the details & balance popover and forces fresh local read
     fireEvent.click(ringBtn);
     const popover = await screen.findByRole("dialog", { name: "上下文窗口与订阅余额" });
-    await waitFor(() => expect(bridge.readCliUsage).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(bridge.readCliUsage).toHaveBeenCalledWith({ preset: "codex", command: "", refresh: true }),
+    );
+    expect(popover).toHaveTextContent(/系统与工具/);
     expect(popover).toHaveTextContent(/272k tokens/);
     expect(popover).toHaveTextContent(/plus/i);
     expect(popover).toHaveTextContent(/96%/);
     expect(popover).toHaveTextContent(/19%/);
+    expect(popover).toHaveTextContent(/来自本地会话快照/);
 
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "上下文窗口与订阅余额" })).not.toBeInTheDocument();
     });
+  });
+
+  it("refreshes codex usage on run done, matches default model context window, and explains missing desktop IPC", async () => {
+    const { bridge, emitEvent } = createMockBridge({
+      settings: { provider: "local-cli", cliPreset: "codex", cliModel: "" },
+      detectedClis: [{ id: "codex", available: true, command: "/usr/local/bin/codex" }],
+    });
+    bridge.discoverCliModels = vi.fn(async () => ({
+      preset: "codex",
+      source: "cache" as const,
+      defaultModel: "gpt-6.3-astra",
+      models: [{ id: "gpt-6.3-astra", label: "GPT-6.3-Astra", contextWindow: 272000 }],
+      efforts: [],
+      supportsEffort: false,
+    }));
+    bridge.readCliUsage = vi.fn(async () => ({
+      preset: "codex",
+      source: "session" as const,
+      plan: "plus",
+      windows: [{ label: "5h", usedPercent: 10, remainingPercent: 90, windowMinutes: 300 }],
+      stats: [],
+      updatedAt: "2027-01-02T04:33:29Z",
+    }));
+    render(<AgentDock lang="zh" bridge={bridge} />);
+
+    const ringBtn = await screen.findByRole("button", { name: "上下文窗口与余额" });
+    await waitFor(() => expect(bridge.discoverCliModels).toHaveBeenCalled());
+    // Ring arc renders a visible minimum dash when system+tools > 0
+    const fillCircle = ringBtn.querySelector(".wb-agent-ctx-ring-fill");
+    expect(Number(fillCircle?.getAttribute("stroke-dasharray"))).toBeGreaterThan(
+      Number(fillCircle?.getAttribute("stroke-dashoffset")),
+    );
+
+    // Default model context window (272k) is resolved even when cliModel is blank
+    fireEvent.click(ringBtn);
+    const popover = await screen.findByRole("dialog", { name: "上下文窗口与订阅余额" });
+    expect(popover).toHaveTextContent(/272k tokens/);
+
+    // Finishing an agent run triggers a fresh quota lookup for codex
+    const callsBeforeDone = (bridge.readCliUsage as ReturnType<typeof vi.fn>).mock.calls.length;
+    emitEvent({ runId: "r-done", type: "done" });
+    await waitFor(() =>
+      expect((bridge.readCliUsage as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(callsBeforeDone),
+    );
+
+    // Missing readCliUsage bridge shows desktop IPC message instead of blaming the CLI
+    const noUsageBridge = createMockBridge({
+      settings: { provider: "local-cli", cliPreset: "codex", cliModel: "" },
+      detectedClis: [{ id: "codex", available: true, command: "/usr/local/bin/codex" }],
+    }).bridge;
+    delete noUsageBridge.readCliUsage;
+    const { container } = render(<AgentDock lang="zh" bridge={noUsageBridge} />);
+    const secondRing = within(container).getByRole("button", { name: "上下文窗口与余额" });
+    fireEvent.click(secondRing);
+    expect(await within(container).findByText(/需在桌面应用中读取本地 CLI 配额/)).toBeInTheDocument();
+  });
+
+  it("manages skills popover presets, custom toggle, keyboard dismissal, and quota stale/credits/error states", async () => {
+    const { bridge, emitEvent } = createMockBridge({
+      settings: { provider: "local-cli", cliPreset: "codex", cliModel: "", activeSkills: [] },
+      detectedClis: [
+        { id: "codex", available: true, command: "/usr/local/bin/codex" },
+        { id: "claude", available: true, command: "/usr/local/bin/claude" },
+      ],
+    });
+    let resolveCodex!: (val: CliUsageResult) => void;
+    let callCount = 0;
+    bridge.readCliUsage = vi.fn(async (payload): Promise<CliUsageResult> => {
+      callCount += 1;
+      if (callCount === 1 && payload.preset === "codex") {
+        return new Promise<CliUsageResult>((resolve) => {
+          resolveCodex = resolve;
+        });
+      }
+      if (payload.preset === "claude") {
+        return {
+          preset: "claude",
+          source: "cache" as const,
+          windows: [],
+          stats: [{ label: "Sessions", value: "12" }],
+          hint: "claude /usage",
+        };
+      }
+      return {
+        preset: payload.preset,
+        source: "none" as const,
+        windows: [],
+        stats: [],
+      };
+    });
+
+    const view = render(<AgentDock lang="zh" bridge={bridge} />);
+    const composerLeft = document.querySelector(".wb-agent-composer-left") as HTMLElement;
+    const skillsPill = await within(composerLeft).findByRole("button", { name: /技能与工具档位/ });
+    const ringBtn = within(composerLeft).getByRole("button", { name: "上下文窗口与余额" });
+
+    // 1. Skills popover switches presets, toggles custom skill, closes on Escape / outside, and opens Skills tab
+    fireEvent.click(skillsPill);
+    const sp = await screen.findByRole("dialog", { name: "技能与工具档位" });
+    expect(within(sp).getByText("16 工具")).toBeInTheDocument();
+    fireEvent.click(within(sp).getByRole("button", { name: /完整/ }));
+    await waitFor(() => expect(within(sp).getByText("32 工具")).toBeInTheDocument());
+    fireEvent.click(within(sp).getByRole("button", { name: /标准/ }));
+    await waitFor(() => expect(within(sp).getByText("23 工具")).toBeInTheDocument());
+
+    // System token estimate rises from minimal to full when opening ctxPopover
+    fireEvent.click(ringBtn);
+    expect(screen.queryByRole("dialog", { name: "技能与工具档位" })).not.toBeInTheDocument();
+    const cp = await screen.findByRole("dialog", { name: "上下文窗口与订阅余额" });
+    expect(cp).toHaveTextContent(/系统与工具/);
+    // Opening ctxPopover triggered slow codex lookup
+    await waitFor(() => expect(bridge.readCliUsage).toHaveBeenCalledTimes(1));
+
+    // Closing ctxPopover by clicking outside
+    fireEvent.pointerDown(document.body);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "上下文窗口与订阅余额" })).not.toBeInTheDocument());
+
+    // Toggle individual skill via SkillsTab -> preset label becomes "1 技能"
+    fireEvent.click(skillsPill);
+    const sp2 = await screen.findByRole("dialog", { name: "技能与工具档位" });
+    fireEvent.click(within(sp2).getByRole("button", { name: /极简/ }));
+    await waitFor(() => expect(within(sp2).getByText("16 工具")).toBeInTheDocument());
+    fireEvent.click(within(sp2).getByRole("checkbox", { name: /Drum Score Review/ }));
+    await waitFor(() => expect(skillsPill).toHaveTextContent("1 技能"));
+
+    // Escape closes popover and focuses skills pill
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "技能与工具档位" })).not.toBeInTheDocument());
+    expect(document.activeElement).toBe(skillsPill);
+
+    // Manage button switches to Skills tab with presets and +N unlock badge
+    fireEvent.click(skillsPill);
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "技能与工具档位" })).getByRole("button", { name: "管理技能" }));
+    expect(await screen.findByRole("group", { name: "快速档位预设" })).toBeInTheDocument();
+    expect(screen.getByText("+2")).toBeInTheDocument();
+
+    // 2. Switching preset clears stale state and discards late codex response; claude refreshes on done
+    fireEvent.click(screen.getByRole("tab", { name: "对话 Agent" }));
+    const claudeSettings = { ...(await bridge.readAgentSettings!()), cliPreset: "claude" as const };
+    view.rerender(<AgentDock lang="zh" bridge={bridge} externalSettings={claudeSettings} />);
+    fireEvent.click(await screen.findByRole("button", { name: "上下文窗口与余额" }));
+    const cpClaude = await screen.findByRole("dialog", { name: "上下文窗口与订阅余额" });
+    await waitFor(() => expect(cpClaude).toHaveTextContent("12"));
+    expect(cpClaude).toHaveTextContent(/claude \/usage/);
+
+    // Late codex response MUST be ignored
+    await act(async () => {
+      resolveCodex({
+        preset: "codex",
+        source: "session",
+        plan: "plus",
+        credits: "99.99",
+        windows: [],
+        stats: [],
+        hint: "codex /status",
+      });
+    });
+    expect(cpClaude).not.toHaveTextContent("99.99");
+
+    // Finishing a run on claude refreshes local stats cache
+    const beforeDone = (bridge.readCliUsage as ReturnType<typeof vi.fn>).mock.calls.length;
+    emitEvent({ runId: "r-claude", type: "done" });
+    await waitFor(() =>
+      expect((bridge.readCliUsage as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(beforeDone),
+    );
+
+    // 3. Credits-only codex response shows credits + hint; unsupported custom preset shows fallback copy
+    bridge.readCliUsage = vi.fn(async () => ({
+      preset: "codex",
+      source: "session" as const,
+      plan: "plus",
+      credits: "4.00",
+      windows: [],
+      stats: [],
+      hint: "codex /status",
+    }));
+    const codexSettings = { ...(await bridge.readAgentSettings!()), cliPreset: "codex" as const };
+    view.rerender(<AgentDock lang="zh" bridge={bridge} externalSettings={codexSettings} />);
+    await waitFor(() => expect(cpClaude).toHaveTextContent("4.00"));
+    expect(cpClaude).toHaveTextContent(/codex \/status/);
+    expect(cpClaude).not.toHaveTextContent(/未提供订阅余额查询接口/);
+
+    bridge.readCliUsage = vi.fn(async () => ({
+      preset: "custom",
+      source: "none" as const,
+      windows: [],
+      stats: [],
+    }));
+    const customSettings = { ...(await bridge.readAgentSettings!()), cliPreset: "custom" as const };
+    view.rerender(<AgentDock lang="zh" bridge={bridge} externalSettings={customSettings} />);
+    fireEvent.click(within(cpClaude).getByRole("button", { name: "刷新余额" }));
+    expect(await within(cpClaude).findByText(/当前 CLI 未提供订阅余额查询接口/)).toBeInTheDocument();
   });
 
   it("keeps agy usage lookup manual until the user clicks Query", async () => {

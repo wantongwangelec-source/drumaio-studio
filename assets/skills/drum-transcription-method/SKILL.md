@@ -2,7 +2,7 @@
 name: drum-transcription-method
 description: Staged method for turning a recording, video or OMR/ADT draft into a chart one drummer can play, built on local deterministic checks, targeted listening and minimal undoable edits.
 tags: [transcription, method, playability, structure, sticking, proofreading, arrangement]
-recommendedTools: [get_workbench_state, get_capabilities, get_song, get_song_media, get_bar_images, get_song_media_excerpt, manage_stems, check_score, compare_score_audio, get_bar_spectrogram, analyze_timbre, match_groove, review_layers, suggest_sticking, simplify_score, align_song_tempo, set_playback, configure_practice, edit_cells, copy_bars, edit_tuplet, edit_techniques, edit_sticking, edit_score_layout, save_current_song, undo_editor]
+recommendedTools: [get_workbench_state, get_capabilities, get_song, get_song_media, get_bar_images, get_song_media_excerpt, manage_stems, check_score, compare_score_audio, get_bar_spectrogram, analyze_timbre, match_groove, review_layers, suggest_sticking, simplify_score, align_song_tempo, set_playback, configure_practice, edit_score_notes, edit_score_structure, manage_score_history]
 ---
 
 # Drum Transcription Method
@@ -70,7 +70,7 @@ Apply `applyFixes` only for findings you have verified. Check fills with `sugges
 1. `compare_score_audio()` when stems exist. Review `missing` and `extra` by family. Start with reports where `second` is true and `repeats` is high: a soft stroke missing at the same place in many bars is usually a part the transcriber did not hear. Both listeners use the same separated stem, so confirm by ear or spectrogram. Kick and snare results are strong. Hats are useful hints. Crash, ride and toms are often separated into another stem: the family is then `unreliable` and you should use the spectrogram or the mix. `unclear` strokes are neither confirmed nor wrong.
 2. For disputed bars, get `get_bar_images` or `get_song_media_excerpt({ startBar, endBar, stem })` and decide one bar at a time.
 3. Re-run `check_score()`. No `error` should remain unless the source really is layered. Say which.
-4. `save_current_song()`, then report: what changed by bar, what was inferred, what stays uncertain, and the remaining findings.
+4. `manage_score_history({ action: "save" })`, then report: what changed by bar, what was inferred, what stays uncertain, and the remaining findings.
 
 ## Arranging from a transcription
 - Keep the kick and snare skeleton and the signature figures. Reduce in this order: ghosts, ornaments, fill density, double bass. `simplify_score` previews and applies these reductions.

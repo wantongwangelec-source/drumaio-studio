@@ -110,6 +110,7 @@ function createMcpServer({
   workspaceUI,
   skillsManager,
   getWorkbenchState,
+  getActiveSkills,
   port = 0,
   execPath,
   isPackaged = false,
@@ -176,7 +177,10 @@ function createMcpServer({
         return {};
 
       case 'tools/list': {
-        const list = toolRegistry ? await toolRegistry.listTools() : [];
+        const activeSkills = typeof getActiveSkills === 'function' ? await getActiveSkills() : undefined;
+        const list = toolRegistry
+          ? await toolRegistry.listTools(Array.isArray(activeSkills) ? { activeSkills } : undefined)
+          : [];
         return {
           tools: list.map(({ name, description, inputSchema }) => ({
             name,
@@ -194,7 +198,11 @@ function createMcpServer({
           throw err;
         }
         try {
-          const result = await toolRegistry.callTool(name, params?.arguments || {}, { source: 'mcp' });
+          const activeSkills = typeof getActiveSkills === 'function' ? await getActiveSkills() : undefined;
+          const result = await toolRegistry.callTool(name, params?.arguments || {}, {
+            source: 'mcp',
+            ...(Array.isArray(activeSkills) ? { activeSkills } : {}),
+          });
           if (result && typeof result === 'object' && Array.isArray(result.__mcpContent)) {
             return {
               content: result.__mcpContent,

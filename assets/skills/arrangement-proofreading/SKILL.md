@@ -2,7 +2,7 @@
 name: arrangement-proofreading
 description: Second proofreading level. Judge a drum chart as a drummer and arranger would - groove consistency, section growth, fills, landings and playable limbs - and fix what is musically wrong with evidence.
 tags: [proofreading, arrangement, playability, groove, fills, level-2]
-recommendedTools: [check_score, get_song, compare_score_audio, get_bar_evidence, get_bar_spectrogram, match_groove, suggest_sticking, edit_cells, copy_bars, edit_techniques, edit_score_layout, judge_strokes, save_current_song]
+recommendedTools: [check_score, get_song, compare_score_audio, get_bar_evidence, get_bar_spectrogram, match_groove, suggest_sticking, edit_score_notes, edit_score_structure, judge_strokes, manage_score_history]
 ---
 
 # Level 2: Arrangement Proofreading
@@ -23,4 +23,4 @@ Choose your own order. This one works well:
 - Families listed as `unreliable` have no usable stem. Use structure, `get_bar_spectrogram` on the mix, or leave them.
 
 ## Finish
-`check_score()` without errors, `save_current_song()`, then report by bar range: what changed and why, what was inferred, what you left for level 3.
+`check_score()` without errors, `manage_score_history({ action: "save" })`, then report by bar range: what changed and why, what was inferred, what you left for level 3.

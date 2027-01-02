@@ -11,8 +11,8 @@ Use this skill when the user wants to adjust workbench views/preferences OR live
 
 ## Built-in View & Navigation Controls (`control_workbench_view`)
 - Toggle `showNotation`, `naturalSpacing`, `showSource`, `showDrumLabels`, `sidebarOpen`, `agentDockOpen`.
-- Change `barsPerRow` (`"auto" | "1" | "2" | "3" | "4"`), `cursorStep` (`"sixteenth" | "eighth" | "quarter"`), `themeName`, or `lang`.
-- Jump cursor via `selectCell`, return home via `goHome: true`, or open/close modals (`performance`, `offset`, `practice`, `scoreInfo`, `fullScore`, `draft`, `sounds`, `aiImport`, `aiSettings`, `updates`, `libraryBackup`, `lanReceive`, `lanSend`, `shortcuts`, `null`).
+- Change `barsPerRow` (`"auto" | "1" | "2" | "3" | "4"`), `cursorStep` (`"1" | "2" | "4"`), `themeName`, or `lang`.
+- Jump cursor via `selectCell`, return home via `goHome: true`, or open/close modals (`performance`, `offset`, `practice`, `fullScore`, `aiImport`, `draft`, `sounds`, `aiSettings`, `updates`, `lanReceive`, `lanSend`, `shortcuts`, `scoreCheck`, `null`).
 
 ## AffrescoUI Overlay (`patch_ui_spec`)
 - **L1 Visual Tokens**: `setThemeTokens` (`--bg-color`, `--color-primary`, etc.) and `setDensity` (`default` | `compact` | `spacious`).

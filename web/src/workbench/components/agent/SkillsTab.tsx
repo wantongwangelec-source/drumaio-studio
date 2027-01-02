@@ -3,6 +3,14 @@ import { ChevronDown, ChevronRight, Plus, Trash2 } from "lucide-react";
 import { tPair, type Lang } from "../../i18n";
 import { Badge, Button, Input, TabsContent, Textarea } from "../../ui";
 import type { SkillRecord } from "../../ui-overlay/types";
+import {
+  countUnlockedTools,
+  detectActivePreset,
+  SKILL_CATEGORIES,
+  SKILL_META,
+  SKILL_PRESETS,
+  skillCategoryOf,
+} from "./skillCatalog";
 
 export interface SkillsTabProps {
   lang: Lang;
@@ -19,6 +27,7 @@ export interface SkillsTabProps {
   skillBodyDraft: string;
   onInspectSkill: (skill: SkillRecord) => void;
   onToggleSkillActive: (skillId: string) => void;
+  onApplyPreset?: (skills: string[]) => void;
   onEditSkillInForm: (skill: SkillRecord) => void;
   onDeleteUserSkill: (skillId: string) => void;
   onOpenNewSkillForm: () => void;
@@ -48,6 +57,7 @@ export const SkillsTab: React.FC<SkillsTabProps> = ({
   skillBodyDraft,
   onInspectSkill,
   onToggleSkillActive,
+  onApplyPreset,
   onEditSkillInForm,
   onDeleteUserSkill,
   onOpenNewSkillForm,
@@ -60,69 +70,103 @@ export const SkillsTab: React.FC<SkillsTabProps> = ({
   onFillExample,
   onSaveUserSkill,
   onResetSkillForm,
-}) => (
+}) => {
+  const activePresetId = detectActivePreset(activeSkills);
+  const unlockedCount = countUnlockedTools(activeSkills);
+  const grouped = SKILL_CATEGORIES.map((cat) => ({
+    cat,
+    items: skills.filter((s) => skillCategoryOf(s.id, s.origin) === cat.id),
+  })).filter((g) => g.items.length > 0);
+  return (
   <TabsContent value="skills">
     <div className="wb-agent-section">
-      <p className="wb-note">
-        {tPair(
-          lang,
-          "技能相当于给 AI 的专项工作提示。开启需要的技能即可在对话中生效，内置技能已开箱即用。",
-          "Skills are ready-made instructions for the AI. Toggle them on to apply automatically in Chat.",
-        )}
-      </p>
+      <div className="wb-agent-ctx-head">
+        <p className="wb-note" style={{ margin: 0 }}>
+          {tPair(
+            lang,
+            "仅纯客观数据、频谱与原始音视频默认开放；判断/模型类工具按技能包解锁。",
+            "Only objective data, spectrogram & raw media stay always open; heuristic/ML tools unlock with skills.",
+          )}
+        </p>
+        <Badge>{tPair(lang, `${unlockedCount} 工具`, `${unlockedCount} tools`)}</Badge>
+      </div>
 
-      {skills.length > 0 && (
+      {onApplyPreset && (
+        <div className="wb-skill-presets" role="group" aria-label={tPair(lang, "快速档位预设", "Quick tier presets")}>
+          {SKILL_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              className={`wb-skill-preset-btn${activePresetId === preset.id ? " active" : ""}`}
+              title={tPair(lang, preset.descZh, preset.descEn)}
+              onClick={() => onApplyPreset(preset.skills)}
+            >
+              <strong>{tPair(lang, preset.zh, preset.en)}</strong>
+              <span>{tPair(lang, `${preset.skills.length} 技能`, `${preset.skills.length}`)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {grouped.length > 0 && (
         <div className="wb-skills-list">
-          {skills.map((skill) => {
-            const isActive = activeSkills.includes(skill.id);
-            return (
-              <div key={skill.id} className="wb-skill-item">
-                <div className="wb-toolbar-row">
-                  <Button size="xs" onClick={() => onInspectSkill(skill)}>
-                    {skill.name}
-                  </Button>
-                  <Badge variant={skill.origin === "builtin" ? "ok" : "default"}>
-                    {skill.origin === "builtin"
-                      ? tPair(lang, "内置", "Built-in")
-                      : tPair(lang, "自定义", "Custom")}
-                  </Badge>
-                  {skill.shadowsBuiltin && (
-                    <Badge variant="warn">
-                      {tPair(lang, "覆盖内置", "shadows builtin")}
-                    </Badge>
-                  )}
-                  <Button
-                    size="xs"
-                    variant="toggle"
-                    active={isActive}
-                    onClick={() => onToggleSkillActive(skill.id)}
-                  >
-                    {isActive
-                      ? tPair(lang, "停用", "Deactivate")
-                      : tPair(lang, "启用", "Activate")}
-                  </Button>
-                  {skill.origin === "user" && (
-                    <>
-                      <Button size="xs" onClick={() => onEditSkillInForm(skill)}>
-                        {tPair(lang, "编辑", "Edit")}
+          {grouped.map(({ cat, items }) => (
+            <div key={cat.id} className="wb-skill-cat-group">
+              <div className="wb-skill-cat-title">{tPair(lang, cat.zh, cat.en)}</div>
+              {items.map((skill) => {
+                const isActive = activeSkills.includes(skill.id);
+                const toolDelta = SKILL_META[skill.id]?.unlocksTools.length ?? 0;
+                return (
+                  <div key={skill.id} className="wb-skill-item">
+                    <div className="wb-toolbar-row">
+                      <Button size="xs" onClick={() => onInspectSkill(skill)}>
+                        {skill.name}
                       </Button>
+                      <Badge variant={skill.origin === "builtin" ? "ok" : "default"}>
+                        {skill.origin === "builtin"
+                          ? tPair(lang, "内置", "Built-in")
+                          : tPair(lang, "自定义", "Custom")}
+                      </Badge>
+                      {toolDelta > 0 && <Badge>+{toolDelta}</Badge>}
+                      {skill.shadowsBuiltin && (
+                        <Badge variant="warn">
+                          {tPair(lang, "覆盖内置", "shadows builtin")}
+                        </Badge>
+                      )}
                       <Button
                         size="xs"
-                        variant="danger"
-                        onClick={() => onDeleteUserSkill(skill.id)}
+                        variant="toggle"
+                        active={isActive}
+                        onClick={() => onToggleSkillActive(skill.id)}
                       >
-                        <Trash2 size={11} aria-hidden="true" />
-                        {confirmDeleteSkillId === skill.id
-                          ? tPair(lang, "确认删除", "Confirm delete")
-                          : tPair(lang, "删除", "Delete")}
+                        {isActive
+                          ? tPair(lang, "停用", "Deactivate")
+                          : tPair(lang, "启用", "Activate")}
                       </Button>
-                    </>
-                  )}
-                </div>
-                {skill.description && <p className="wb-note">{skill.description}</p>}
-              </div>
-            );
-          })}
+                      {skill.origin === "user" && (
+                        <>
+                          <Button size="xs" onClick={() => onEditSkillInForm(skill)}>
+                            {tPair(lang, "编辑", "Edit")}
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="danger"
+                            onClick={() => onDeleteUserSkill(skill.id)}
+                          >
+                            <Trash2 size={11} aria-hidden="true" />
+                            {confirmDeleteSkillId === skill.id
+                              ? tPair(lang, "确认删除", "Confirm delete")
+                              : tPair(lang, "删除", "Delete")}
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                    {skill.description && <p className="wb-note">{skill.description}</p>}
+                  </div>
+                );
+              })}
+            </div>
+          ))}
         </div>
       )}
 
@@ -234,4 +278,5 @@ export const SkillsTab: React.FC<SkillsTabProps> = ({
       )}
     </div>
   </TabsContent>
-);
+  );
+};

@@ -61,3 +61,32 @@ def test_write_document_retries_transient_windows_errors(tmp_path, monkeypatch):
     assert attempts == 3
     assert list(tmp_path.glob('.dmo-*')) == []
     assert read_document(path.read_bytes(), require_manifest=True)[0]['pattern']['name'] == 'Retry'
+
+
+def test_read_document_rejects_limits_duplicates_and_config_collision(monkeypatch):
+    from scripts import document as doc_mod
+
+    # config.json collision
+    s1 = io.BytesIO()
+    with zipfile.ZipFile(s1, 'w') as z:
+        z.writestr('pattern.json', '{}')
+        z.writestr('config.json', '{}')
+    with pytest.raises(ValueError, match='ambiguous'):
+        read_document(s1.getvalue())
+
+    # duplicate entry names
+    s2 = io.BytesIO()
+    with zipfile.ZipFile(s2, 'w') as z:
+        z.writestr('pattern.json', '{}')
+        z.writestr('pattern.json', '{}')
+    with pytest.raises(ValueError, match='duplicate'):
+        read_document(s2.getvalue())
+
+    # bounded read overflow
+    s3 = io.BytesIO()
+    with zipfile.ZipFile(s3, 'w') as z:
+        z.writestr('manifest.json', json.dumps(MANIFEST))
+        z.writestr('pattern.json', '{"a": "' + 'x' * 50 + '"}')
+    monkeypatch.setattr(doc_mod, 'MAX_EXPANDED', 10)
+    with pytest.raises(ValueError, match='limits'):
+        read_document(s3.getvalue())

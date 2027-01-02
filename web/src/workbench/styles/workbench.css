@@ -3799,6 +3799,146 @@ button.wb-brand-title:hover:not(:disabled) {
   box-shadow: var(--ui-shadow-popover);
 }
 
+.wb-agent-skills-popover {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(100% + 2px);
+  z-index: var(--z-popover-inline);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(420px, 65vh);
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  background: var(--ui-surface-elevated);
+  box-shadow: var(--ui-shadow-popover);
+}
+
+.wb-skill-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-border-subtle);
+  background: var(--ui-surface-muted);
+}
+
+.wb-skill-preset-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 5px 4px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.25;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.wb-skill-preset-btn strong {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: inherit;
+}
+
+.wb-skill-preset-btn span {
+  font-size: 10px;
+  color: var(--color-text-dim);
+}
+
+.wb-skill-preset-btn:hover {
+  background: var(--ui-surface-hover);
+  color: var(--color-text);
+  border-color: transparent;
+}
+
+.wb-skill-preset-btn.active {
+  background: var(--ui-surface-elevated);
+  border-color: color-mix(in srgb, var(--color-primary) 42%, var(--ui-border-subtle));
+  color: var(--color-primary);
+  box-shadow: var(--ui-shadow-card);
+}
+
+.wb-skill-popover-scroll {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  overflow-y: auto;
+  min-height: 0;
+  padding-right: 2px;
+}
+
+.wb-skill-cat-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+}
+
+.wb-skill-cat-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--color-text-dim);
+  padding: 2px 2px 1px;
+}
+
+.wb-skill-check-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 5px;
+  border-radius: 5px;
+  font-size: 12px;
+  color: var(--color-text);
+  cursor: pointer;
+  min-width: 0;
+}
+
+.wb-skill-check-row:hover {
+  background: var(--ui-surface-hover);
+}
+
+.wb-skill-check-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-skill-check-meta {
+  font-size: 10px;
+  color: var(--color-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-skill-popover-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--ui-border-subtle);
+}
+
+.wb-skill-popover-foot .wb-note {
+  margin: 0;
+  font-size: 10.5px;
+}
+
+.wb-agent-skills-pill.active {
+  background: color-mix(in srgb, var(--color-primary) 12%, var(--ui-surface-elevated));
+  border-color: color-mix(in srgb, var(--color-primary) 42%, transparent);
+  color: var(--color-primary);
+}
+
 .wb-agent-ctx-section {
   display: flex;
   flex-direction: column;

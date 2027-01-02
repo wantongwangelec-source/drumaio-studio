@@ -803,7 +803,7 @@ export async function executeWorkbenchCommand(
             );
           }
           if (!song.grid[song.drums.indexOf(drum)][barIndex * song.cellsPerBar + cell]) {
-            throw new Error(`There is no note at (${barIndex}, ${drum}, ${cell}); add it with edit_cells first`);
+            throw new Error(`There is no note at (${barIndex}, ${drum}, ${cell}); add it with edit_score_notes (op="cells") first`);
           }
         }
         validated.push({ barIndex, drum, cell, technique: tech as DrumTechnique | null });
@@ -879,7 +879,7 @@ export async function executeWorkbenchCommand(
             throw new Error(`Sticking is not allowed on '${drum}'${tech ? ` (${tech})` : ""}`);
           }
           if (state === CELL_OFF && handRaw) {
-            throw new Error(`There is no note at (${barIndex}, ${drum}, ${cell}); add it with edit_cells first`);
+            throw new Error(`There is no note at (${barIndex}, ${drum}, ${cell}); add it with edit_score_notes (op="cells") first`);
           }
           if (handRaw === null || handRaw === undefined || handRaw === "") {
             nextBars[barIndex].sticking = clearBarStickingAt(nextBars[barIndex].sticking, drum, cell);
