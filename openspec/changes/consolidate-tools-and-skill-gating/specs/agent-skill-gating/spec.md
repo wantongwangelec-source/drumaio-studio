@@ -1,11 +1,11 @@
 ## ADDED Requirements
 
-### Requirement: Default to 16 pure objective core tools
-The agent runtime and MCP server SHALL expose 48 total registered tools when unfiltered, and SHALL default `activeSkills` to `[]` (`minimal` preset), exposing only the 16 objective core tools (`get_workbench_state`, `list_songs`, `open_song`, `get_song`, `get_song_media`, `get_bar_images`, `get_pdf_pages`, `get_song_media_excerpt`, `get_bar_spectrogram`, `get_job_status`, `edit_score_notes`, `edit_score_structure`, `manage_score_history`, `set_playback`, `list_skills`, `read_skill`).
+### Requirement: Default to 17 pure objective core tools
+The agent runtime and MCP server SHALL expose 48 total registered tools when unfiltered, and SHALL default `activeSkills` to `[]` (`minimal` preset), exposing only the 17 objective core tools (`get_workbench_state`, `list_songs`, `open_song`, `get_song`, `get_song_media`, `get_bar_images`, `get_pdf_pages`, `get_song_media_excerpt`, `get_bar_spectrogram`, `align_song_tempo`, `get_job_status`, `edit_score_notes`, `edit_score_structure`, `manage_score_history`, `set_playback`, `list_skills`, `read_skill`). `align_song_tempo` uses mix-level beat tracking (without Demucs stems) and evaluates under `read.library` when `apply: false` vs `library.write` when applying changes.
 
-#### Scenario: Minimal mode hides heuristic and ML tools
+#### Scenario: Minimal mode hides heuristic and stem-ML tools while keeping the beat ruler
 - **WHEN** `activeSkills` is `[]`
-- **THEN** `listTools({ activeSkills: [] })` returns exactly those 16 tools and excludes `check_score`, `manage_stems`, `compare_score_audio`, `match_groove`, `align_song_tempo`, and `patch_ui_spec`
+- **THEN** `listTools({ activeSkills: [] })` returns exactly those 17 tools (including `align_song_tempo`) and excludes `check_score`, `manage_stems`, `compare_score_audio`, `match_groove`, and `patch_ui_spec`
 
 #### Scenario: Calling a gated tool without its skill fails loudly
 - **WHEN** `callTool('check_score', {}, { activeSkills: [] })` is invoked directly or over MCP `tools/call`
@@ -37,7 +37,7 @@ The MCP server and OpenAI-compatible chat runtime SHALL evaluate the live `activ
 The Chat composer SHALL always display a skills/tier pill opening a categorized popover with 3 tier presets (`minimal`, `standard`, `full`), `+N` tool unlock counts, live total tool count, and a shortcut to the `Skills` tab, and the frontend catalog SHALL stay identical to `desktop/skill-catalog.cjs`.
 
 #### Scenario: Presets and custom selection labels
-- **WHEN** active skills match `minimal` (`[]`), `standard` (3 skills / 23 tools), or `full` (8 skills / 32 tools)
+- **WHEN** active skills match `minimal` (`[]`), `standard` (3 skills / 24 tools), or `full` (8 skills / 32 tools)
 - **THEN** the pill shows the preset label; selecting an arbitrary subset displays `${count} 技能` (`${count} skill(s)`)
 
 #### Scenario: Popover keyboard and outside dismissal

@@ -1079,8 +1079,9 @@ function createToolRegistry({
     },
     {
       name: 'align_song_tempo',
-      description: 'Analyze backing-track audio downbeats and compute/apply piecewise section tempo (`barBpm`) to eliminate cumulative drift on live/no-click tracks or variable-tempo sections.',
+      description: 'Mix-level beat/downbeat clock ruler (does not require Demucs stems). Analyze backing-track downbeats and compute/apply piecewise section tempo (`barBpm`) to eliminate cumulative drift on live/no-click tracks; pass apply:false for read-only tempo/drift inspection.',
       category: 'library.write',
+      resolveCategory: (args) => (args?.apply === false ? 'read.library' : 'library.write'),
       inputSchema: {
         type: 'object',
         properties: {

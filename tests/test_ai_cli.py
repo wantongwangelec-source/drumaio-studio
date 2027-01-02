@@ -58,14 +58,15 @@ def test_resolve_cli_executable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert ai_cli.resolve_cli_executable(str(exe)) == str(exe)
     assert ai_cli.resolve_cli_executable(str(tmp_path / 'missing')) == ''
 
-    # POSIX lookup in PATH dir
-    bin_dir = tmp_path / 'bin'
-    bin_dir.mkdir()
-    tool = bin_dir / 'codex'
-    tool.write_text('#!/bin/sh\n', encoding='utf-8')
-    tool.chmod(0o755)
-    monkeypatch.setattr(ai_cli, '_read_login_shell_path', lambda *a, **k: '')
-    assert ai_cli.resolve_cli_executable('codex', platform='linux', env={'PATH': str(bin_dir)}, home_dir=tmp_path) == str(tool)
+    # POSIX lookup in PATH dir (skip on Windows where tmp_path contains "C:" which splits on ":")
+    if sys.platform != 'win32':
+        bin_dir = tmp_path / 'bin'
+        bin_dir.mkdir()
+        tool = bin_dir / 'codex'
+        tool.write_text('#!/bin/sh\n', encoding='utf-8')
+        tool.chmod(0o755)
+        monkeypatch.setattr(ai_cli, '_read_login_shell_path', lambda *a, **k: '')
+        assert ai_cli.resolve_cli_executable('codex', platform='linux', env={'PATH': str(bin_dir)}, home_dir=tmp_path) == str(tool)
 
     # Windows extension resolution prefers .cmd/.exe
     wdir = tmp_path / 'wbin'

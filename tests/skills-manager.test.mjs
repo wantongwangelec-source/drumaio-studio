@@ -163,7 +163,7 @@ test('skill-catalog covers every tool with zero drift and matches web skillCatal
   const catalog = require('../desktop/skill-catalog.cjs');
   const allNames = createToolRegistry({}).listTools().map((t) => t.name);
   assert.equal(allNames.length, 48);
-  assert.equal(catalog.CORE_TOOL_NAMES.length, 16);
+  assert.equal(catalog.CORE_TOOL_NAMES.length, 17);
 
   const coreSet = new Set(catalog.CORE_TOOL_NAMES);
   const allUnlocked = new Set();
@@ -176,13 +176,14 @@ test('skill-catalog covers every tool with zero drift and matches web skillCatal
 
   // Exact tool counts per tier preset
   const presetMap = Object.fromEntries(catalog.SKILL_PRESETS.map((p) => [p.id, p.skills]));
-  assert.equal(catalog.resolveAllowedTools(presetMap.minimal, allNames).size, 16);
-  assert.equal(catalog.resolveAllowedTools(presetMap.standard, allNames).size, 23);
+  assert.equal(catalog.resolveAllowedTools(presetMap.minimal, allNames).size, 17);
+  assert.equal(catalog.resolveAllowedTools(presetMap.standard, allNames).size, 24);
   assert.equal(catalog.resolveAllowedTools(presetMap.full, allNames).size, 32);
 
   // Unknown skill IDs are ignored and allToolNames filters out nonexistent tools
-  assert.equal(catalog.resolveAllowedTools(['nonexistent-skill'], [...catalog.CORE_TOOL_NAMES, 'ghost']).size, 16);
+  assert.equal(catalog.resolveAllowedTools(['nonexistent-skill'], [...catalog.CORE_TOOL_NAMES, 'ghost']).size, 17);
   assert.deepEqual(catalog.requiredSkillsForTool('get_bar_spectrogram'), []);
+  assert.deepEqual(catalog.requiredSkillsForTool('align_song_tempo'), []);
   assert.ok(catalog.requiredSkillsForTool('manage_stems').includes('audio-stem-analysis'));
   assert.ok(catalog.requiredSkillsForTool('manage_stems').includes('practice-coach-setup'));
 

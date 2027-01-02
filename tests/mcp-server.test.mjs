@@ -1249,11 +1249,15 @@ test('tool schemas describe what the workbench does', () => {
 });
 
 test('listTools and callTool enforce skill gating for non-objective tools', async () => {
-  const h = createHarness();
+  const seenCats = [];
+  const h = createHarness({
+    policy: { evaluate: ({ category }) => { seenCats.push(category); return { decision: 'allow' }; }, recordAudit() {} },
+  });
   const minimal = h.registry.listTools({ activeSkills: [] }).map((t) => t.name);
-  assert.equal(minimal.length, 16);
+  assert.equal(minimal.length, 17);
   assert.ok(minimal.includes('get_bar_spectrogram'));
   assert.ok(minimal.includes('get_song_media_excerpt'));
+  assert.ok(minimal.includes('align_song_tempo'));
   assert.ok(minimal.includes('edit_score_notes'));
   assert.ok(minimal.includes('edit_score_structure'));
   assert.ok(minimal.includes('manage_score_history'));
@@ -1262,6 +1266,10 @@ test('listTools and callTool enforce skill gating for non-objective tools', asyn
   assert.ok(!minimal.includes('compare_score_audio'));
   assert.ok(!minimal.includes('match_groove'));
   assert.ok(!minimal.includes('patch_ui_spec'));
+
+  await h.registry.callTool('align_song_tempo', { name: 'Demo', apply: false }, { activeSkills: [] });
+  await h.registry.callTool('align_song_tempo', { name: 'Demo', apply: true }, { activeSkills: [] });
+  assert.deepEqual(seenCats, ['read.library', 'library.write']);
 
   await assert.rejects(
     () => h.registry.callTool('check_score', {}, { activeSkills: [] }),
@@ -1293,7 +1301,7 @@ test('MCP server applies dynamic getActiveSkills filtering on tools/list and too
       token: status.token,
       body: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
     });
-    assert.equal(listRes1.json.result.tools.length, 16);
+    assert.equal(listRes1.json.result.tools.length, 17);
 
     const deniedCall = await sendHttp({
       port,

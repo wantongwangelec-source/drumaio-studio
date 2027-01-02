@@ -21,7 +21,7 @@ export interface SkillPresetDef {
   skills: string[];
 }
 
-export const CORE_TOOL_COUNT = 16;
+export const CORE_TOOL_COUNT = 17;
 
 export const SKILL_CATEGORIES: SkillCategoryDef[] = [
   { id: "review", zh: "审校与扒谱方法", en: "Review & Transcription" },
@@ -57,12 +57,11 @@ export const SKILL_META: Record<string, { category: SkillCategoryId; unlocksTool
       "get_bar_evidence",
       "judge_strokes",
       "analyze_timbre",
-      "align_song_tempo",
     ],
   },
   "video-transcription-workflow": {
     category: "audio-models",
-    unlocksTools: ["get_capabilities", "fetch_video_url", "process_video", "align_song_tempo"],
+    unlocksTools: ["get_capabilities", "fetch_video_url", "process_video"],
   },
   "drum-groove-arrange": {
     category: "notation-arrange",

@@ -14,6 +14,7 @@ const CORE_TOOL_NAMES = Object.freeze([
   'get_pdf_pages',
   'get_song_media_excerpt',
   'get_bar_spectrogram',
+  'align_song_tempo',
   'get_job_status',
   'edit_score_notes',
   'edit_score_structure',
@@ -62,12 +63,11 @@ const SKILL_META = Object.freeze({
       'get_bar_evidence',
       'judge_strokes',
       'analyze_timbre',
-      'align_song_tempo',
     ]),
   }),
   'video-transcription-workflow': Object.freeze({
     category: 'audio-models',
-    unlocksTools: Object.freeze(['get_capabilities', 'fetch_video_url', 'process_video', 'align_song_tempo']),
+    unlocksTools: Object.freeze(['get_capabilities', 'fetch_video_url', 'process_video']),
   }),
   'drum-groove-arrange': Object.freeze({
     category: 'notation-arrange',

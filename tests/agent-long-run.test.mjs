@@ -156,6 +156,8 @@ test('buildSystemPrompt stays concise in minimal mode and appends active skills 
     assert.match(prompt, /edit_score_notes/);
     assert.match(prompt, /edit_score_structure/);
     assert.match(prompt, /manage_score_history/);
+    assert.match(prompt, /align_song_tempo/);
+    assert.match(prompt, /millisecond|timestamps/i);
     assert.doesNotMatch(prompt, /drum-transcription-method/);
   }
   const activePrompt = await buildSystemPrompt(

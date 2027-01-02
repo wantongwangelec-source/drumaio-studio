@@ -1374,11 +1374,11 @@ describe("AgentDock", () => {
     // 1. Skills popover switches presets, toggles custom skill, closes on Escape / outside, and opens Skills tab
     fireEvent.click(skillsPill);
     const sp = await screen.findByRole("dialog", { name: "技能与工具档位" });
-    expect(within(sp).getByText("16 工具")).toBeInTheDocument();
+    expect(within(sp).getByText("17 工具")).toBeInTheDocument();
     fireEvent.click(within(sp).getByRole("button", { name: /完整/ }));
     await waitFor(() => expect(within(sp).getByText("32 工具")).toBeInTheDocument());
     fireEvent.click(within(sp).getByRole("button", { name: /标准/ }));
-    await waitFor(() => expect(within(sp).getByText("23 工具")).toBeInTheDocument());
+    await waitFor(() => expect(within(sp).getByText("24 工具")).toBeInTheDocument());
 
     // System token estimate rises from minimal to full when opening ctxPopover
     fireEvent.click(ringBtn);
@@ -1396,7 +1396,7 @@ describe("AgentDock", () => {
     fireEvent.click(skillsPill);
     const sp2 = await screen.findByRole("dialog", { name: "技能与工具档位" });
     fireEvent.click(within(sp2).getByRole("button", { name: /极简/ }));
-    await waitFor(() => expect(within(sp2).getByText("16 工具")).toBeInTheDocument());
+    await waitFor(() => expect(within(sp2).getByText("17 工具")).toBeInTheDocument());
     fireEvent.click(within(sp2).getByRole("checkbox", { name: /Drum Score Review/ }));
     await waitFor(() => expect(skillsPill).toHaveTextContent("1 技能"));
 
