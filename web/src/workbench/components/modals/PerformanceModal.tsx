@@ -161,7 +161,7 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
   );
 
   return <ModalDialog open wide hideCloseButton className="wb-performance-modal" backdropClassName="wb-performance-backdrop" bodyClassName="wb-performance-body"
-    onOpenChange={(open) => { if (!open) onClose(); }} closeLabel={tPair(lang, "返回", "Back")}
+    onOpenChange={(open) => { if (!open && !recording) handleBack(); }} closeLabel={tPair(lang, "返回", "Back")}
     title={<span className="wb-sr-only">{`${tr(lang, "performancePrint")} — ${song.scoreTitle || song.name}`}</span>}
     headerExtra={<>
       <Button size="sm" variant="ghost" className="wb-performance-back" onClick={handleBack} aria-label={tPair(lang, "返回", "Back")}>
@@ -180,13 +180,13 @@ export function PerformanceModal({ lang, song, naturalSpacing = false, cursorSte
 
       <div className="wb-toolbar-group wb-performance-style-group" role="group" aria-label={tPair(lang, "鼓谱绘制风格", "Score drawing style")}>
         <Button id="perfAutoLayoutBtn" size="sm" variant="toggle" active={autoLayout} aria-pressed={autoLayout} disabled={recording}
-          title={tPair(lang, "自动调节音符间距与小节宽度（不严格按 16 分均分）", "Automatically adapt note spacing and measure widths")}
+          title={tPair(lang, "按音符密度自然调节音符间距与小节宽度（不严格按 16 分均分）", "Automatically adapt note spacing and bar widths optically")}
           onClick={() => { setAutoLayout(!autoLayout); localStorage.setItem("studio.scoreAutoLayout", autoLayout ? "0" : "1"); }}>
-          <span>{tPair(lang, "自动布局", "Auto layout")}</span>
+          <span>{tPair(lang, "自然间距", "Natural Spacing")}</span>
         </Button>
         <Button size="sm" variant="toggle" active={autoLayout ? true : wideThirtySeconds} aria-pressed={autoLayout ? true : wideThirtySeconds} disabled={recording || autoLayout}
           title={autoLayout
-            ? tPair(lang, "已由自动布局接管小节宽度", "Managed automatically by Auto layout")
+            ? tPair(lang, "已由自然间距接管小节宽度", "Managed automatically by Natural Spacing")
             : tPair(lang, "为包含 32 分音符的小节加倍宽度", "Double width for bars containing 32nd notes")}
           onClick={() => { setWideThirtySeconds(!wideThirtySeconds); localStorage.setItem("studio.wide32nd", wideThirtySeconds ? "0" : "1"); }}>
           <span>{tPair(lang, "32 分加宽", "Wide 32nd-note bars")}</span>

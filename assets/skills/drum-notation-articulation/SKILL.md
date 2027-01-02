@@ -29,7 +29,7 @@ Use this skill when engraving detailed drum sheet music, rudiment exercises, or 
    - `suggest_sticking({ startBar, endBar })` works out a playable assignment. Print sticking for fills and rudiments, not for every groove bar.
 5. **Dynamics & Layout (`edit_dynamics`, `edit_score_layout`)**:
    - Add `crescendo` / `diminuendo` hairpins across bar/cell spans (full-kit or row-scoped).
-   - Mark sections with `sectionMarks` (1-based bars, e.g. `{ "1": "Intro", "9": "A" }`) and start each on a new line with `systemBreaks` (1-based bars that open a system).
+   - Write `sectionMarks` (1-based bars, e.g. `{ "1": "Intro", "9": "A" }`) or `systemBreaks` (1-based bars that open a system) **only** when the user explicitly asks for rehearsal marks or line breaks. Do not apply automatic section splits during transcription or proofreading.
    - Aim for four bars per line. Set `scoreTitle`, `subtitle`, `author`, and `sourceTempo`.
 
 ## Readability check

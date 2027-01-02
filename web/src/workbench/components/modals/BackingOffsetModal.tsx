@@ -18,7 +18,7 @@ import {
   type DrumStemId,
 } from "../../audio/waveform";
 import { tPair, type Lang } from "../../i18n";
-import { Button, Input, ModalDialog, UiTooltip } from "../../ui";
+import { Button, Input, ModalDialog, Switch, UiTooltip } from "../../ui";
 import { WheelSelect } from "../WheelSelect";
 
 type OffsetWaveformView = "all-drums" | "mix" | "drums" | DrumStemId;
@@ -202,7 +202,7 @@ export function BackingOffsetModal({
       return "mix";
     }
     return "mix";
-  }, [audio, binsPerSec, decodedEnvelopes, hasDrumsStem, hasPerDrumStems, selectedView, sourceWindowStart, span, startTime, viewOptions]);
+  }, [audio, binsPerSec, decodedEnvelopes, hasDrumsStem, hasPerDrumStems, selectedView, sourceWindowStart, span, viewOptions]);
 
   const lanes = useMemo(() => {
     const cols = WAVE_WIDTH / 2;
@@ -344,24 +344,41 @@ export function BackingOffsetModal({
     });
   };
 
+  const pollAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    pollAbortRef.current?.abort();
+  }, []);
+
   const handleSeparateStems = async () => {
     if (separating) return;
+    pollAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    pollAbortRef.current = ctrl;
     setSeparating(true);
     setSeparateMsg(label("正在分离分鼓件…", "Separating drum stems…"));
     try {
       if (onSeparateStems) {
         await onSeparateStems();
+        if (ctrl.signal.aborted) return;
         const refreshed = await fetchStems();
-        if (refreshed) setStemData(refreshed);
-        setSeparateMsg("");
+        if (!ctrl.signal.aborted && refreshed) setStemData(refreshed);
+        if (!ctrl.signal.aborted) setSeparateMsg("");
         return;
       }
       await studioApi.separateStems(song.name);
       for (let i = 0; i < 180; i++) {
-        await new Promise((r) => window.setTimeout(r, 1500));
-        const res = await fetch(`/api/status?name=${encodeURIComponent(song.name)}`);
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(resolve, 1500);
+          ctrl.signal.addEventListener("abort", () => {
+            window.clearTimeout(timer);
+            resolve();
+          }, { once: true });
+        });
+        if (ctrl.signal.aborted) return;
+        const res = await fetch(`/api/status?name=${encodeURIComponent(song.name)}`, { signal: ctrl.signal });
         if (!res.ok) continue;
         const job = await res.json().catch(() => ({}));
+        if (ctrl.signal.aborted) return;
         if (job.error) {
           setSeparateMsg(String(job.error));
           return;
@@ -372,12 +389,15 @@ export function BackingOffsetModal({
         if ((job.pct ?? 0) >= 100) break;
       }
       const refreshed = await fetchStems();
-      if (refreshed) setStemData(refreshed);
-      setSeparateMsg("");
+      if (!ctrl.signal.aborted && refreshed) setStemData(refreshed);
+      if (!ctrl.signal.aborted) setSeparateMsg("");
     } catch (err) {
-      setSeparateMsg(err instanceof Error ? err.message : String(err));
+      if (!ctrl.signal.aborted) {
+        setSeparateMsg(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setSeparating(false);
+      if (pollAbortRef.current === ctrl) pollAbortRef.current = null;
+      if (!ctrl.signal.aborted) setSeparating(false);
     }
   };
 
@@ -392,9 +412,12 @@ export function BackingOffsetModal({
       closeLabel={label("关闭", "Close")}
       onOpenChange={(open) => { if (!open) onClose(); }}
       footer={
-        <Button variant="primary" disabled={!isValid} onClick={() => { onApply(value, tempo); onClose(); }}>
-          {label("应用", "Apply")}
-        </Button>
+        <>
+          <Button onClick={onClose}>{label("取消", "Cancel")}</Button>
+          <Button variant="primary" disabled={!isValid} onClick={() => { onApply(value, tempo); onClose(); }}>
+            {label("应用", "Apply")}
+          </Button>
+        </>
       }
     >
       <div className="wb-practice-form">
@@ -504,7 +527,7 @@ export function BackingOffsetModal({
 
         <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
           <label className="wb-form-check">
-            <input type="checkbox" checked={separateTempo} onChange={(e) => setSeparateTempo(e.target.checked)} />
+            <Switch checked={separateTempo} onCheckedChange={setSeparateTempo} ariaLabel={label("单独设置伴奏原始速度", "Separate backing track tempo")} />
             {label("单独设置伴奏原始速度", "Set backing source tempo")}
           </label>
           <UiTooltip

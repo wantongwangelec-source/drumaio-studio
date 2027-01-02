@@ -497,22 +497,29 @@ export function DraftModal({
                         <span>{label("正在渲染鼓谱预览…", "Rendering drum score preview…")}</span>
                       </div>
                     ) : previewSong ? (
-                      <VexFlowStave
-                        barGrid={previewSong.grid}
-                        drums={previewSong.drums}
-                        timeSignature={previewSong.meter}
-                        tuplets={previewSong.bars[0]?.tuplets}
-                        cellTechniques={previewSong.bars[0]?.cellTechniques}
-                        sticking={previewSong.bars[0]?.sticking}
-                        dynamics={previewDynamics}
-                        cellsPerBar={previewSong.cellsPerBar}
-                        cursorCell={isPlayingCurrent ? previewCursorCell : null}
-                        width={760}
-                        height={146}
-                        showClef
-                        showTimeSignature
-                        spacingMode="natural"
-                      />
+                      <>
+                        {rhythm.bars > 1 && (
+                          <div className="wb-note" style={{ marginBottom: 4 }}>
+                            {label("第 1 小节预览", "Bar 1 preview")}
+                          </div>
+                        )}
+                        <VexFlowStave
+                          barGrid={previewSong.grid.map((row) => row.slice(0, previewSong.cellsPerBar))}
+                          drums={previewSong.drums}
+                          timeSignature={previewSong.meter}
+                          tuplets={previewSong.bars[0]?.tuplets}
+                          cellTechniques={previewSong.bars[0]?.cellTechniques}
+                          sticking={previewSong.bars[0]?.sticking}
+                          dynamics={previewDynamics}
+                          cellsPerBar={previewSong.cellsPerBar}
+                          cursorCell={isPlayingCurrent ? previewCursorCell : null}
+                          width={760}
+                          height={146}
+                          showClef
+                          showTimeSignature
+                          spacingMode="natural"
+                        />
+                      </>
                     ) : null}
                   </div>
                 </div>

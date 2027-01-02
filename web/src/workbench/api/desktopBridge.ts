@@ -55,6 +55,8 @@ export function isValidVideoImportMode(value: unknown): value is VideoImportMode
   );
 }
 
+import { isGhostNoteStyle, type GhostNoteStyle } from "../../drummer-shared/utils/vexflowRenderer";
+
 export type BarsPerRowPreference = "auto" | "1" | "2" | "3" | "4";
 
 export type CursorStepPreference = CursorStepMode;
@@ -67,6 +69,7 @@ export interface DesktopPreferences {
   showDrumLabels?: boolean;
   barsPerRow?: BarsPerRowPreference;
   cursorStep?: CursorStepPreference;
+  ghostNoteStyle?: GhostNoteStyle;
   drumMix?: DrumMixMap;
   onboardingCompleted?: boolean;
   pdfImportMode?: PdfImportMode;
@@ -215,6 +218,7 @@ export interface DrumaioDesktopAPI {
   }) => Promise<{ runId: string; text?: string }>;
   cancelAgentRun?: (runId: string) => Promise<boolean>;
   onAgentEvent?: (cb: (event: AgentChatEvent) => void) => () => void;
+  showNotification?: (payload: { title: string; body: string }) => Promise<boolean>;
 
   // Workbench Command Bus & Approval
   onWorkbenchCommand?: (cb: (cmd: WorkbenchCommand) => void) => () => void;
@@ -251,6 +255,7 @@ export async function loadInitialPreferences(): Promise<{
   showDrumLabels: boolean;
   barsPerRow: BarsPerRowPreference;
   cursorStep: CursorStepPreference;
+  ghostNoteStyle: GhostNoteStyle;
   drumMix: DrumMixMap;
   onboardingCompleted: boolean;
   pdfImportMode: PdfImportMode;
@@ -264,6 +269,7 @@ export async function loadInitialPreferences(): Promise<{
   let showDrumLabels: boolean | undefined;
   let barsPerRow: BarsPerRowPreference | undefined;
   let cursorStep: CursorStepPreference | undefined;
+  let ghostNoteStyle: GhostNoteStyle | undefined;
   let drumMix: DrumMixMap | undefined;
   let onboardingCompleted: boolean | undefined;
   let pdfImportMode: PdfImportMode | undefined;
@@ -365,6 +371,12 @@ export async function loadInitialPreferences(): Promise<{
       cursorStep = savedStep;
     }
   }
+  if (!ghostNoteStyle && typeof localStorage !== "undefined") {
+    const savedGhost = localStorage.getItem("drumaio.ghostNoteStyle");
+    if (isGhostNoteStyle(savedGhost)) {
+      ghostNoteStyle = savedGhost;
+    }
+  }
   if (!drumMix && typeof localStorage !== "undefined") {
     try {
       const savedMix = localStorage.getItem("drumaio.drumMix");
@@ -397,6 +409,7 @@ export async function loadInitialPreferences(): Promise<{
     showDrumLabels: Boolean(showDrumLabels),
     barsPerRow: barsPerRow || "auto",
     cursorStep: cursorStep || "sixteenth",
+    ghostNoteStyle: ghostNoteStyle || "small",
     drumMix: drumMix || {},
     onboardingCompleted: Boolean(onboardingCompleted),
     pdfImportMode: pdfImportMode || "ask",
@@ -422,6 +435,9 @@ export function persistDesktopPreferences(prefs: DesktopPreferences): void {
     }
     if (prefs.cursorStep) {
       localStorage.setItem("drumaio.cursorStep", prefs.cursorStep);
+    }
+    if (prefs.ghostNoteStyle && isGhostNoteStyle(prefs.ghostNoteStyle)) {
+      localStorage.setItem("drumaio.ghostNoteStyle", prefs.ghostNoteStyle);
     }
     if (prefs.drumMix) {
       const cleanMix = sanitizeDrumMix(prefs.drumMix);

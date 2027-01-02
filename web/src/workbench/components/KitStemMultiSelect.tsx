@@ -111,7 +111,7 @@ export const KitStemMultiSelect: React.FC<KitStemMultiSelectProps> = ({
         <span className="wb-btn-label">
           {activeCount > 0
             ? tPair(lang, `分轨 (${activeCount})`, `Stems (${activeCount})`)
-            : tPair(lang, "分轨多选", "Stems")}
+            : tPair(lang, "分轨多选", "Filter stems")}
         </span>
         <ChevronDown size={11} aria-hidden="true" />
       </Button>

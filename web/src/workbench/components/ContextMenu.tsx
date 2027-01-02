@@ -72,8 +72,13 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, items, onClose }
       setPos(computeMenuPos(x, y, rect.width, rect.height, viewportW, viewportH, 8));
     };
     reposition();
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    menuRef.current?.focus();
     window.addEventListener("resize", reposition);
-    return () => window.removeEventListener("resize", reposition);
+    return () => {
+      window.removeEventListener("resize", reposition);
+      opener?.focus?.();
+    };
   }, [x, y, items]);
 
   useEffect(() => {
@@ -93,6 +98,10 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, items, onClose }
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        onClose();
+        return;
+      }
+      if (e.key === "Tab") {
         onClose();
         return;
       }
@@ -149,6 +158,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, items, onClose }
       ref={menuRef}
       className="wb-context-menu"
       role="menu"
+      tabIndex={-1}
       style={{ left: pos.left, top: pos.top }}
       onContextMenu={(e) => e.preventDefault()}
     >
@@ -159,9 +169,9 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, items, onClose }
           <button
             key={item.id}
             type="button"
-            role="menuitem"
+            role={item.checked !== undefined ? "menuitemcheckbox" : "menuitem"}
             disabled={item.disabled}
-            aria-checked={item.checked}
+            aria-checked={item.checked !== undefined ? Boolean(item.checked) : undefined}
             className={[
               "wb-context-item",
               activeIdx === idx ? "active" : "",

@@ -63,6 +63,8 @@ export interface PracticeOptions {
   requireBacking?: boolean;
   /** While auditioning one bar, repeat only `[first cell, length]` of it. */
   loopCells?: [number, number];
+  /** Play the audition bar or loop range once, then stop instead of repeating. */
+  playOnce?: boolean;
   /** Compare by ear: hear only the recording, or only the written part. */
   only?: "recording" | "score";
   beforeStart?: () => void;
@@ -1142,6 +1144,11 @@ export class WorkbenchAudioEngine {
       if (ends) {
         const [bStart, bEnd] = ends;
         if (gridSec >= bEnd) {
+          if (practice.playOnce) {
+            this.stop();
+            practice.onEnd?.();
+            return;
+          }
           loopPass++;
           const ladder = auditionBar === null && practice.speedLadder;
           if (ladder && loopPass % ladder.every === 0 && this.rate < ladder.target) {

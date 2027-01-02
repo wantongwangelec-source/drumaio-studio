@@ -1,22 +1,23 @@
-import { memo, useLayoutEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { collectBarNoteOnsets, snapCursorCell, type CursorStepMode } from "../../../drummer-shared/utils/cursor";
 import { sixteenthSteps } from "../../../drummer-shared/domain/meter";
 import { renderScoreLegend, renderScoreSystem, SCORE_SYSTEM_INSET, type BarNotationMetrics, type ScoreLegendEntry, type ScoreMeasure } from "../../../drummer-shared/utils/vexflowRenderer";
 import type { SongPayload } from "../../api/client";
 import { SCORE_LEGEND_HEIGHT, SCORE_LEGEND_WIDTH } from "../../utils/scoreLegend";
 import { scoreCursorX, SCORE_SYSTEM_HEIGHT, SCORE_SYSTEM_WIDTH } from "../../utils/scoreSystems";
-import { tPair, type Lang } from "../../i18n";
+import { tPair, tr, type Lang } from "../../i18n";
 
 export interface ScorePosition { bar: number; cell: number }
 export type ScoreMetadataField = "scoreTitle" | "subtitle" | "author";
 
-function ScoreMetadataInput({ name, field, value, onChange }: {
+function ScoreMetadataInput({ name, field, value, placeholder, onChange }: {
   name: string;
   field: ScoreMetadataField;
   value: string;
+  placeholder?: string;
   onChange: (field: ScoreMetadataField, value: string) => void;
 }) {
-  return <input className="wb-score-metadata-input" aria-label={name} defaultValue={value} key={value}
+  return <input className="wb-score-metadata-input" aria-label={name} placeholder={placeholder} title={name} defaultValue={value} key={value}
     onBlur={(event) => {
       const next = event.currentTarget.value.trim();
       if (next !== value) onChange(field, next);
@@ -33,9 +34,15 @@ export function PerformanceScoreHeader({ song, legend, lang, onMetadataChange }:
   onMetadataChange?: (field: ScoreMetadataField, value: string) => void;
 }) {
   const legendHost = useRef<HTMLDivElement>(null);
+  const [ghostRev, setGhostRev] = useState(0);
+  useEffect(() => {
+    const onChange = () => setGhostRev((n) => n + 1);
+    window.addEventListener("drumaio:ghost-style-change", onChange);
+    return () => window.removeEventListener("drumaio:ghost-style-change", onChange);
+  }, []);
   useLayoutEffect(() => {
     if (legendHost.current) renderScoreLegend(legendHost.current, legend, SCORE_LEGEND_WIDTH, SCORE_LEGEND_HEIGHT);
-  }, [legend]);
+  }, [legend, ghostRev]);
   const title = song.scoreTitle || song.name;
   const hasCustomAuthor = Boolean(song.author && song.author.trim() && song.author.trim() !== "Drumaio");
   const authorInSubtitle = !song.subtitle && hasCustomAuthor;
@@ -44,15 +51,15 @@ export function PerformanceScoreHeader({ song, legend, lang, onMetadataChange }:
   const rightCornerAuthor = authorInSubtitle ? "Drumaio" : (song.author || "Drumaio");
   return <header className="wb-score-header">
     <h1>{onMetadataChange
-      ? <ScoreMetadataInput name={tPair(lang, "谱面标题", "Score title")} field="scoreTitle" value={title} onChange={onMetadataChange} />
+      ? <ScoreMetadataInput name={tPair(lang, "谱面标题", "Score title")} placeholder={tPair(lang, "添加谱面标题", "Add score title")} field="scoreTitle" value={title} onChange={onMetadataChange} />
       : title}</h1>
     <p className="wb-score-subtitle">{onMetadataChange
-      ? <ScoreMetadataInput name={authorInSubtitle ? tPair(lang, "作者", "Author") : tPair(lang, "副标题", "Subtitle")} field={subtitleField} value={subtitleText} onChange={onMetadataChange} />
+      ? <ScoreMetadataInput name={authorInSubtitle ? tPair(lang, "作者", "Author") : tPair(lang, "副标题", "Subtitle")} placeholder={authorInSubtitle ? tPair(lang, "添加作者", "Add author") : tPair(lang, "添加副标题", "Add subtitle")} field={subtitleField} value={subtitleText} onChange={onMetadataChange} />
       : subtitleText}</p>
     <div className="wb-score-meta">
       <span className="wb-score-tempo">
         <span>♩</span> = {song.bpm}
-        {song.grooveFeel === "shuffle-8" && <span className="wb-score-feel">Shuffle</span>}
+        {song.grooveFeel === "shuffle-8" && <span className="wb-score-feel">{tr(lang, "feelShuffle8")}</span>}
       </span>
       {legend.length > 0 && <div className="wb-score-legend">
         <div ref={legendHost} aria-hidden="true" />
@@ -84,6 +91,12 @@ export const PerformanceScoreSystem = memo(function PerformanceScoreSystem({
   const host = useRef<HTMLDivElement>(null);
   const metrics = useRef<BarNotationMetrics[]>([]);
   const cursor = useRef<HTMLSpanElement>(null);
+  const [ghostRev, setGhostRev] = useState(0);
+  useEffect(() => {
+    const onChange = () => setGhostRev((n) => n + 1);
+    window.addEventListener("drumaio:ghost-style-change", onChange);
+    return () => window.removeEventListener("drumaio:ghost-style-change", onChange);
+  }, []);
   const spacingMode = naturalSpacing ? "natural" : "grid";
   const measureOnsets = useMemo(
     () =>
@@ -100,7 +113,7 @@ export const PerformanceScoreSystem = memo(function PerformanceScoreSystem({
     if (host.current) metrics.current = renderScoreSystem(host.current, measures, drums, {
       width: SCORE_SYSTEM_WIDTH, height: SCORE_SYSTEM_HEIGHT, spacingMode, omitInitialBarNumber: print,
     });
-  }, [measures, drums, spacingMode, print]);
+  }, [measures, drums, spacingMode, print, ghostRev]);
   useLayoutEffect(() => {
     if (print || (!restPosition && !readPosition) || !cursor.current) return;
     const cursorEl = cursor.current;

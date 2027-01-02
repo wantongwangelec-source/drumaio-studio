@@ -190,6 +190,7 @@ export const WheelSelect: React.FC<WheelSelectProps> = ({
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
+        triggerRef.current?.focus();
       } else if (e.key === "ArrowDown") {
         e.preventDefault();
         e.stopPropagation();
@@ -211,6 +212,7 @@ export const WheelSelect: React.FC<WheelSelectProps> = ({
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
+        triggerRef.current?.focus();
       }
     };
     window.addEventListener("mousedown", onMouseDown, true);
@@ -219,7 +221,7 @@ export const WheelSelect: React.FC<WheelSelectProps> = ({
       window.removeEventListener("mousedown", onMouseDown, true);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  });
+  }, [onChange, open, options, stepBy]);
 
   return (
     <div
@@ -241,7 +243,6 @@ export const WheelSelect: React.FC<WheelSelectProps> = ({
       </span>
       <select
         id={id}
-        aria-label={ariaLabel || title}
         aria-hidden="true"
         value={value}
         disabled={disabled}
@@ -261,6 +262,7 @@ export const WheelSelect: React.FC<WheelSelectProps> = ({
         type="button"
         disabled={disabled}
         title={title}
+        aria-label={ariaLabel ? `${ariaLabel} · ${activeOption?.label ?? value}` : title}
         aria-haspopup="listbox"
         aria-expanded={open}
         className={`wb-wheel-trigger ${open ? "open" : ""}`}

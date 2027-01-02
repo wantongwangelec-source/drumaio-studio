@@ -145,7 +145,12 @@ describe("Desktop Workbench App & Contracts", () => {
     expect(container.querySelector("#agentToggle")).toBeInTheDocument();
     expect(typeof window.drumaioPrepareRestart).toBe("function");
 
-    const themeSel = container.querySelector("#desktopTheme") as HTMLSelectElement;
+    fireEvent.click(container.querySelector("#desktopSettings")!);
+    const themeSel = await waitFor(() => {
+      const el = container.querySelector("#desktopTheme") as HTMLSelectElement | null;
+      expect(el).toBeInTheDocument();
+      return el!;
+    });
     fireEvent.change(themeSel, { target: { value: "Nord" } });
     expect(document.documentElement.style.getPropertyValue("--bg-color")).toBe("#2e3440");
     expect(writePreferences).toHaveBeenCalledWith({ theme: "Nord" });

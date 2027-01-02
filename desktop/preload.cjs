@@ -62,6 +62,7 @@ contextBridge.exposeInMainWorld('drumaio', {
   cancelAgentRun: runId => ipcRenderer.invoke('agent-cancel', runId),
   onAgentEvent: callback => subscribe('agent-event', callback),
   writeClipboardText: text => ipcRenderer.invoke('clipboard-write', String(text ?? '')),
+  showNotification: payload => ipcRenderer.invoke('show-notification', payload),
 
   // Diagnostics (Settings → Diagnostics → Export logs). `send` is fire-and-forget so a
   // crashing renderer never blocks on disk I/O; main rate-limits and trusts only our frame.

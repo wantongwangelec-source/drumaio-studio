@@ -2,7 +2,7 @@ import type { ScoreVersion, SongPayload } from "../api/client";
 import { machineEdits, machineState, type AgentLevel } from "../editor/levels";
 import type { ScoreEdits } from "../editor/scoreTools";
 import { tPair, type Lang } from "../i18n";
-import { Button } from "../ui";
+import { Badge, Button } from "../ui";
 
 interface Props {
   lang: Lang;
@@ -26,15 +26,19 @@ export function ReviewLevels({ lang, song, versions, running, onRun, onRestore, 
   ];
   return (
     <section className="wb-levels" id="reviewLevels" aria-label={label("三层校对", "Proofreading levels")}>
-      <div>
+      <h4 className="wb-check-section-title">{label("三层校对", "Proofreading levels")}</h4>
+      <div className="wb-check-card">
         <div className="wb-score-check-row">
-          <b>1</b><strong>{label("机器校对", "Machine")}</strong>
-          {applied.length > 0 && (
-            <Button id="undoMachine" size="xs" variant="ghost" onClick={() => onEdit({ cells: machineEdits(applied, true) })}>{label("撤回", "Take back")}</Button>
-          )}
-          {applied.length === 0 && reverted.length > 0 && (
-            <Button id="redoMachine" size="xs" variant="ghost" onClick={() => onEdit({ cells: machineEdits(reverted, false) })}>{label("重新应用", "Apply again")}</Button>
-          )}
+          <Badge>1</Badge>
+          <strong>{label("机器校对", "Machine")}</strong>
+          <div className="wb-check-card-actions">
+            {applied.length > 0 && (
+              <Button id="undoMachine" size="xs" variant="ghost" onClick={() => onEdit({ cells: machineEdits(applied, true) })}>{label("撤回", "Take back")}</Button>
+            )}
+            {applied.length === 0 && reverted.length > 0 && (
+              <Button id="redoMachine" size="xs" variant="ghost" onClick={() => onEdit({ cells: machineEdits(reverted, false) })}>{label("重新应用", "Apply again")}</Button>
+            )}
+          </div>
         </div>
         <small>
           {applied.length > 0 ? label(`识别时已自动修正 ${applied.length} 处`, `Corrected ${applied.length} stroke${applied.length === 1 ? "" : "s"} at import`)
@@ -51,12 +55,15 @@ export function ReviewLevels({ lang, song, versions, running, onRun, onRestore, 
         )}
       </div>
       {levels.map(([level, name, note, number]) => (
-        <div key={level}>
+        <div key={level} className="wb-check-card">
           <div className="wb-score-check-row">
-            <b>{number}</b><strong>{name}</strong>
-            <Button id={`run-${level}`} size="xs" variant={has(level) ? "ghost" : "primary"} disabled={running !== null} onClick={() => onRun(level)}>
-              {running === level ? label("进行中…", "Running…") : has(level) ? label("再做一次", "Run again") : label("开始", "Start")}
-            </Button>
+            <Badge variant={running === level ? "warn" : "default"}>{number}</Badge>
+            <strong>{name}</strong>
+            <div className="wb-check-card-actions">
+              <Button id={`run-${level}`} size="xs" variant={has(level) ? "ghost" : "primary"} disabled={running !== null} onClick={() => onRun(level)}>
+                {running === level ? label("进行中…", "Running…") : has(level) ? label("再做一次", "Run again") : label("开始", "Start")}
+              </Button>
+            </div>
           </div>
           <small>{note}</small>
           {running === null && (has(`before-${level}`) || has(level)) && (

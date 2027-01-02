@@ -44,6 +44,7 @@ test('preload exposes only the named IPC operations and supports unsubscribing l
     ['sendAgentMessage', 'agent-send', payload],
     ['cancelAgentRun', 'agent-cancel', 'r1'],
     ['writeClipboardText', 'clipboard-write', 'hello clipboard'],
+    ['showNotification', 'show-notification', { title: 'Drumaio', body: 'Done' }],
     ['readDiagnosticsInfo', 'diagnostics-info'],
     ['exportDiagnostics', 'diagnostics-export', { destination: 'C:/tmp/x.md' }],
     ['readSystemStatus', 'system-status-read'],
@@ -96,6 +97,8 @@ test('main.cjs allows clipboard write permissions and registers trusted clipboar
   assert.match(mainSrc, /clipboard-write/);
   assert.match(mainSrc, /ipcMain\.handle\('clipboard-write'/);
   assert.match(mainSrc, /clipboard\.writeText/);
+  assert.match(mainSrc, /ipcMain\.handle\('show-notification'/);
+  assert.match(mainSrc, /Notification\.isSupported/);
 });
 
 test('setup DOM localizes, reports incoming progress and lets the user retry a failed setup', async t => {

@@ -16,6 +16,10 @@ export function BarSourceVideo({ src, poster, label, unavailable, startTime, loo
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
     let playPending = false;

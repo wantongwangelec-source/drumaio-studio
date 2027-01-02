@@ -276,7 +276,6 @@ describe("Owned UI Primitives (Shadcn pattern + @base-ui/react)", () => {
     };
 
     expect(ruleBody(".wb-agent-steps-toggle")).toMatch(/line-height:\s*1\.45;/);
-    expect(ruleBody(".wb-status-pill")).toMatch(/line-height:\s*1\.4;/);
 
     for (const sel of [
       ".wb-agent-steps-summary",

@@ -43,12 +43,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     if (!open) return;
     setQuery("");
     setActiveIdx(0);
-    window.setTimeout(() => inputRef.current?.focus(), 0);
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
+    return () => window.clearTimeout(timer);
   }, [open]);
 
   const entries = useMemo(() => {
@@ -79,7 +81,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: `song:${s.name}`,
         group: tr(lang, "library"),
         label: s.name + (s.name === currentSongName ? ` · ${tPair(lang, "当前", "Active")}` : ""),
-        keywords: `${s.source || ""} ${s.bars || ""}`,
+        keywords: `${s.author || ""} ${s.source || ""} ${s.bars || ""}`,
         run: () => onSelectSong(s.name),
       });
     }
@@ -97,6 +99,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   useEffect(() => {
     setActiveIdx(firstRunnable);
   }, [query, firstRunnable]);
+
+  useEffect(() => {
+    if (open) itemRefs.current[activeIdx]?.scrollIntoView?.({ block: "nearest" });
+  }, [activeIdx, open]);
 
   if (!open) return null;
 
@@ -129,6 +135,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       ariaLabel={tr(lang, "commandPalette")}
       bodyStyle={{ padding: 0, gap: 0 }}
       onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (e.key === "Escape") {
           e.preventDefault();
           e.stopPropagation();
@@ -153,6 +160,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           ref={inputRef}
           id="commandPaletteInput"
           type="text"
+          role="combobox"
+          aria-expanded={open}
+          aria-controls="commandPaletteList"
+          aria-autocomplete="list"
+          aria-activedescendant={entries[activeIdx] ? `cmd-opt-${activeIdx}` : undefined}
+          aria-label={tr(lang, "commandPalette")}
           autoFocus
           value={query}
           placeholder={tr(lang, "commandPalettePlaceholder")}
@@ -161,7 +174,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         <Kbd>Esc</Kbd>
       </div>
 
-      <div className="wb-cmd-list">
+      <div id="commandPaletteList" role="listbox" aria-label={tr(lang, "commandPalette")} className="wb-cmd-list">
         {entries.length === 0 ? (
           <p className="wb-note" style={{ padding: 14 }}>
             {tPair(lang, "没有匹配的命令或曲目", "No matching commands or songs")}
@@ -170,13 +183,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           entries.map((item, idx) => (
             <button
               key={item.id}
+              id={`cmd-opt-${idx}`}
               type="button"
+              role="option"
+              aria-selected={idx === activeIdx}
               className={`wb-cmd-item ${idx === activeIdx ? "active" : ""} ${item.disabled ? "disabled" : ""}`}
               disabled={item.disabled}
               aria-disabled={item.disabled || undefined}
               ref={(el) => {
-                // Keep the keyboard highlight in view now that the list scrolls instead of truncating.
-                if (el && idx === activeIdx) el.scrollIntoView({ block: "nearest" });
+                itemRefs.current[idx] = el;
               }}
               onMouseEnter={() => {
                 if (!item.disabled) setActiveIdx(idx);

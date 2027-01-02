@@ -1,5 +1,5 @@
 import React from "react";
-import { Bot, HelpCircle, PanelLeftOpen, Settings } from "lucide-react";
+import { HelpCircle, PanelLeftOpen, Settings, Wand2 } from "lucide-react";
 import type { UpdateState } from "../api/desktopBridge";
 import { tPair, tr, type Lang } from "../i18n";
 import { Button, Separator, UiTooltip } from "../ui";
@@ -84,11 +84,12 @@ export const TopBar: React.FC<TopBarProps> = React.memo(function TopBar({
             variant={agentOpen ? "toggle" : "ghost"}
             active={agentOpen}
             aria-expanded={agentOpen}
-            title={tr(lang, "agentDock")}
+            aria-label={tPair(lang, "校对", "Proofread")}
+            title={tPair(lang, "校对（Agent 与人工校对）", "Proofread (Agent & manual review)")}
             onClick={onToggleAgent}
           >
-            <Bot size={14} aria-hidden="true" />
-            <span className="wb-btn-label">{tr(lang, "agentDock")}</span>
+            <Wand2 size={14} aria-hidden="true" />
+            <span className="wb-btn-label">{tPair(lang, "校对", "Proofread")}</span>
           </Button>
         </div>
 
@@ -118,6 +119,11 @@ export const TopBar: React.FC<TopBarProps> = React.memo(function TopBar({
             id="desktopSettings"
             size="md"
             variant={updateState.status === "ready" ? "accent" : "ghost"}
+            aria-label={
+              updateState.status === "ready"
+                ? tPair(lang, "重启更新", "Restart to update")
+                : tr(lang, "settings")
+            }
             title={
               updateState.status === "ready"
                 ? tPair(lang, "更新已就绪，点击查看并重启更新", "Update ready — click to review and restart")
@@ -125,9 +131,11 @@ export const TopBar: React.FC<TopBarProps> = React.memo(function TopBar({
             }
             onClick={onOpenSettings}
           >
-            {hasUpdateDot && <span className="wb-update-dot" />}
+            {hasUpdateDot && <span className="wb-update-dot" aria-hidden="true" />}
             <Settings size={14} aria-hidden="true" />
-            <span className="wb-btn-label">{tr(lang, "settings")}</span>
+            <span className="wb-btn-label">
+              {updateState.status === "ready" ? tr(lang, "restartUpdate") : tr(lang, "settings")}
+            </span>
           </Button>
         </div>
       </div>

@@ -153,8 +153,8 @@ export const ONBOARDING_STEPS: OnboardingStepDef[] = [
       },
       {
         text: {
-          zh: "支持粘贴 B站 / YouTube 链接直接拉取，点「AI 扒谱」自动去重视频关键帧并提取伴奏，也可点击下方「接收局域网鼓谱」收谱",
-          en: "Paste video URLs to fetch directly, run AI Transcribe with automatic keyframe dedup & backing audio extraction, or receive scores over LAN",
+          zh: "支持粘贴 B站 / YouTube 链接直接拉取，选择分析引擎后点「开始分析」自动去重关键帧并提取伴奏，也可点击下方「接收局域网鼓谱」收谱",
+          en: "Paste video URLs to fetch directly, choose an engine and click Start Analysis (with automatic keyframe dedup & backing audio extraction), or receive scores over LAN",
         },
       },
     ],
@@ -263,8 +263,8 @@ export const ONBOARDING_STEPS: OnboardingStepDef[] = [
       {
         kbd: "Space / - / =",
         text: {
-          zh: "点击左侧拍点可无损重排全局拍号（如 4/4 → 6/8）；滚轮或 -/= 调 BPM，左右箭头切 0.5x–1.25x 倍速，伴奏曲支持一键「自动测速」",
-          en: "Click Beat Dots to reflow global meter losslessly; tune BPM (-/= or wheel), step 0.5x–1.25x rate, or auto-detect tempo from backing audio",
+          zh: "点击左侧拍点可无损重排全局拍号（如 4/4 → 6/8）；滚轮或 -/= 调 BPM，左右箭头切 0.25x–2.0x 倍速，伴奏曲支持一键「自动测速」",
+          en: "Click Beat Dots to reflow global meter losslessly; tune BPM (-/= or wheel), step 0.25x–2.0x rate, or auto-detect tempo from backing audio",
         },
       },
       {
@@ -304,20 +304,20 @@ export const ONBOARDING_STEPS: OnboardingStepDef[] = [
       {
         kbd: "N / Shift+N",
         text: {
-          zh: "切换「16分对齐」「自然间距」「原图/原视频」三种视图；原图/原视频小节支持点击灯箱放大对照，PDF/图片源还可查看「原始完整谱」",
-          en: "Toggle Grid-aligned notation, Natural optical spacing, or Original image/video (click any bar source to zoom in, or open Full Original Score)",
+          zh: "切换「对齐」「自然」「原图/视频」三种视图；原图/视频小节支持点击灯箱放大对照，PDF/图片源还可查看「原谱」",
+          en: "Toggle Notation, Natural spacing, or Source view (click any bar source to zoom in, or open Original score)",
         },
       },
       {
         text: {
-          zh: "随时点击「附加伴奏」挂载或更换音频轨，点击「替换谱面」导入新谱并自动备份原版（原有偏移与媒体完好保留）",
-          en: "Use Attach Audio to add/replace a backing track anytime, or Replace Score with automatic backup while preserving audio and offset",
+          zh: "随时点击「加伴奏」挂载或更换音频轨，点击「换谱」导入新谱并自动备份原版（原有偏移与媒体完好保留）",
+          en: "Use Audio to add/replace a backing track anytime, or Replace with automatic backup while preserving audio and offset",
         },
       },
       {
         text: {
-          zh: "挂载伴奏后可使用「分离鼓分轨」（Demucs AI），拆分出独立鼓轨（drums）。再点左下角「检查」可找出两只手打不了的音、段落和过门，并与录音核对",
-          en: "Once audio is attached, run Separate Stems (Demucs AI) to isolate the drum stem. Then open Check at the bottom left to find unplayable strokes, sections and fills, and compare the score with the recording",
+          zh: "挂载伴奏后可使用「分离鼓轨」（Demucs AI），拆分出独立鼓轨（drums）。再点左下角「检查」可找出两只手打不了的音、段落和过门，并与录音核对",
+          en: "Once audio is attached, run Separate stems (Demucs AI) to isolate the drum stem. Then open Check at the bottom left to find unplayable strokes, sections and fills, and compare the score with the recording",
         },
       },
     ],
@@ -496,8 +496,8 @@ export const ONBOARDING_STEPS: OnboardingStepDef[] = [
     highlights: [
       {
         text: {
-          zh: "「鼓组音色」内置多套风格鼓组（Rock / Metal / Jazz / Brush / Vintage / Funk），支持逐鼓件更换/上传音频，或直接用「麦克风录制」并自动裁掉首尾静音生成个人鼓采样",
-          en: "Pick curated drum kits (Rock, Metal, Jazz, Brush, Vintage, Funk), upload per-drum samples, or record custom samples directly via microphone with auto silence trimming",
+          zh: "「鼓组音色」内置 8 套风格鼓组（Rock / Studio Rock / Metal / Jazz / Club Jazz / Brush / Vintage / Funk），支持逐鼓件更换/上传音频，或直接用「麦克风录制」并自动裁掉首尾静音生成个人鼓采样",
+          en: "Pick from 8 curated drum kits (Rock, Studio Rock, Metal, Jazz, Club Jazz, Brush, Vintage, Funk), upload per-drum samples, or record custom samples directly via microphone with auto silence trimming",
         },
       },
       {
@@ -521,7 +521,7 @@ export const ONBOARDING_STEPS: OnboardingStepDef[] = [
     placement: "bottom",
     category: { zh: "AI 与扩展", en: "Agent & MCP" },
     title: {
-      zh: "11. 本地 Agent 工坊、MCP 接入与随时重温引导",
+      zh: "11. 本地 Agent 工作台、MCP 接入与随时重温引导",
       en: "11. Local Agent Dock, MCP Server & Reopening This Guide",
     },
     summary: {
@@ -532,7 +532,7 @@ export const ONBOARDING_STEPS: OnboardingStepDef[] = [
       {
         kbd: "Ctrl+.",
         text: {
-          zh: "打开「Agent 工坊」可配置 OpenAI 兼容 API（含本地 Ollama，密钥由系统加密保存）或直接桥接本机 Claude / Codex / Gemini / OpenCode CLI",
+          zh: "打开「Agent 工作台」可配置 OpenAI 兼容 API（含本地 Ollama，密钥由系统加密保存）或直接桥接本机 Claude / Codex / Gemini / OpenCode CLI",
           en: "Open Agent Dock to use OpenAI-compatible APIs / Ollama (OS-encrypted keys) or bridge local Claude / Codex / Gemini / OpenCode CLIs",
         },
       },
@@ -544,8 +544,8 @@ export const ONBOARDING_STEPS: OnboardingStepDef[] = [
       },
       {
         text: {
-          zh: "本新手引导仅首次安装时自动出现；今后随时可点击顶栏「帮助 (?)」重新打开，并点击顶部步数目录快速直跳任意专题",
-          en: "This tour auto-opens only on first install—reopen it anytime from Help (?) and use the step directory menu to jump straight to any topic",
+          zh: "本新手引导仅首次安装时自动出现；今后随时可点击顶栏「帮助 (?)」→「新手引导教程」重新打开，并点击顶部步数目录快速直跳任意专题",
+          en: "This tour auto-opens only on first install—reopen it anytime from Help (?) → Guided Tour and use the step directory menu to jump straight to any topic",
         },
       },
     ],

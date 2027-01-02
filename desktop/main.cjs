@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, clipboard, crashReporter, dialog, ipcMain, safeStorage, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Notification, clipboard, crashReporter, dialog, ipcMain, safeStorage, session, shell } = require('electron');
 const { spawn } = require('node:child_process');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { rmSync } = require('node:fs');
@@ -243,6 +243,25 @@ ipcMain.handle('clipboard-write', (event, text) => {
   clipboard.writeText(String(text ?? ''));
   return true;
 });
+ipcMain.handle('show-notification', (event, payload) => {
+  if (!trusted(event)) throw new Error('Forbidden');
+  if (typeof Notification?.isSupported !== 'function' || !Notification.isSupported()) return false;
+  const title = String(payload?.title ?? 'Drumaio Studio').replace(/[\r\n]+/g, ' ').trim().slice(0, 120) || 'Drumaio Studio';
+  const body = String(payload?.body ?? '').replace(/\s+/g, ' ').trim().slice(0, 280);
+  try {
+    const note = new Notification({ title, body });
+    note.on('click', () => {
+      if (!window || window.isDestroyed()) return;
+      if (window.isMinimized()) window.restore();
+      window.show();
+      window.focus();
+    });
+    note.show();
+    return true;
+  } catch {
+    return false;
+  }
+});
 ipcMain.handle('retry-setup', event => { if (trusted(event)) void boot(); });
 
 // Diagnostics: everything below is read-only on the user's data and writes only into
@@ -315,6 +334,7 @@ ipcMain.handle('preferences-read', async event => {
       showDrumLabels: typeof raw.showDrumLabels === 'boolean' ? raw.showDrumLabels : undefined,
       barsPerRow: ['auto', '1', '2', '3', '4'].includes(raw.barsPerRow) ? raw.barsPerRow : undefined,
       cursorStep: ['sixteenth', 'beat', 'note'].includes(raw.cursorStep) ? raw.cursorStep : undefined,
+      ...(['paren-gray', 'paren', 'small'].includes(raw.ghostNoteStyle) ? { ghostNoteStyle: raw.ghostNoteStyle } : {}),
       ...(drumMix ? { drumMix } : {}),
       onboardingCompleted: typeof raw.onboardingCompleted === 'boolean' ? raw.onboardingCompleted : undefined,
       pdfImportMode: ['ask', 'ai-vision', 'local-omr'].includes(raw.pdfImportMode) ? raw.pdfImportMode : undefined,
@@ -337,6 +357,7 @@ ipcMain.handle('preferences-write', async (event, prefs) => {
   if (typeof prefs.showDrumLabels === 'boolean') next.showDrumLabels = prefs.showDrumLabels;
   if (['auto', '1', '2', '3', '4'].includes(prefs.barsPerRow)) next.barsPerRow = prefs.barsPerRow;
   if (['sixteenth', 'beat', 'note'].includes(prefs.cursorStep)) next.cursorStep = prefs.cursorStep;
+  if (['paren-gray', 'paren', 'small'].includes(prefs.ghostNoteStyle)) next.ghostNoteStyle = prefs.ghostNoteStyle;
   if (prefs.drumMix !== undefined) {
     const cleanMix = sanitizeDrumMixPref(prefs.drumMix);
     if (cleanMix !== undefined) next.drumMix = cleanMix;
@@ -512,9 +533,32 @@ ipcMain.on('agent-approval-response', (event, response) => {
   entry.resolve(response.decision || 'deny');
 });
 
+const STARTUP_THEME_BG = {
+  Light: '#F7F7F7',
+  Paper: '#F6F1E7',
+  Sage: '#F1F6F3',
+  Mist: '#F3F3F8',
+  Peach: '#F9F2F0',
+  Dracula: '#282a36',
+  One: '#282c34',
+  Gruvbox: '#282828',
+  Monokai: '#272822',
+  Campbell: '#000000',
+  Solarized: '#002b36',
+  Nord: '#2e3440',
+  Night: '#1a1b26',
+  Rose: '#191724',
+  Yellow: '#2b2620',
+};
+
 async function createWindow() {
+  let startupBg = '#F7F7F7';
+  try {
+    const raw = JSON.parse(await readFile(join(dataRoot, 'preferences.json'), 'utf8'));
+    if (typeof raw?.theme === 'string' && STARTUP_THEME_BG[raw.theme]) startupBg = STARTUP_THEME_BG[raw.theme];
+  } catch {}
   const iconPath = join(codeRoot, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
-  window = new BrowserWindow({ show: !process.env.DRUMAIO_SMOKE_EXIT, width: 1480, height: 960, minWidth: 960, minHeight: 640, autoHideMenuBar: true, icon: iconPath, backgroundColor: '#F7F7F7', title: 'Drumaio Studio', webPreferences: { preload: join(__dirname, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true } });
+  window = new BrowserWindow({ show: !process.env.DRUMAIO_SMOKE_EXIT, width: 1480, height: 960, minWidth: 960, minHeight: 640, autoHideMenuBar: true, icon: iconPath, backgroundColor: startupBg, title: 'Drumaio Studio', webPreferences: { preload: join(__dirname, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true } });
   window.setMenuBarVisibility(false);
   window.removeMenu?.();
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

@@ -13,10 +13,38 @@
   --ui-border-subtle: color-mix(in srgb, var(--color-border) 58%, transparent);
   --ui-on-primary: #ffffff;
   --ui-on-secondary: #ffffff;
+  --ui-on-save: #ffffff;
 
+  --ui-radius-xs: 4px;
+  --ui-radius-sm: 5px;
   --ui-radius-control: 6px;
+  --ui-radius-md: 8px;
   --ui-radius-card: 10px;
   --ui-radius-modal: 12px;
+  --ui-radius-pill: 999px;
+
+  --ui-border-strong: color-mix(in srgb, var(--color-border) 88%, var(--color-text));
+  --ui-focus-ring: 0 0 0 2px var(--accent-glow);
+  --ui-backdrop-subtle: rgba(15, 23, 42, 0.36);
+  --ui-backdrop: rgba(15, 23, 42, 0.42);
+  --ui-backdrop-strong: rgba(15, 23, 42, 0.68);
+  --score-playhead: rgba(248, 222, 116, 0.44);
+  --score-ink: #1f1e1b;
+  --score-ink-muted: #6e6b62;
+  --wb-header-h: 48px;
+
+  --z-content: 1;
+  --z-chrome: 20;
+  --z-topbar: 30;
+  --z-popover-inline: 40;
+  --z-panel-float: 60;
+  --z-onboarding: 120;
+  --z-dialog: 1000;
+  --z-menu: 2500;
+  --z-picker: 2600;
+  --z-drop: 2650;
+  --z-lightbox: 2700;
+  --z-tooltip: 2800;
 
   --ui-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 1px rgba(15, 23, 42, 0.03);
   --ui-shadow-popover: 0 10px 30px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
@@ -31,28 +59,12 @@
   --ui-surface-hover: color-mix(in srgb, var(--color-text) 10%, transparent);
   --ui-surface-hover-elevated: color-mix(in srgb, var(--color-text) 10%, var(--ui-surface-elevated));
   --ui-border-subtle: color-mix(in srgb, var(--color-border) 72%, transparent);
+  --ui-on-primary: #0f172a;
+  --ui-on-secondary: #0f172a;
+  --ui-on-save: #0f172a;
 
   --ui-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.28);
   --ui-shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.5);
-}
-
-/* Dark themes with bright pastel primary/secondary tokens use dark ink on filled buttons for WCAG AA+ contrast. */
-:root[data-theme="Dracula"],
-:root[data-theme="Monokai"],
-:root[data-theme="Nord"],
-:root[data-theme="Night"],
-:root[data-theme="Rose"],
-:root[data-theme="Yellow"] {
-  --ui-on-primary: #0f172a;
-}
-
-:root[data-theme="Dracula"],
-:root[data-theme="One"],
-:root[data-theme="Gruvbox"],
-:root[data-theme="Nord"],
-:root[data-theme="Night"],
-:root[data-theme="Yellow"] {
-  --ui-on-secondary: #0f172a;
 }
 
 .ui-mono {
@@ -79,7 +91,6 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  text-decoration: none;
   text-decoration: none;
   transition:
     border-color 0.14s ease,
@@ -131,6 +142,14 @@
   padding: 0;
 }
 
+.ui-btn-icon-xs {
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0;
+}
+
 .ui-btn:hover:not(:disabled),
 :where(button:hover:not(:disabled)) {
   background: var(--ui-surface-hover-elevated);
@@ -146,7 +165,18 @@
 .ui-btn:focus-visible,
 :where(button:focus-visible) {
   outline: none;
-  box-shadow: 0 0 0 2px var(--accent-glow);
+  box-shadow: var(--ui-focus-ring);
+}
+
+@media (forced-colors: active) {
+  .ui-btn:focus-visible,
+  :where(button:focus-visible),
+  .ui-input:focus-visible,
+  .ui-slider-thumb:focus-visible,
+  .ui-switch:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 
 .ui-btn:disabled,
@@ -204,7 +234,7 @@ button.save-btn,
 .ui-btn[data-variant="save"] {
   background: var(--save-green, var(--color-secondary));
   border-color: var(--save-green, var(--color-secondary));
-  color: var(--ui-on-secondary);
+  color: var(--ui-on-save);
   font-weight: 600;
   box-shadow: 0 1px 2px color-mix(in srgb, var(--save-green, var(--color-secondary)) 28%, transparent);
 }
@@ -214,7 +244,7 @@ button.save-btn:hover:not(:disabled),
 .ui-btn[data-variant="save"]:hover:not(:disabled) {
   background: color-mix(in srgb, var(--save-green, var(--color-secondary)) 84%, #000000);
   border-color: color-mix(in srgb, var(--save-green, var(--color-secondary)) 84%, #000000);
-  color: var(--ui-on-secondary);
+  color: var(--ui-on-save);
 }
 
 button.accent-ok,
@@ -288,14 +318,16 @@ select:not(.wb-wheel-native-proxy) {
   padding-right: 28px;
   line-height: 1.4;
   cursor: pointer;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--color-text-secondary) 50%),
+    linear-gradient(135deg, var(--color-text-secondary) 50%, transparent 50%);
   background-repeat: no-repeat;
-  background-position: right 10px center;
-  background-size: 11px 11px;
+  background-position: right 14px center, right 9px center;
+  background-size: 5px 5px, 5px 5px;
 }
 
 .ui-input-xs {
-  height: 22px;
+  height: 24px;
   padding: 0 6px;
   font-size: 11px;
 }
@@ -319,11 +351,63 @@ input::placeholder,
 
 input:focus,
 select:focus,
-.ui-input:focus {
+textarea:focus,
+.ui-input:focus,
+.ui-textarea:focus {
   outline: none;
   background: var(--ui-surface-elevated);
   border-color: var(--color-primary);
-  box-shadow: 0 0 0 2px var(--accent-glow);
+  box-shadow: var(--ui-focus-ring);
+}
+
+input:disabled,
+select:disabled,
+textarea:disabled,
+.ui-input:disabled,
+.ui-textarea:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ui-input[aria-invalid="true"],
+.ui-textarea[aria-invalid="true"] {
+  border-color: var(--color-danger);
+}
+
+.ui-textarea {
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--color-text);
+  background: var(--ui-surface-muted);
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-control);
+  padding: 6px 9px;
+  resize: vertical;
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.ui-checkbox {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--color-primary);
+  cursor: pointer;
+}
+
+.ui-progress {
+  width: 100%;
+  height: 6px;
+  border-radius: var(--ui-radius-pill);
+  background: var(--color-bg-secondary);
+  overflow: hidden;
+}
+
+.ui-progress-fill {
+  height: 100%;
+  border-radius: var(--ui-radius-pill);
+  background: var(--color-primary);
+  transition: width 0.2s ease;
 }
 
 input[type="file"] {
@@ -362,7 +446,7 @@ input[type="file"]::file-selector-button:hover {
   gap: 4px;
   height: 20px;
   font-family: var(--font-family);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 500;
   line-height: 1;
   padding: 0 7px;
@@ -394,6 +478,20 @@ input[type="file"]::file-selector-button:hover {
   color: var(--color-primary);
 }
 
+.ui-badge[data-variant="danger"],
+.wb-badge.danger {
+  background: color-mix(in srgb, var(--color-danger) 12%, var(--card-bg));
+  border-color: color-mix(in srgb, var(--color-danger) 30%, transparent);
+  color: var(--color-danger);
+}
+
+.ui-badge[data-variant="info"],
+.wb-badge.info {
+  background: color-mix(in srgb, var(--color-text-secondary) 12%, var(--card-bg));
+  border-color: color-mix(in srgb, var(--color-text-secondary) 24%, transparent);
+  color: var(--color-text-secondary);
+}
+
 .ui-kbd,
 .wb-kbd {
   display: inline-flex;
@@ -403,7 +501,7 @@ input[type="file"]::file-selector-button:hover {
   height: 18px;
   padding: 0 5px;
   font-family: var(--font-family);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1;
   color: var(--color-text-secondary);
   background: var(--ui-surface-muted);
@@ -490,7 +588,7 @@ input[type="file"]::file-selector-button:hover {
 
 .ui-slider-thumb:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 3px var(--accent-glow);
+  box-shadow: var(--ui-focus-ring);
 }
 
 /* ---------- Switch (Base UI) ---------- */
@@ -533,7 +631,7 @@ input[type="file"]::file-selector-button:hover {
 
 .ui-switch:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 3px var(--accent-glow);
+  box-shadow: var(--ui-focus-ring);
 }
 
 .ui-switch-thumb {
@@ -547,7 +645,7 @@ input[type="file"]::file-selector-button:hover {
 }
 
 .ui-switch-checked .ui-switch-thumb {
-  background: #fff;
+  background: var(--ui-on-primary);
   transform: translateX(14px);
 }
 
@@ -555,9 +653,9 @@ input[type="file"]::file-selector-button:hover {
 .ui-dialog-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(15, 23, 42, 0.42);
+  background: var(--ui-backdrop);
   backdrop-filter: blur(4px);
-  z-index: 1000;
+  z-index: var(--z-dialog);
 }
 
 .ui-dialog-popup {
@@ -565,7 +663,7 @@ input[type="file"]::file-selector-button:hover {
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  z-index: 1001;
+  z-index: calc(var(--z-dialog) + 1);
   background: var(--ui-surface-elevated);
   color: var(--color-text);
   border: 1px solid var(--ui-border-subtle);
@@ -637,24 +735,26 @@ input[type="file"]::file-selector-button:hover {
 
 .ui-tabs-list {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 3px;
-  padding: 3px;
-  margin: 8px 10px 4px;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 2px;
+  height: 28px;
+  padding: 2px;
+  margin: 5px 10px;
   border: 1px solid var(--ui-border-subtle);
-  border-radius: 8px;
+  border-radius: 7px;
   background: var(--ui-surface-muted);
   flex-shrink: 0;
 }
 
 .ui-tabs-trigger {
-  height: 26px;
-  min-height: 26px;
+  height: 22px;
+  min-height: 22px;
   padding: 0 4px;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 5px;
   background: transparent;
   color: var(--color-text-secondary);
 }
@@ -695,7 +795,7 @@ input[type="file"]::file-selector-button:hover {
 
 /* ---------- Tooltip (Base UI) ---------- */
 .ui-tooltip-positioner {
-  z-index: 2800;
+  z-index: var(--z-tooltip);
 }
 
 .ui-tooltip-popup {

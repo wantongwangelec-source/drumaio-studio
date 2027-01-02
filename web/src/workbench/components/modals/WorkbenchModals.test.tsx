@@ -7,7 +7,7 @@ import { studioApi } from "../../api/client";
 import * as performanceRecording from "../../audio/performanceRecording";
 import { CELL_GHOST_SECOND_32 } from "../../../drummer-shared/types/pattern";
 import type { UpdateState } from "../../api/desktopBridge";
-import { AIImportModal, AISettingsModal, DrumSoundsPanel, FullScoreModal, PerformanceModal, ScoreInfoModal, SettingsModal, UpdateModal } from "./WorkbenchModals";
+import { AIImportModal, DrumSoundsPanel, FullScoreModal, PerformanceModal, SettingsModal } from "./WorkbenchModals";
 import { PerformanceScoreHeader, PerformanceScoreSystem } from "./PerformanceScore";
 import { PracticeModal } from "./PracticeModal";
 import { BackingOffsetModal } from "./BackingOffsetModal";
@@ -58,7 +58,7 @@ it("uses the chosen recording stem for live performance playback and limits opti
   vi.spyOn(studioApi, "stemStatus").mockResolvedValue({ stems: ["drums", "no_drums", "kick", "snare"], complete: true });
   const onPlayback = vi.fn();
   render(<PerformanceModal lang="en" song={score} onClose={vi.fn()} onPlayback={onPlayback} />);
-  const selector = screen.getByRole("button", { name: "Original audio" });
+  const selector = screen.getByRole("button", { name: /Original audio/ });
   fireEvent.click(selector);
   expect(await screen.findByRole("option", { name: "No drums (minus)" })).toBeInTheDocument();
   expect(screen.queryByRole("option", { name: "kick" })).not.toBeInTheDocument();
@@ -202,8 +202,28 @@ it("checks AI settings before persisting and supports session-only credentials",
   const save = vi.fn();
   const close = vi.fn();
   window.drumaio = { writeAISettings: vi.fn().mockRejectedValue(new Error("Key store locked")) };
-  render(<AISettingsModal lang="en" settings={{ endpoint: "file:///tmp", model: "", key: "" }}
-    onSave={save} onClose={close} />);
+  render(
+    <SettingsModal
+      open
+      initialTab="ai"
+      lang="en"
+      themeName="Light"
+      drumKit="rock"
+      drumVariants={{}}
+      aiSettings={{ endpoint: "file:///tmp", model: "", key: "" }}
+      aiProvider="api"
+      updateState={{ status: "idle", currentVersion: "0.5.14", canInstall: false, loaded: true }}
+      onChangeTheme={vi.fn()}
+      onChangeLang={vi.fn()}
+      onSelectDrumKit={vi.fn()}
+      onSelectVariant={vi.fn()}
+      onPreviewDrum={vi.fn()}
+      onPreviewKitGroove={vi.fn()}
+      onSaveAISettings={save}
+      onUpdateStateChange={vi.fn()}
+      onClose={close}
+    />,
+  );
   const endpoint = screen.getByLabelText("Endpoint URL");
   const model = screen.getByLabelText("Model");
   fireEvent.click(button("Save"));
@@ -217,11 +237,11 @@ it("checks AI settings before persisting and supports session-only credentials",
   expect(await screen.findByText("Key store locked")).toBeVisible();
   expect(save).not.toHaveBeenCalled();
   expect(close).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByLabelText("Save key with OS encryption"));
+  fireEvent.click(screen.getByRole("switch", { name: "Save key with OS encryption" }));
   fireEvent.click(button("Save"));
   await waitFor(() => expect(save).toHaveBeenCalledWith(settings));
   expect(window.drumaio.writeAISettings).toHaveBeenCalledTimes(1);
-  expect(close).toHaveBeenCalledOnce();
+  expect(close).not.toHaveBeenCalled();
 });
 
 it("prompts unconfigured users to configure AI with usage guide, defaults videos to direct AI Vision, and asks before switching on omr_suggested", async () => {
@@ -370,13 +390,12 @@ it("prompts unconfigured users to configure AI with usage guide, defaults videos
   expect(calls.onClose).toHaveBeenCalledTimes(2);
 });
 
-it("saves update preferences before checking and reports a declined restart", async () => {
+it("saves update preferences, downloads updates, and reports a declined restart in SettingsModal", async () => {
   const available: UpdateState = { status: "available", currentVersion: "0.3.0", availableVersion: "0.4.0",
     canInstall: true, loaded: true, hasToken: true, autoCheck: false, autoDownload: false };
   const ready: UpdateState = { ...available, status: "ready" };
-  const events: string[] = [];
-  const writeUpdateSettings = vi.fn(async () => { events.push("save"); return available; });
-  const checkUpdates = vi.fn(async () => { events.push("check"); return available; });
+  const writeUpdateSettings = vi.fn(async () => available);
+  const checkUpdates = vi.fn(async () => available);
   window.drumaio = {
     readUpdateState: async () => available, writeUpdateSettings, checkUpdates,
     downloadUpdate: vi.fn(async () => ready), installUpdate: vi.fn(async () => false),
@@ -384,27 +403,44 @@ it("saves update preferences before checking and reports a declined restart", as
   };
   const onStateChange = vi.fn();
   const onClose = vi.fn();
-  const view = render(<UpdateModal lang="en" state={available} onStateChange={onStateChange} onClose={onClose} />);
-  fireEvent.click(screen.getByLabelText(/Check at startup/));
-  fireEvent.click(screen.getByLabelText(/Download automatically/));
+  const settingsProps = {
+    open: true,
+    initialTab: "updates" as const,
+    lang: "en" as const,
+    themeName: "Light",
+    drumKit: "rock" as const,
+    drumVariants: {},
+    aiSettings: { endpoint: "", model: "", key: "" },
+    onChangeTheme: vi.fn(),
+    onChangeLang: vi.fn(),
+    onSelectDrumKit: vi.fn(),
+    onSelectVariant: vi.fn(),
+    onPreviewDrum: vi.fn(),
+    onPreviewKitGroove: vi.fn(),
+    onSaveAISettings: vi.fn(),
+    onUpdateStateChange: onStateChange,
+    onClose,
+  };
+  const view = render(<SettingsModal {...settingsProps} updateState={available} />);
+  fireEvent.click(screen.getByRole("switch", { name: /Check at startup/ }));
+  fireEvent.click(screen.getByRole("switch", { name: /Download automatically/ }));
   expect(screen.queryByLabelText(/token/i)).not.toBeInTheDocument();
+  await waitFor(() => expect(writeUpdateSettings).toHaveBeenCalledTimes(2));
+  expect(writeUpdateSettings).toHaveBeenLastCalledWith({
+    autoCheck: true, autoDownload: true, clearToken: false, token: "", mirror: "auto",
+  });
   fireEvent.click(button("Check for updates"));
   await waitFor(() => expect(checkUpdates).toHaveBeenCalledOnce());
-  expect(events).toEqual(["save", "check"]);
-  expect(writeUpdateSettings).toHaveBeenCalledWith({
-    autoCheck: true, autoDownload: true, clearToken: false, token: "",
-  });
   fireEvent.click(button("Release page"));
   expect(window.drumaio.openUpdateRelease).toHaveBeenCalledOnce();
   fireEvent.click(button("Download update"));
   await waitFor(() => expect(onStateChange).toHaveBeenLastCalledWith(ready));
-  view.rerender(<UpdateModal lang="en" state={{ ...available, status: "downloading", progress: 42 }}
-    onStateChange={onStateChange} onClose={onClose} />);
+  view.rerender(<SettingsModal {...settingsProps} updateState={{ ...available, status: "downloading", progress: 42 }} />);
   expect(screen.getByRole("progressbar")).toHaveAttribute("value", "42");
   expect(document.querySelector("#updateStatus")).toHaveTextContent("Downloading · 0.4.0 · 42%");
   expect(button("Check for updates")).toBeDisabled();
-  view.rerender(<UpdateModal lang="en" state={ready} onStateChange={onStateChange} onClose={onClose} />);
-  expect(document.querySelector("#updateStatus")).toHaveTextContent("Update ready · 0.4.0");
+  view.rerender(<SettingsModal {...settingsProps} updateState={ready} />);
+  expect(document.querySelector("#updateReadyBanner strong")).toHaveTextContent("Update ready · 0.4.0");
   fireEvent.click(button("Restart to update"));
   expect(await screen.findByText(/Restart declined/)).toBeVisible();
   expect(onClose).not.toHaveBeenCalled();
@@ -442,17 +478,9 @@ it("uses the drum sound catalog and selects a custom variant only after its uplo
   expect(catalog).toHaveBeenCalledTimes(2);
 });
 
-it("edits the printable score metadata and opens the selected original score image", () => {
-  const save = vi.fn();
+it("opens the selected original score image", () => {
   const close = vi.fn();
-  const view = render(<ScoreInfoModal lang="en" title="First" subtitle="" author="" onSave={save} onClose={close} />);
-  for (const [label, value] of [["Title", "Updated"], ["Subtitle", "Practice"], ["Author / Transcriber", "Drummer"]]) {
-    fireEvent.change(screen.getByLabelText(label, { exact: true }), { target: { value } });
-  }
-  fireEvent.click(button("Save"));
-  expect(save).toHaveBeenCalledWith({ scoreTitle: "Updated", subtitle: "Practice", author: "Drummer" });
-  expect(close).toHaveBeenCalledOnce();
-  view.rerender(<FullScoreModal lang="en" songName="Practice & fills" onClose={close} />);
+  render(<FullScoreModal lang="en" songName="Practice & fills" onClose={close} />);
   expect(screen.getByRole("img", { name: "Practice & fills" })).toHaveAttribute("src", "/api/fullscore?name=Practice%20%26%20fills");
 });
 
@@ -488,7 +516,7 @@ it("exposes Library Backup inside SettingsModal without native checkboxes", asyn
       onClose={vi.fn()}
     />,
   );
-  const download = screen.getByRole("link", { name: "Download library backup" });
+  const download = screen.getByRole("link", { name: /Download library backup/ });
   expect(download).toHaveAttribute("href", expect.stringContaining("/api/library-backup"));
   const file = new File(["zip"], "backup.zip", { type: "application/zip" });
   const input = document.querySelector(".wb-settings-panel input[type='file']") as HTMLInputElement;
@@ -695,7 +723,7 @@ it("exposes per-drum volume & color mix in DrumSoundsPanel, played-note cursor o
       onClose={vi.fn()}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "1/16 note" }));
+  fireEvent.click(screen.getByRole("button", { name: /1\/16 note/ }));
   fireEvent.click(screen.getByRole("option", { name: "Played notes" }));
   expect(onCursorStepChange).toHaveBeenCalledWith("note");
 
@@ -1009,8 +1037,13 @@ it("falls back from a silent drums stem to mix and switches waveforms via #offse
     />,
   );
 
-  const switcher = await screen.findByLabelText("切换波形轨道") as HTMLSelectElement;
-  expect(switcher.value).toBe("mix");
+  const switcher = await waitFor(() => {
+    const el = document.getElementById("offsetWaveformView") as HTMLSelectElement | null;
+    expect(el).not.toBeNull();
+    expect(el!.value).toBe("mix");
+    return el!;
+  });
+  expect(screen.getByRole("button", { name: /切换波形轨道/ })).toBeInTheDocument();
   expect(Array.from(switcher.options).map((o) => o.value)).toEqual(["drums", "mix"]);
   expect(document.querySelector(".wb-offset-lane-path")?.getAttribute("data-stem")).toBe("mix");
 
@@ -1041,8 +1074,12 @@ it("falls back from a silent drums stem to mix and switches waveforms via #offse
     />,
   );
 
-  const perDrumSwitcher = await screen.findByLabelText("切换波形轨道") as HTMLSelectElement;
-  expect(perDrumSwitcher.value).toBe("all-drums");
+  const perDrumSwitcher = await waitFor(() => {
+    const el = document.getElementById("offsetWaveformView") as HTMLSelectElement | null;
+    expect(el).not.toBeNull();
+    expect(el!.value).toBe("all-drums");
+    return el!;
+  });
   expect(Array.from(perDrumSwitcher.options).map((o) => o.value)).toEqual([
     "all-drums",
     "snare",
@@ -1123,7 +1160,7 @@ it("auto-jumps past empty intro bars to the first drum bar and lets users step b
   expect(screen.getByText("第 4 小节第一拍")).toBeVisible();
 
   // Info icon beside "单独设置伴奏原始速度" does not toggle the checkbox
-  const tempoCheckbox = screen.getByRole("checkbox", { name: "单独设置伴奏原始速度" });
+  const tempoCheckbox = screen.getByRole("switch", { name: "单独设置伴奏原始速度" });
   expect(tempoCheckbox).not.toBeChecked();
   const infoBtn = screen.getByRole("button", { name: "单独设置伴奏原始速度说明" });
   expect(infoBtn).toBeInTheDocument();

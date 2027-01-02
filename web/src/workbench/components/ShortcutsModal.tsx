@@ -34,7 +34,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ open, lang, onCl
         ["T / D", tPair(lang, "创建或切换连音 / 渐强渐弱力度", "Cycle tuplet / cresc-dim dynamics")],
         ["Ctrl+C / V / D", tPair(lang, "复制 / 粘贴 / 复制并插入本小节", "Copy / Paste / Duplicate bar")],
         ["Ctrl+Enter / Ctrl+Back", tPair(lang, "在后方插入空小节 / 删除当前小节", "Insert bar after / Delete active bar")],
-        ["Ctrl+Z / Ctrl+Y", tPair(lang, "撤销 / 重做", "Undo / Redo")],
+        ["Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z", tPair(lang, "撤销 / 重做", "Undo / Redo")],
       ],
     },
     {
@@ -42,9 +42,9 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ open, lang, onCl
       items: [
         ["Space / P", tPair(lang, "播放或暂停 / 试听当前小节", "Play or pause / Audition current bar")],
         ["- / =", tPair(lang, "BPM -1 / +1（Shift 为 ±5）", "BPM -1 / +1 (Shift: ±5)")],
-        ["Ctrl+K / Ctrl+S", tPair(lang, "打开命令面板 / 保存并导出 DMO", "Open Command Palette / Save & Export DMO")],
-        ["N / Shift+N", tPair(lang, "切换五线谱 / 切换自然间距排版", "Toggle notation / Toggle natural spacing")],
-        ["Ctrl+B / Ctrl+.", tPair(lang, "折叠曲库侧栏 / 打开 Agent 工坊", "Toggle library sidebar / Toggle Agent Dock")],
+        ["Ctrl+K / Ctrl+S", tPair(lang, "打开命令面板 / 保存", "Open Command Palette / Save")],
+        ["N / Shift+N", tPair(lang, "切换网格对齐五线谱 / 切换自然间距排版", "Toggle grid-aligned notation / Toggle natural spacing")],
+        ["Ctrl+B / Ctrl+.", tPair(lang, "折叠曲库侧栏 / 打开 Agent 工作台", "Toggle library sidebar / Toggle Agent Dock")],
         ["Right-Click", tPair(lang, "格点 / 鼓件行名 / 小节标题 / 曲目卡均有右键菜单", "Context menus on cells, drum labels, bar headers, & songs")],
       ],
     },

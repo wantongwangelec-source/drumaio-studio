@@ -8,13 +8,13 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ClipboardCheck,
   Copy,
+  History,
   Loader2,
   PanelRightClose,
-  Plus,
   RefreshCw,
   RotateCcw,
-  ShieldCheck,
   Sparkles,
   Square,
   SquarePen,
@@ -27,436 +27,63 @@ import { AI_CLI_PRESETS as CLI_PRESETS, formatCliPresetLabel } from "../utils/ai
 import {
   Badge,
   Button,
-  Input,
   TabsContent,
   TabsList,
   TabsRoot,
   TabsTrigger,
   UiTooltip,
 } from "../ui";
+import { AIEndpointFields, validateOpenAiConfig } from "./AIConfigForm";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { CliModelPicker } from "./CliModelPicker";
 import { WheelSelect } from "./WheelSelect";
+import { AgentUIOverlayStrip } from "./agent/AgentUIOverlayStrip";
+import { McpSafetyTab } from "./agent/McpSafetyTab";
+import { SkillsTab } from "./agent/SkillsTab";
+import {
+  buildExternalMcpPrompt,
+  copyTextToClipboard,
+  DEFAULT_SETTINGS,
+  estimateContextLimit,
+  estimateTextTokens,
+  formatCompactPayload,
+  formatError,
+  formatProviderPillLabel,
+  formatProviderPillTooltip,
+  formatRunStatusLabel,
+  formatTokenCount,
+  getDefaultBridge,
+  HARD_DENY_FALLBACK,
+  isSettingsConfigured,
+  loadAgentSessions,
+  makeRunId,
+  makeSessionId,
+  MUTABLE_APPROVAL_CATEGORIES,
+  normalizeAgentSettings,
+  notifySystem,
+  saveAgentSessions,
+  slugifySkillId,
+  type AgentBridgeAPI,
+  type AgentDockProps,
+  type ChatSession,
+  type ChatTurn,
+  type DockTab,
+  type ToolStep,
+} from "./agent/helpers";
 import type {
   AgentAuditEntry,
-  AgentChatEvent,
   AgentPolicyState,
   AgentPublicSettings,
   AgentSettingsPatch,
-  CliModelDiscoveryResult,
   CliUsageResult,
   DetectedLocalCli,
   McpStatus,
   PolicyDecision,
   SkillRecord,
-  UIPatchOp,
   WorkspaceUIState,
 } from "../ui-overlay/types";
 
-export interface AgentBridgeAPI {
-  readWorkspaceUI?: () => Promise<WorkspaceUIState>;
-  patchWorkspaceUI?: (
-    ops: UIPatchOp[],
-    options?: { summary?: string; source?: string } | string,
-    summary?: string,
-  ) => Promise<WorkspaceUIState>;
-  rollbackWorkspaceUI?: (revision: number) => Promise<WorkspaceUIState>;
-  resetWorkspaceUI?: () => Promise<WorkspaceUIState>;
-  listSkills?: () => Promise<SkillRecord[]>;
-  readSkill?: (id: string) => Promise<SkillRecord>;
-  saveUserSkill?: (skill: {
-    id: string;
-    name: string;
-    description: string;
-    tags: string[];
-    recommendedTools?: string[];
-    body: string;
-  }) => Promise<SkillRecord>;
-  deleteUserSkill?: (
-    id: string,
-  ) => Promise<{ deleted: boolean; id: string; restoredBuiltin?: boolean } | boolean>;
-  readAgentPolicy?: () => Promise<AgentPolicyState>;
-  writeAgentPolicy?: (next: {
-    rules?: Record<string, PolicyDecision>;
-    maxPatchOps?: number;
-  }) => Promise<AgentPolicyState>;
-  readAgentAudit?: () => Promise<AgentAuditEntry[]>;
-  readMcpStatus?: () => Promise<McpStatus>;
-  toggleMcp?: (enabled: boolean) => Promise<McpStatus>;
-  readAgentSettings?: () => Promise<AgentPublicSettings>;
-  writeAgentSettings?: (patch: AgentSettingsPatch) => Promise<AgentPublicSettings>;
-  detectLocalClis?: () => Promise<DetectedLocalCli[]>;
-  discoverCliModels?: (payload: {
-    preset: AgentPublicSettings["cliPreset"] | string;
-    command?: string;
-    refresh?: boolean;
-  }) => Promise<CliModelDiscoveryResult>;
-  readCliUsage?: (payload: {
-    preset: AgentPublicSettings["cliPreset"] | string;
-    command?: string;
-    refresh?: boolean;
-  }) => Promise<CliUsageResult>;
-  sendAgentMessage?: (payload: {
-    runId?: string;
-    text: string;
-    history?: Array<{ role: "user" | "assistant" | "system"; content: string }>;
-    modeOverride?: AgentPublicSettings["provider"];
-  }) => Promise<{ runId: string; text?: string }>;
-  cancelAgentRun?: (runId: string) => Promise<boolean>;
-  onAgentEvent?: (cb: (event: AgentChatEvent) => void) => () => void;
-  writeClipboardText?: (text: string) => Promise<boolean | void>;
-}
-
-async function copyTextToClipboard(text: string, bridge?: AgentBridgeAPI): Promise<boolean> {
-  if (bridge?.writeClipboardText) {
-    try {
-      await bridge.writeClipboardText(text);
-      return true;
-    } catch {
-      // Fall through to browser clipboard APIs
-    }
-  }
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Fall through to legacy execCommand
-    }
-  }
-  if (typeof document !== "undefined" && typeof document.execCommand === "function") {
-    const textarea = document.createElement("textarea");
-    textarea.value = text;
-    textarea.setAttribute("readonly", "");
-    textarea.style.position = "fixed";
-    textarea.style.top = "-9999px";
-    textarea.style.left = "-9999px";
-    textarea.style.opacity = "0";
-    document.body.appendChild(textarea);
-    textarea.select();
-    textarea.setSelectionRange(0, text.length);
-    try {
-      return Boolean(document.execCommand("copy"));
-    } catch {
-      return false;
-    } finally {
-      document.body.removeChild(textarea);
-    }
-  }
-  return false;
-}
-
-export interface AgentDockProps {
-  lang: Lang;
-  bridge?: AgentBridgeAPI;
-  open?: boolean;
-  onToggleOpen?: () => void;
-  uiState?: WorkspaceUIState | null;
-  onUIStateChanged?: (next: WorkspaceUIState) => void;
-  externalSettings?: AgentPublicSettings | null;
-  onSettingsChanged?: (next: AgentPublicSettings) => void;
-  externalDetectedClis?: DetectedLocalCli[];
-  onRefreshClis?: () => Promise<DetectedLocalCli[] | void>;
-  /** Work started from elsewhere in the workbench. It is sent once, in a fresh context. */
-  task?: AgentTask | null;
-  onTaskStart?: (task: AgentTask) => void;
-  onTaskEnd?: (task: AgentTask, ok: boolean) => void;
-  /** Text for the composer. The user reads it and sends it. */
-  draft?: AgentDraft | null;
-  onDraftTaken?: () => void;
-  onSaveCliSettings?: (
-    patch: Pick<AgentSettingsPatch, "provider" | "cliPreset" | "cliCommand" | "cliArgs" | "cliModel" | "cliEffort">,
-  ) => Promise<AgentPublicSettings | void>;
-}
-
-type DockTab = "chat" | "mcp" | "skills";
-
-interface ToolStep {
-  id: string;
-  callId?: string;
-  tool: string;
-  argsText?: string;
-  status: "running" | "done" | "error";
-  resultText?: string;
-}
-
-interface ChatTurn {
-  id: string;
-  runId: string;
-  userText: string;
-  assistantText: string;
-  steps: ToolStep[];
-  status?: string;
-  error?: string;
-  errorDetails?: string;
-}
-
-function formatCompactPayload(value: unknown, maxLen = 480): string {
-  if (value === undefined || value === null || value === "") return "";
-  const raw = typeof value === "string" ? value : JSON.stringify(value, null, 2);
-  if (!raw || raw === "{}") return "";
-  return raw.length > maxLen ? `${raw.slice(0, maxLen)}…` : raw;
-}
-
-function estimateTextTokens(text: string): number {
-  if (!text) return 0;
-  let cjk = 0;
-  for (let i = 0; i < text.length; i++) {
-    if (text.charCodeAt(i) > 0x2e80) cjk += 1;
-  }
-  const nonCjk = text.length - cjk;
-  return Math.ceil(cjk / 1.8 + nonCjk / 4);
-}
-
-function formatTokenCount(tokens: number): string {
-  if (tokens >= 1000) {
-    const k = tokens / 1000;
-    return k >= 10 ? `${Math.round(k)}k` : `${k.toFixed(1).replace(/\.0$/, "")}k`;
-  }
-  return String(tokens);
-}
-
-function estimateContextLimit(settings: AgentPublicSettings): number {
-  if (settings.provider === "local-cli") {
-    if (["claude", "codex", "agy", "gemini"].includes(settings.cliPreset)) return 200_000;
-    return 128_000;
-  }
-  return 128_000;
-}
-
-function resolveCliModelDisplayName(
-  settings: AgentPublicSettings,
-  modelLabels: Record<string, string>,
-): string {
-  const modelId = settings.cliModel?.trim() || "";
-  if (!modelId) return "";
-  return modelLabels[`${settings.cliPreset}:${modelId}`] || modelId;
-}
-
-function formatProviderPillLabel(
-  settings: AgentPublicSettings,
-  lang: Lang,
-  modelLabels: Record<string, string>,
-): string {
-  if (settings.provider === "openai-compatible") {
-    return settings.model.trim() || tPair(lang, "配置 AI 接口", "Configure API");
-  }
-  if (settings.provider === "local-cli") {
-    return resolveCliModelDisplayName(settings, modelLabels) || formatCliPresetLabel(settings.cliPreset, lang);
-  }
-  return tPair(lang, "仅外部 MCP", "External MCP");
-}
-
-function formatProviderPillTooltip(
-  settings: AgentPublicSettings,
-  lang: Lang,
-  modelLabels: Record<string, string>,
-  permissionMode?: "allow" | "ask" | "custom",
-): string {
-  const permText =
-    permissionMode === "allow"
-      ? tPair(lang, "始终允许", "Always Allow")
-      : permissionMode === "ask"
-        ? tPair(lang, "每次询问", "Ask Each Time")
-        : permissionMode === "custom"
-          ? tPair(lang, "自定义权限", "Custom")
-          : "";
-  if (settings.provider === "openai-compatible") {
-    const base = settings.endpoint || settings.model.trim() || tPair(lang, "配置 AI 接口", "Configure API");
-    return permText ? `${base} · ${permText}` : base;
-  }
-  if (settings.provider === "local-cli") {
-    const parts = [formatCliPresetLabel(settings.cliPreset, lang)];
-    const modelId = settings.cliModel?.trim() || "";
-    const modelLabel = resolveCliModelDisplayName(settings, modelLabels);
-    if (modelId) {
-      parts.push(modelLabel && modelLabel !== modelId ? `${modelLabel} (${modelId})` : modelId);
-    }
-    if (settings.cliEffort?.trim()) parts.push(settings.cliEffort.trim());
-    if (permText) parts.push(permText);
-    return parts.join(" · ");
-  }
-  return tPair(lang, "仅外部 MCP", "External MCP");
-}
-
-function formatRunStatusLabel(status: string, lang: Lang): string {
-  switch (status) {
-    case "waiting-cli":
-      return tPair(lang, "正在连接本地 CLI…", "Connecting to local CLI…");
-    case "thinking":
-      return tPair(lang, "正在思考…", "Thinking…");
-    case "calling-tool":
-      return tPair(lang, "正在调用鼓谱工具…", "Running workbench tools…");
-    case "retrying":
-      return tPair(lang, "模型服务繁忙，稍后自动重试…", "Model service is busy. Retrying…");
-    case "streaming":
-      return tPair(lang, "正在生成回复…", "Responding…");
-    case "running":
-    default:
-      return tPair(lang, "正在处理…", "Working…");
-  }
-}
-
-const DEFAULT_SETTINGS: AgentPublicSettings = {
-  provider: "openai-compatible",
-  endpoint: "",
-  model: "",
-  hasKey: false,
-  cliPreset: "claude",
-  cliCommand: "",
-  cliArgs: "",
-  cliModel: "",
-  cliEffort: "",
-  mcpEnabled: true,
-  activeSkills: [],
-};
-
-function normalizeAgentSettings(
-  next: Partial<AgentPublicSettings>,
-  base: AgentPublicSettings = DEFAULT_SETTINGS,
-): AgentPublicSettings {
-  return {
-    ...base,
-    ...next,
-    endpoint: typeof next.endpoint === "string" ? next.endpoint : (base.endpoint ?? ""),
-    model: typeof next.model === "string" ? next.model : (base.model ?? ""),
-    cliCommand: typeof next.cliCommand === "string" ? next.cliCommand : (base.cliCommand ?? ""),
-    cliArgs: typeof next.cliArgs === "string" ? next.cliArgs : (base.cliArgs ?? ""),
-    cliModel: typeof next.cliModel === "string" ? next.cliModel : (base.cliModel ?? ""),
-    cliEffort: typeof next.cliEffort === "string" ? next.cliEffort : (base.cliEffort ?? ""),
-    mcpEnabled: typeof next.mcpEnabled === "boolean" ? next.mcpEnabled : base.mcpEnabled,
-    activeSkills: Array.isArray(next.activeSkills) ? next.activeSkills : base.activeSkills,
-  };
-}
-
-const HARD_DENY_FALLBACK = ["secrets", "updater", "policy", "shell", "fs-outside-data"];
-const MUTABLE_APPROVAL_CATEGORIES = [
-  "ui.interaction",
-  "ui.widget",
-  "editor.mutate",
-  "library.write",
-  "library.destructive",
-] as const;
-
-function getDefaultBridge(): AgentBridgeAPI | undefined {
-  if (typeof window === "undefined") return undefined;
-  return (window as unknown as { drumaio?: AgentBridgeAPI }).drumaio;
-}
-
-function makeRunId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function formatError(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
-function isSettingsConfigured(s: AgentPublicSettings): boolean {
-  if (s.provider === "openai-compatible") {
-    return Boolean(s.endpoint.trim() && s.model.trim());
-  }
-  return true;
-}
-
-function slugifySkillId(name: string): string {
-  const ascii = name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 48);
-  return ascii || `skill-${Date.now().toString(36)}`;
-}
-
-const POLICY_CATEGORY_LABELS: Record<string, [string, string]> = {
-  "read.library": ["读取曲库列表", "Read song library"],
-  "read.workbench": ["读取当前鼓谱状态", "Read active score"],
-  "read.ui": ["读取界面布局", "Read UI layout"],
-  "read.skills": ["读取技能说明", "Read skills"],
-  "ui.theme": ["修改外观配色", "Change theme colors"],
-  "ui.layout": ["调整工作台布局", "Adjust layout"],
-  "ui.interaction": ["调整交互快捷键", "Adjust shortcuts"],
-  "ui.widget": ["添加或修改小部件", "Edit custom widgets"],
-  "editor.mutate": ["编辑鼓谱音符与速度", "Edit score notes & tempo"],
-  "library.write": ["新建或保存曲目", "Create or save scores"],
-  "library.destructive": ["删除或覆盖曲目", "Delete or overwrite scores"],
-};
-
-const HARD_DENY_LABELS: Record<string, [string, string]> = {
-  secrets: ["密钥与凭证", "Secrets & keys"],
-  updater: ["软件更新器", "App updater"],
-  policy: ["安全策略本身", "Security policy"],
-  shell: ["系统命令行", "System shell"],
-  "fs-outside-data": ["曲库外的文件", "Files outside data dir"],
-};
-
-export function buildExternalMcpPrompt(mcpStatus: McpStatus | null, lang: Lang): string {
-  const configJson = JSON.stringify(mcpStatus?.clientConfig ?? {}, null, 2);
-  const endpointLine = mcpStatus?.url
-    ? tPair(
-        lang,
-        `- 当前本机 MCP 服务地址：\`${mcpStatus.url}\`（${mcpStatus.running ? "运行中" : "已停止，请先在 Drumaio 中开启"}）`,
-        `- Local MCP endpoint: \`${mcpStatus.url}\` (${mcpStatus.running ? "running" : "stopped — start MCP in Drumaio first"})`,
-      )
-    : tPair(
-        lang,
-        "- 请确认 Drumaio Studio 桌面版已打开且「连接与权限」中的 MCP 服务处于运行状态。",
-        "- Make sure Drumaio Studio desktop is open and the MCP server in Connect & Safety is running.",
-      );
-
-  if (lang === "zh") {
-    return [
-      "你现在可以通过本地 MCP 服务器 `drumaio` 直接操作我正在运行的 **Drumaio Studio（鼓谱工作台）**。",
-      "",
-      "## 1. 连接配置（如尚未接入 `drumaio` MCP，请先按以下配置接入）",
-      endpointLine,
-      "```json",
-      configJson,
-      "```",
-      "",
-      "## 2. 完整工作台 MCP 工具",
-      "- **曲库、新建、扒谱与导出**：`list_songs`、`get_song`、`get_song_media`、`get_bar_images`、`get_pdf_pages`、`get_song_media_excerpt`（默认立体声 `audioQuality: \"high\"`，最多 12 帧）、`get_capabilities`、`list_rhythm_packs`、`create_draft_song`、`open_song`、`rename_song`、`delete_song`、`restore_song_original`、`fetch_video_url`、`get_job_status`、`process_video`、`align_song_tempo`、`check_score`（可演奏性、段落、过门）、`compare_score_audio`（与分离鼓轨核对）、`suggest_sticking`、`simplify_score`、`convert_song_info`、`export_song`、`manage_stems`、`manage_lan_share`",
-      "- **全量鼓谱编辑（可撤销）**：`edit_cells`（支持多小节批量）、`copy_bars`、`edit_bar_bpm`、`edit_bar_meter`、`insert_bar`、`delete_bar`、`set_tempo`、`set_groove_feel`、`edit_tuplet`（含连音倚音）、`edit_techniques`、`edit_sticking`、`edit_dynamics`、`edit_score_layout`、`save_current_song`、`undo_editor`、`redo_editor`",
-      "- **播放、练习、鼓组音色与视图**：`get_workbench_state`、`set_playback`（倍速/音量/试听）、`configure_practice`（循环/节拍器/速度阶梯/空拍/伴奏轨）、`configure_drum_kit`（鼓组/单鼓音色/混音/试听）、`control_workbench_view`（五线谱/自然间距/原图/弹窗含演奏录屏）",
-      "- **技能与动态界面定制**：`list_skills`、`read_skill`、`save_user_skill`、`get_ui_spec`、`patch_ui_spec`、`rollback_ui_spec`",
-      "",
-      "## 3. 操作规范",
-      "1. 修改任何小节前，先调用 `get_workbench_state` 查看当前打开的曲目、拍号、BPM、播放/练习与音色状态；需要专业流程指引时可调用 `list_skills` / `read_skill`。",
-      "2. 发 B 站 / YouTube 链接扒谱时，省略 `name` 自动解析标题，并用 `get_job_status(name, waitSeconds=15)` 耐心跟进至 `done=true`；如伴奏有分段漂移可调用 `align_song_tempo`。",
-      "3. 保留精准分数连音与 `.dmo` 无损数据，不随意四舍五入连音或删掉已有音符；如客户端弹出授权确认，请等待我同意后继续。",
-      "4. 内置经验路由：整首扒谱/大范围校对读 `read_skill(\"drum-transcription-method\")`；编曲/过门/简化读 `drum-groove-arrange`；拍号/连音/奏法/手序/力度/排版读 `drum-notation-articulation`；第二/三层校对读 `arrangement-proofreading` / `exact-restoration`。推断和无法确认的小节要说明。",
-      "",
-      "请先连接 `drumaio` MCP，调用 `get_workbench_state` 汇报当前打开的鼓谱概况，然后等待我的下一步指令。",
-    ].join("\n");
-  }
-
-  return [
-    "You can directly control the entire running **Drumaio Studio** drum score workbench via the local `drumaio` MCP server.",
-    "",
-    "## 1. MCP Connection (register `drumaio` if not connected yet)",
-    endpointLine,
-    "```json",
-    configJson,
-    "```",
-    "",
-    "## 2. Full Workbench MCP Tools",
-    "- **Library, Drafts, Transcription & Export**: `list_songs`, `get_song`, `get_song_media`, `get_bar_images`, `get_pdf_pages`, `get_song_media_excerpt` (stereo `audioQuality: \"high\"` default, up to 12 frames), `get_capabilities`, `list_rhythm_packs`, `create_draft_song`, `open_song`, `rename_song`, `delete_song`, `restore_song_original`, `fetch_video_url`, `get_job_status`, `process_video`, `align_song_tempo`, `check_score` (playability, sections, fills), `compare_score_audio` (against separated stems), `suggest_sticking`, `simplify_score`, `convert_song_info`, `export_song`, `manage_stems`, `manage_lan_share`",
-    "- **Full Score Editing (undoable)**: `edit_cells` (single or multi-bar), `copy_bars`, `edit_bar_bpm`, `edit_bar_meter`, `insert_bar`, `delete_bar`, `set_tempo`, `set_groove_feel`, `edit_tuplet` (with tuplet flams), `edit_techniques`, `edit_sticking`, `edit_dynamics`, `edit_score_layout`, `save_current_song`, `undo_editor`, `redo_editor`",
-    "- **Playback, Practice, Drum Kit & View**: `get_workbench_state`, `set_playback` (rate/volumes/audition), `configure_practice` (loop/metronome/speedLadder/gap/stems), `configure_drum_kit` (kits/variants/mix/preview), `control_workbench_view` (notation/spacing/modals incl. performance print & recording)",
-    "- **Skills & Live UI Studio**: `list_skills`, `read_skill`, `save_user_skill`, `get_ui_spec`, `patch_ui_spec`, `rollback_ui_spec`",
-    "",
-    "## 3. Working Guidelines",
-    "1. Call `get_workbench_state` before mutating any bars, and check `list_skills` / `read_skill` for workflow skills.",
-    "2. For Bilibili/YouTube transcription, omit `name` to auto-resolve the title and poll patiently with `get_job_status(name, waitSeconds=15)` until `done=true`; use `align_song_tempo` for live tempo drift.",
-    "3. Preserve exact rational tuplets and lossless `.dmo` fidelity; when Drumaio prompts for approval, wait for me to approve in the desktop app.",
-    "4. Built-in skills: read `drum-transcription-method` for whole-song transcription or large reviews, `drum-groove-arrange` for arranging/fills/simplifying, `drum-notation-articulation` for meters/tuplets/techniques/sticking/dynamics/layout, and `arrangement-proofreading` / `exact-restoration` for proofreading levels 2 and 3. State what you inferred or could not verify.",
-    "",
-    "Please connect to the `drumaio` MCP server, call `get_workbench_state` to summarize the active drum score, and wait for my next instruction.",
-  ].join("\n");
-}
+export { buildExternalMcpPrompt, type AgentBridgeAPI, type AgentDockProps };
 
 export const AgentDock: React.FC<AgentDockProps> = ({
   lang,
@@ -470,6 +97,10 @@ export const AgentDock: React.FC<AgentDockProps> = ({
   externalDetectedClis,
   onRefreshClis,
   onSaveCliSettings,
+  rightDockMode = "agent",
+  onRightDockModeChange,
+  checkBadgeCount = 0,
+  checkPanel,
   task,
   onTaskStart,
   onTaskEnd,
@@ -516,6 +147,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
   );
   const [detectedClis, setDetectedClis] = useState<DetectedLocalCli[]>(() => externalDetectedClis ?? []);
   const [cliModelLabels, setCliModelLabels] = useState<Record<string, string>>({});
+  const [cliDefaultModels, setCliDefaultModels] = useState<Record<string, string>>({});
   const [cliContextWindows, setCliContextWindows] = useState<Record<string, number>>({});
   const [cliUsage, setCliUsage] = useState<CliUsageResult | null>(null);
   const [cliUsageLoading, setCliUsageLoading] = useState(false);
@@ -528,6 +160,13 @@ export const AgentDock: React.FC<AgentDockProps> = ({
 
   const [promptText, setPromptText] = useState("");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
+  const [sessions, setSessions] = useState<ChatSession[]>(() => loadAgentSessions());
+  const [activeSessionId, setActiveSessionId] = useState<string>(() => makeSessionId());
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const historyBtnRef = useRef<HTMLButtonElement | null>(null);
+  const historyPopoverRef = useRef<HTMLDivElement | null>(null);
+  const isCheckModeRef = useRef(false);
+  const isOpenRef = useRef(true);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [expandedStepsByRun, setExpandedStepsByRun] = useState<Record<string, boolean>>({});
   const [expandedErrorByRun, setExpandedErrorByRun] = useState<Record<string, boolean>>({});
@@ -851,14 +490,18 @@ export const AgentDock: React.FC<AgentDockProps> = ({
 
       if (event.type === "error") {
         finalizedRunsRef.current.add(runId);
+        const errMsg = event.error || tPair(lang, "Agent 执行失败", "Agent run failed");
         updateTurn(runId, (turn) => ({
           ...turn,
           status: "",
-          error: event.error || tPair(lang, "Agent 执行失败", "Agent run failed"),
+          error: errMsg,
           errorDetails: event.details || turn.errorDetails,
           steps: turn.steps.map((s) => (s.status === "running" ? { ...s, status: "error" } : s)),
         }));
         setActiveRunId((curr) => (curr === runId ? null : curr));
+        if (typeof document !== "undefined" && (!document.hasFocus() || document.hidden || isCheckModeRef.current || !isOpenRef.current)) {
+          notifySystem(tPair(lang, "Agent 执行失败", "Agent run failed"), errMsg, bridge);
+        }
         return;
       }
 
@@ -869,6 +512,13 @@ export const AgentDock: React.FC<AgentDockProps> = ({
           steps: turn.steps.map((s) => (s.status === "running" ? { ...s, status: "done" } : s)),
         }));
         setActiveRunId((curr) => (curr === runId ? null : curr));
+        if (typeof document !== "undefined" && (!document.hasFocus() || document.hidden || isCheckModeRef.current || !isOpenRef.current)) {
+          notifySystem(
+            tPair(lang, "Agent 对话已完成", "Agent response ready"),
+            tPair(lang, "点击回到 Drumaio Studio 查看结果。", "Return to Drumaio Studio to view the reply."),
+            bridge,
+          );
+        }
       }
     });
 
@@ -923,10 +573,15 @@ export const AgentDock: React.FC<AgentDockProps> = ({
       if (overridePatch) {
         patch = overridePatch;
       } else if (settings.provider === "openai-compatible") {
+        const checked = validateOpenAiConfig(endpointDraft, modelDraft, lang);
+        if (!checked.ok) {
+          setDockError(checked.error);
+          return;
+        }
         patch = {
           provider: "openai-compatible",
-          endpoint: endpointDraft.trim(),
-          model: modelDraft.trim(),
+          endpoint: checked.endpoint,
+          model: checked.model,
           ...(apiKeyDraft ? { key: apiKeyDraft } : {}),
         };
       } else if (settings.provider === "local-cli") {
@@ -1152,12 +807,84 @@ export const AgentDock: React.FC<AgentDockProps> = ({
       }
     }
     setTurns([]);
+    setActiveSessionId(makeSessionId());
     setActiveRunId(null);
+    setHistoryOpen(false);
     setDockError("");
     setExpandedStepsByRun({});
     setExpandedErrorByRun({});
     activeRunIdRef.current = null;
     composerInputRef.current?.focus();
+  };
+
+  // Persist non-empty conversations locally so users can browse and resume chat history.
+  useEffect(() => {
+    if (turns.length === 0) return;
+    const firstUser = turns.find((t) => t.userText.trim())?.userText.trim() || "";
+    const title = firstUser.replace(/\s+/g, " ").slice(0, 32) || tPair(lang, "未命名对话", "Untitled chat");
+    const updatedAt = Date.now();
+    setSessions((prev) => {
+      const rest = prev.filter((s) => s.id !== activeSessionId);
+      const next = [{ id: activeSessionId, title, updatedAt, turns }, ...rest].slice(0, 30);
+      saveAgentSessions(next);
+      return next;
+    });
+  }, [activeSessionId, lang, turns]);
+
+  useEffect(() => {
+    if (!historyOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (historyPopoverRef.current?.contains(target) || historyBtnRef.current?.contains(target)) return;
+      setHistoryOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setHistoryOpen(false);
+        historyBtnRef.current?.focus();
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [historyOpen]);
+
+  const handleSelectSession = (session: ChatSession) => {
+    const cancelledId = activeRunId || activeRunIdRef.current;
+    if (cancelledId) {
+      steeredRunsRef.current.add(cancelledId);
+      finalizedRunsRef.current.add(cancelledId);
+      if (bridge?.cancelAgentRun) {
+        void bridge.cancelAgentRun(cancelledId).catch(() => {});
+      }
+    }
+    setActiveSessionId(session.id);
+    setTurns(session.turns);
+    setActiveRunId(null);
+    setDockError("");
+    setExpandedStepsByRun({});
+    setExpandedErrorByRun({});
+    activeRunIdRef.current = null;
+    setHistoryOpen(false);
+  };
+
+  const handleDeleteSession = (sessionId: string) => {
+    setSessions((prev) => {
+      const next = prev.filter((s) => s.id !== sessionId);
+      saveAgentSessions(next);
+      return next;
+    });
+    if (sessionId === activeSessionId) {
+      setTurns([]);
+      setActiveSessionId(makeSessionId());
+      setActiveRunId(null);
+      activeRunIdRef.current = null;
+    }
   };
 
   const handleCopyAssistant = async (turn: ChatTurn) => {
@@ -1376,8 +1103,14 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     }
   };
 
+  const [confirmDeleteSkillId, setConfirmDeleteSkillId] = useState<string | null>(null);
   const handleDeleteUserSkill = async (id: string) => {
     if (!bridge?.deleteUserSkill) return;
+    if (confirmDeleteSkillId !== id) {
+      setConfirmDeleteSkillId(id);
+      return;
+    }
+    setConfirmDeleteSkillId(null);
     setDockError("");
     try {
       await bridge.deleteUserSkill(id);
@@ -1396,20 +1129,23 @@ export const AgentDock: React.FC<AgentDockProps> = ({
     return buildExternalMcpPrompt(mcpStatus, lang);
   }, [mcpStatus, lang]);
 
-  // Discover CLI model display names so the composer pill shows the friendly label immediately.
+  // Discover CLI model display names and default model so the composer pill shows the model immediately.
   useEffect(() => {
     if (settings.provider !== "local-cli") return;
     const preset = settings.cliPreset;
     const command = settings.cliCommand || "";
-    const modelId = settings.cliModel?.trim() || "";
-    if (!modelId) return;
     let cancelled = false;
     const discover = async () => {
       try {
         const res = bridge?.discoverCliModels
           ? await bridge.discoverCliModels({ preset, command, refresh: false })
           : await studioApi.getAICliModels(preset, command, false);
-        if (cancelled || !Array.isArray(res?.models)) return;
+        if (cancelled) return;
+        const defaultId = typeof res?.defaultModel === "string" ? res.defaultModel.trim() : "";
+        if (defaultId) {
+          setCliDefaultModels((prev) => (prev[preset] === defaultId ? prev : { ...prev, [preset]: defaultId }));
+        }
+        if (!Array.isArray(res?.models)) return;
         setCliModelLabels((prev) => {
           const next = { ...prev };
           let changed = false;
@@ -1532,8 +1268,8 @@ export const AgentDock: React.FC<AgentDockProps> = ({
   const hardDenyList = policy?.hardDeny ?? HARD_DENY_FALLBACK;
 
   const providerPillLabel = useMemo(
-    () => formatProviderPillLabel(settings, lang, cliModelLabels),
-    [cliModelLabels, settings, lang],
+    () => formatProviderPillLabel(settings, lang, cliModelLabels, cliDefaultModels),
+    [cliDefaultModels, cliModelLabels, settings, lang],
   );
   const providerPillTooltip = useMemo(
     () =>
@@ -1542,8 +1278,9 @@ export const AgentDock: React.FC<AgentDockProps> = ({
         lang,
         cliModelLabels,
         bridge?.writeAgentPolicy && settings.provider !== "external-mcp" ? permissionMode : undefined,
+        cliDefaultModels,
       ),
-    [bridge?.writeAgentPolicy, cliModelLabels, permissionMode, settings, lang],
+    [bridge?.writeAgentPolicy, cliDefaultModels, cliModelLabels, permissionMode, settings, lang],
   );
   const availableClis = useMemo(
     () => detectedClis.filter((cli) => cli.available),
@@ -1575,31 +1312,129 @@ export const AgentDock: React.FC<AgentDockProps> = ({
       </aside>
     );
   }
+  const hasCheckPanel = Boolean(onRightDockModeChange || checkPanel);
+  const isCheckMode = hasCheckPanel && rightDockMode === "check";
+  isCheckModeRef.current = isCheckMode;
+  isOpenRef.current = isOpen;
   const providerReady = isSettingsConfigured(settings) && activeCliDetected;
   const showConfigPanel = configExpanded;
   const showCliAdvanced =
     cliAdvancedOpen || cliPresetDraft === "custom" || Boolean(cliCommandDraft.trim() || cliArgsDraft.trim());
 
   return (
-    <aside className="wb-agent-dock" aria-label={tPair(lang, "Agent 面板", "Agent Dock")}>
+    <aside className="wb-agent-dock" aria-label={isCheckMode ? tPair(lang, "校对清单", "Checklist") : tPair(lang, "Agent 面板", "Agent Dock")}>
       <div className="wb-agent-dock-head">
-        <strong className="wb-agent-dock-title">
-          <Bot size={14} aria-hidden="true" />
-          {tPair(lang, "Agent 工作台", "Agent Dock")}
-        </strong>
-        <div className="wb-agent-dock-head-actions">
-          {activeTab === "chat" && (
-            <Button
-              size="icon"
-              variant="ghost"
-              className="wb-agent-new-chat-btn"
-              title={tPair(lang, "新对话", "New Chat")}
-              aria-label={tPair(lang, "新对话", "New Chat")}
-              disabled={turns.length === 0 && !activeRunId}
-              onClick={handleNewChat}
+        {hasCheckPanel ? (
+          <div className="wb-dock-mode-switch" role="tablist" aria-label={tPair(lang, "右侧栏模式", "Right sidebar mode")}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!isCheckMode}
+              className={`wb-dock-mode-btn${!isCheckMode ? " active" : ""}`}
+              onClick={() => onRightDockModeChange?.("agent")}
             >
-              <SquarePen size={14} strokeWidth={2} aria-hidden="true" />
-            </Button>
+              <Bot size={13} aria-hidden="true" />
+              <span>Agent</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={isCheckMode}
+              className={`wb-dock-mode-btn${isCheckMode ? " active" : ""}`}
+              onClick={() => onRightDockModeChange?.("check")}
+            >
+              <ClipboardCheck size={13} aria-hidden="true" />
+              <span>{tPair(lang, "校对清单", "Checklist")}</span>
+              {checkBadgeCount > 0 && (
+                <span className="wb-check-badge" aria-label={tPair(lang, `${checkBadgeCount} 项待处理`, `${checkBadgeCount} pending`)}>
+                  {checkBadgeCount > 99 ? "99+" : checkBadgeCount}
+                </span>
+              )}
+            </button>
+          </div>
+        ) : (
+          <strong className="wb-agent-dock-title">
+            <Bot size={14} aria-hidden="true" />
+            {tPair(lang, "Agent 工作台", "Agent Dock")}
+          </strong>
+        )}
+        <div className="wb-agent-dock-head-actions">
+          {!isCheckMode && activeTab === "chat" && (
+            <>
+              <Button
+                ref={historyBtnRef}
+                size="icon"
+                variant="ghost"
+                title={tPair(lang, "历史对话", "Chat history")}
+                aria-label={tPair(lang, "历史对话", "Chat history")}
+                aria-expanded={historyOpen}
+                onClick={() => setHistoryOpen((v) => !v)}
+              >
+                <History size={14} strokeWidth={2} aria-hidden="true" />
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                className="wb-agent-new-chat-btn"
+                title={tPair(lang, "新对话", "New Chat")}
+                aria-label={tPair(lang, "新对话", "New Chat")}
+                disabled={turns.length === 0 && !activeRunId}
+                onClick={handleNewChat}
+              >
+                <SquarePen size={14} strokeWidth={2} aria-hidden="true" />
+              </Button>
+              {historyOpen && (
+                <div
+                  ref={historyPopoverRef}
+                  className="wb-agent-history-popover"
+                  role="dialog"
+                  aria-label={tPair(lang, "历史对话", "Chat history")}
+                >
+                  <div className="wb-agent-history-head">
+                    <strong>{tPair(lang, "历史对话", "Chat history")}</strong>
+                    <span>{sessions.length}</span>
+                  </div>
+                  {sessions.length === 0 ? (
+                    <p className="wb-note" style={{ margin: "6px 4px" }}>
+                      {tPair(lang, "暂无历史对话", "No past conversations yet")}
+                    </p>
+                  ) : (
+                    <ul className="wb-agent-history-list">
+                      {sessions.map((session) => (
+                        <li
+                          key={session.id}
+                          className={`wb-agent-history-item${session.id === activeSessionId ? " active" : ""}`}
+                        >
+                          <button
+                            type="button"
+                            className="wb-agent-history-select"
+                            onClick={() => handleSelectSession(session)}
+                          >
+                            <span className="wb-agent-history-title">{session.title}</span>
+                            <span className="wb-agent-history-meta">
+                              {tPair(lang, `${session.turns.length} 轮`, `${session.turns.length} turn${session.turns.length === 1 ? "" : "s"}`)}
+                              {" · "}
+                              {new Date(session.updatedAt).toLocaleDateString(undefined, { month: "numeric", day: "numeric" })}
+                              {" "}
+                              {new Date(session.updatedAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
+                            </span>
+                          </button>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={tPair(lang, `删除会话 ${session.title}`, `Delete chat ${session.title}`)}
+                            title={tPair(lang, "删除会话", "Delete chat")}
+                            onClick={() => handleDeleteSession(session.id)}
+                          >
+                            <Trash2 size={12} aria-hidden="true" />
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </>
           )}
           <Button
             size="icon"
@@ -1615,8 +1450,16 @@ export const AgentDock: React.FC<AgentDockProps> = ({
         </div>
       </div>
 
+      {isCheckMode && checkPanel}
+
+      <div
+        className="wb-agent-dock-agent-wrap"
+        hidden={isCheckMode}
+        aria-hidden={isCheckMode || undefined}
+        style={isCheckMode ? { display: "none" } : undefined}
+      >
       <TabsRoot value={activeTab} onValueChange={(v) => setActiveTab(v as DockTab)}>
-        <TabsList className="wb-agent-tabs">
+        <TabsList>
           <TabsTrigger value="chat">{tPair(lang, "对话 Agent", "Chat")}</TabsTrigger>
           <TabsTrigger value="mcp">{tPair(lang, "连接与权限", "Connect & Safety")}</TabsTrigger>
           <TabsTrigger value="skills">{tPair(lang, "技能", "Skills")}</TabsTrigger>
@@ -1668,54 +1511,28 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                     </div>
 
                     {settings.provider === "openai-compatible" && (
-                      <>
-                        <p className="wb-note">
-                          {tPair(
-                            lang,
-                            "密钥由 Electron 主进程加密保存，绝不会写入鼓谱文件或传回界面。",
-                            "API keys stay encrypted in Electron Main and never leave for score files.",
-                          )}
-                        </p>
-                        <label className="wb-form-label">
-                          {tPair(lang, "接口地址", "Endpoint URL")}
-                          <input
-                            type="url"
-                            placeholder="https://api.openai.com/v1/chat/completions"
-                            value={endpointDraft}
-                            onChange={(e) => setEndpointDraft(e.target.value)}
-                          />
-                        </label>
-                        <label className="wb-form-label">
-                          {tPair(lang, "模型", "Model")}
-                          <input
-                            type="text"
-                            placeholder="gpt-4o-mini"
-                            value={modelDraft}
-                            onChange={(e) => setModelDraft(e.target.value)}
-                          />
-                        </label>
-                        <label className="wb-form-label">
-                          <span>
-                            {tPair(lang, "API 密钥", "API Key")}{" "}
-                            {settings.hasKey && (
-                              <Badge variant="ok">
-                                {tPair(lang, "已加密保存", "Saved")}
-                              </Badge>
-                            )}
-                          </span>
-                          <input
-                            type="password"
-                            autoComplete="off"
-                            placeholder={
-                              settings.hasKey
-                                ? tPair(lang, "留空保持现有密钥", "Leave blank to keep saved key")
-                                : ""
-                            }
-                            value={apiKeyDraft}
-                            onChange={(e) => setApiKeyDraft(e.target.value)}
-                          />
-                        </label>
-                      </>
+                      <AIEndpointFields
+                        lang={lang}
+                        note={tPair(
+                          lang,
+                          "密钥由 Electron 主进程加密保存，绝不会写入鼓谱文件或传回界面。",
+                          "API keys stay encrypted in Electron Main and never leave for score files.",
+                        )}
+                        endpoint={endpointDraft}
+                        model={modelDraft}
+                        apiKey={apiKeyDraft}
+                        endpointPlaceholder="https://api.openai.com/v1/chat/completions"
+                        modelPlaceholder="gpt-4o-mini"
+                        keyPlaceholder={
+                          settings.hasKey
+                            ? tPair(lang, "留空保持现有密钥", "Leave blank to keep saved key")
+                            : ""
+                        }
+                        hasSavedKey={settings.hasKey}
+                        onChangeEndpoint={setEndpointDraft}
+                        onChangeModel={setModelDraft}
+                        onChangeApiKey={setApiKeyDraft}
+                      />
                     )}
 
                     {settings.provider === "local-cli" && (
@@ -1915,53 +1732,16 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                 </div>
               ) : (
                 <>
-                  {uiState && (uiState.revision > 0 || uiState.safeMode) && (
-                <div className="wb-agent-ui-strip-wrap">
-                  <div className="wb-agent-ui-strip">
-                    <div className="wb-toolbar-row">
-                      <span className="wb-note" style={{ margin: 0 }}>
-                        {tPair(lang, "AI 界面定制", "AI UI Overlay")}
-                      </span>
-                      <Badge>rev #{uiState.revision}</Badge>
-                      {uiState.safeMode && (
-                        <Badge variant="warn">
-                          {tPair(lang, "安全模式已启用", "Safe Mode Active")}
-                        </Badge>
-                      )}
-                      <div style={{ marginLeft: "auto", display: "inline-flex", gap: 4 }}>
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => setShowUiHistory((v) => !v)}
-                        >
-                          {showUiHistory ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
-                          {tPair(lang, "版本历史", "History")}
-                        </Button>
-                        <Button variant="danger" size="xs" onClick={() => void handleResetUI()}>
-                          {tPair(lang, "恢复默认", "Reset to Default")}
-                        </Button>
-                      </div>
-                    </div>
-                    {showUiHistory && (
-                      <div className="wb-ui-history">
-                        <ul>
-                          {uiState.history.map((entry) => (
-                            <li key={entry.revision} className="wb-toolbar-row">
-                              <Badge>#{entry.revision}</Badge>
-                              <span>{entry.summary}</span>
-                              <Badge>{entry.source}</Badge>
-                              <Button size="xs" onClick={() => void handleRollback(entry.revision)}>
-                                <RotateCcw size={11} aria-hidden="true" />
-                                {tPair(lang, "回滚", "Rollback")}
-                              </Button>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
+                  {uiState && (
+                    <AgentUIOverlayStrip
+                      lang={lang}
+                      uiState={uiState}
+                      showUiHistory={showUiHistory}
+                      onToggleHistory={() => setShowUiHistory((v) => !v)}
+                      onResetUI={() => void handleResetUI()}
+                      onRollback={(rev) => void handleRollback(rev)}
+                    />
+                  )}
 
               <div
                 ref={transcriptRef}
@@ -2004,27 +1784,27 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                       <div className="wb-agent-starter-list">
                         {[
                           {
-                            label: tPair(lang, "检查当前鼓谱节奏与连音", "Check rhythm & tuplets"),
+                            label: tPair(lang, "校对当前小节有没有问题", "Check the selected bar"),
                             prompt: tPair(
                               lang,
-                              "请检查当前鼓谱各小节的节奏、连音与休止符是否合理，并给出改进建议。",
-                              "Please review the rhythm, tuplets, and rests in the current score and suggest improvements.",
+                              "先调用 get_workbench_state 找到当前选中的小节（若未选中请先问我），再用 get_song、check_score 和可用的证据（如 get_bar_images、get_bar_evidence 或 get_song_media_excerpt）逐拍核对这一小节有没有漏音、多音、错鼓件、连音或手脚冲突，先列出问题和修改建议（别直接改动）。",
+                              "Call get_workbench_state to find the selected bar (ask me if none is selected), then use get_song, check_score, and available evidence (get_bar_images, get_bar_evidence, or get_song_media_excerpt) to check beat by beat for missing, extra, or misassigned strokes, tuplet issues, and limb conflicts. Report findings and suggestions before editing.",
                             ),
                           },
                           {
-                            label: tPair(lang, "给第 1 小节加上鬼音与律动变化", "Add ghost notes & groove variation"),
+                            label: tPair(lang, "校对整首曲子有没有问题", "Check the whole song"),
                             prompt: tPair(
                               lang,
-                              "先读取当前鼓谱，帮我分析第 1 小节并建议如何加入军鼓鬼音让律动更有层次。",
-                              "Inspect the active score and suggest where to add snare ghost notes in bar 1 for a tighter pocket.",
+                              "先调用 get_workbench_state、get_song(source: \"live\") 和 check_score，如果有音频/分轨再配合 compare_score_audio，从头到尾检查整首曲子的拍号、速度、连音、重复规律、过门落点、可演奏性与疑点音符。按小节范围汇报问题和建议，不要自动添加段落标记或换行分段，也先别直接改动。",
+                              "Call get_workbench_state, get_song(source: \"live\"), and check_score (plus compare_score_audio if audio/stems exist) to review the whole song for meter, tempo, tuplets, repeats, fills, playability, and disputed strokes. Report findings by bar range; do not add section marks or system breaks, and do not edit yet.",
                             ),
                           },
                           {
-                            label: tPair(lang, "切换紧凑界面与高对比配色", "Compact layout & contrast theme"),
+                            label: tPair(lang, "检查当前鼓谱可演奏性", "Check score playability"),
                             prompt: tPair(
                               lang,
-                              "请把工作台切换为紧凑布局，并调整为高对比度舞台配色。",
-                              "Switch workspace to compact layout and apply a high-contrast stage palette.",
+                              "先调用 get_workbench_state 和 check_score，检查当前鼓谱是否存在手脚冲突、过快或打不了的地方，并列出具体小节和修复建议（先别直接改动）。",
+                              "Call get_workbench_state and check_score to find limb conflicts or unplayable spots, and list affected bars with suggested fixes without editing yet.",
                             ),
                           },
                         ].map((preset) => (
@@ -2444,7 +2224,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({
                       <button
                         type="button"
                         className={`wb-agent-model-pill${showConfigPanel ? " active" : ""}`}
-                        aria-label={tPair(lang, "配置", "Configure")}
+                        aria-label={tPair(lang, `配置 AI 服务（当前：${providerPillLabel}）`, `Configure AI (${providerPillLabel})`)}
                         aria-expanded={showConfigPanel}
                         title={providerPillTooltip}
                         onClick={() => setConfigExpanded((v) => !v)}
@@ -2569,401 +2349,80 @@ export const AgentDock: React.FC<AgentDockProps> = ({
             </div>
           </TabsContent>
 
-        <TabsContent value="mcp">
-          <div className="wb-agent-section">
-            <p className="wb-note">
-              {tPair(
+        <McpSafetyTab
+          lang={lang}
+          hasMcpBridge={Boolean(bridge?.readMcpStatus)}
+          mcpStatus={mcpStatus}
+          mcpExternalPrompt={mcpExternalPrompt}
+          mcpClientConfigJson={mcpClientConfigJson}
+          showMcpPrompt={showMcpPrompt}
+          showMcpJson={showMcpJson}
+          copiedPrompt={copiedPrompt}
+          copiedConfig={copiedConfig}
+          permissionMode={permissionMode}
+          showAdvancedPolicy={showAdvancedPolicy}
+          policy={policy}
+          hardDenyList={hardDenyList}
+          showAudit={showAudit}
+          auditEntries={auditEntries}
+          onTogglePrompt={() => setShowMcpPrompt((v) => !v)}
+          onToggleJson={() => setShowMcpJson((v) => !v)}
+          onCopyMcpPrompt={() => void handleCopyMcpPrompt()}
+          onCopyMcpConfig={() => void handleCopyMcpConfig()}
+          onToggleMcp={() => void handleToggleMcp()}
+          onToggleAdvancedPolicy={() => setShowAdvancedPolicy((v) => !v)}
+          onPolicyRuleChange={(category, decision) => void handlePolicyRuleChange(category, decision)}
+          onToggleAudit={() => void handleToggleAudit()}
+        />
+
+        <SkillsTab
+          lang={lang}
+          skills={skills}
+          activeSkills={settings.activeSkills}
+          inspectedSkill={inspectedSkill}
+          confirmDeleteSkillId={confirmDeleteSkillId}
+          skillFormOpen={skillFormOpen}
+          skillAdvancedOpen={skillAdvancedOpen}
+          skillIdDraft={skillIdDraft}
+          skillNameDraft={skillNameDraft}
+          skillDescDraft={skillDescDraft}
+          skillTagsDraft={skillTagsDraft}
+          skillBodyDraft={skillBodyDraft}
+          onInspectSkill={(skill) => void handleInspectSkill(skill)}
+          onToggleSkillActive={(skillId) => void handleToggleSkillActive(skillId)}
+          onEditSkillInForm={(skill) => void handleEditSkillInForm(skill)}
+          onDeleteUserSkill={(skillId) => void handleDeleteUserSkill(skillId)}
+          onOpenNewSkillForm={() => {
+            setSkillIdDraft("");
+            setSkillNameDraft("");
+            setSkillDescDraft("");
+            setSkillTagsDraft("");
+            setSkillBodyDraft("");
+            setSkillAdvancedOpen(false);
+            setSkillFormOpen(true);
+          }}
+          onToggleAdvanced={() => setSkillAdvancedOpen((v) => !v)}
+          onChangeSkillId={setSkillIdDraft}
+          onChangeSkillName={setSkillNameDraft}
+          onChangeSkillDesc={setSkillDescDraft}
+          onChangeSkillTags={setSkillTagsDraft}
+          onChangeSkillBody={setSkillBodyDraft}
+          onFillExample={() => {
+            setSkillNameDraft(tPair(lang, "检查底鼓与军鼓对齐", "Check Kick & Snare Pocket"));
+            setSkillBodyDraft(
+              tPair(
                 lang,
-                "仅当你希望用外部 AI 工具（如 Claude Code、Cursor）连接 Drumaio 时才需配置此页；日常使用“对话 Agent”无需改动。",
-                "Only needed when connecting external AI tools like Claude Code or Cursor to Drumaio; built-in Chat works out of the box.",
-              )}
-            </p>
-
-            {!bridge?.readMcpStatus ? (
-              <div className="wb-agent-config">
-                <div className="wb-toolbar-row">
-                  <Badge variant="default">
-                    {tPair(lang, "仅桌面端可用", "Desktop App Only")}
-                  </Badge>
-                </div>
-                <p className="wb-note">
-                  {tPair(
-                    lang,
-                    "当前为浏览器开发预览。在 Electron 桌面客户端打开时，本地连接服务会自动启动，并可在此一键复制配置。",
-                    "Running in browser preview; the local connection service starts automatically inside the Electron desktop app.",
-                  )}
-                </p>
-              </div>
-            ) : (
-              <>
-                <div className="wb-agent-config">
-                  <div className="wb-toolbar-row">
-                    <Badge variant={mcpStatus?.running ? "ok" : "warn"}>
-                      {mcpStatus?.running
-                        ? tPair(lang, "运行中", "Running")
-                        : tPair(lang, "已停止", "Stopped")}
-                    </Badge>
-                    {mcpStatus?.url && (
-                      <span className="wb-note wb-agent-mcp-url" title={mcpStatus.url}>
-                        {mcpStatus.url}
-                      </span>
-                    )}
-                  </div>
-                  <p className="wb-note" style={{ margin: 0 }}>
-                    {tPair(
-                      lang,
-                      "粘贴一键 Prompt 或配置到 Claude / Codex / Cursor 等本地 Agent 即可直接上手操作。",
-                      "Paste the Agent Prompt or JSON config into Claude, Codex, Cursor, or another local AI agent to start immediately.",
-                    )}
-                  </p>
-                  <div className="wb-toolbar-row">
-                    <Button size="xs" variant="ghost" onClick={() => setShowMcpPrompt((v) => !v)}>
-                      {showMcpPrompt ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
-                      {tPair(lang, "预览 Prompt", "Show Prompt")}
-                    </Button>
-                    <Button size="xs" variant="ghost" onClick={() => setShowMcpJson((v) => !v)}>
-                      {showMcpJson ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
-                      {tPair(lang, "查看配置 JSON", "Show JSON")}
-                    </Button>
-                  </div>
-                  {showMcpPrompt && <pre className="wb-pre">{mcpExternalPrompt}</pre>}
-                  {showMcpJson && <pre className="wb-pre">{mcpClientConfigJson}</pre>}
-                  <div className="wb-toolbar-row wb-agent-mcp-actions">
-                    <Button
-                      id="copyMcpPrompt"
-                      size="xs"
-                      variant={mcpStatus?.running ? "primary" : "default"}
-                      disabled={!mcpStatus?.clientConfig}
-                      onClick={() => void handleCopyMcpPrompt()}
-                    >
-                      {copiedPrompt ? <Check size={11} aria-hidden="true" /> : <Sparkles size={11} aria-hidden="true" />}
-                      {copiedPrompt
-                        ? tPair(lang, "已复制 Prompt", "Prompt Copied")
-                        : tPair(lang, "一键复制 Prompt", "Copy Agent Prompt")}
-                    </Button>
-                    <Button size="xs" onClick={() => void handleCopyMcpConfig()}>
-                      {copiedConfig ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
-                      {copiedConfig
-                        ? tPair(lang, "已复制", "Copied")
-                        : tPair(lang, "复制配置", "Copy Config")}
-                    </Button>
-                    <Button size="xs" style={{ marginLeft: "auto" }} onClick={() => void handleToggleMcp()}>
-                      {mcpStatus?.running
-                        ? tPair(lang, "停止服务", "Stop MCP")
-                        : tPair(lang, "启动服务", "Start MCP")}
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="wb-agent-safety-card">
-                  <div className="wb-toolbar-row">
-                    <ShieldCheck size={14} aria-hidden="true" />
-                    <strong>{tPair(lang, "安全保护已开启", "Safety Guard Active")}</strong>
-                  </div>
-                  <p className="wb-note">
-                    {permissionMode === "allow"
-                      ? tPair(
-                          lang,
-                          "当前为「始终允许」：AI 可直接执行鼓谱编辑、保存等操作；你的密钥、系统命令与更新器始终受到锁定保护。可在 AI 配置面板中随时切回「每次询问」。",
-                          "Always Allow is active: AI can edit and save scores directly, while secrets, shell commands, and the updater stay locked. Switch back to Ask Each Time inside the AI config drawer anytime.",
-                        )
-                      : tPair(
-                          lang,
-                          "AI 修改鼓谱、保存曲目或删除内容前会弹窗询问你；你的密钥、系统命令与更新器始终受到锁定保护。",
-                          "AI asks before editing scores or saving changes, and never accesses secrets, shell commands, or the updater.",
-                        )}
-                  </p>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    style={{ alignSelf: "flex-start" }}
-                    onClick={() => setShowAdvancedPolicy((v) => !v)}
-                  >
-                    {showAdvancedPolicy ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
-                    {tPair(lang, "高级权限与审计日志（开发者）", "Advanced Permissions & Audit")}
-                  </Button>
-
-                  {showAdvancedPolicy && (
-                    <div className="wb-agent-block" style={{ marginTop: 4 }}>
-                      <table className="wb-policy-table">
-                        <tbody>
-                          {Object.entries(policy?.rules ?? {}).map(([category, decision]) => {
-                            const labelPair = POLICY_CATEGORY_LABELS[category];
-                            return (
-                              <tr key={category}>
-                                <td>
-                                  <div>{labelPair ? tPair(lang, labelPair[0], labelPair[1]) : category}</div>
-                                  <code className="wb-policy-cat-code">{category}</code>
-                                </td>
-                                <td>
-                                  <WheelSelect
-                                    wide={false}
-                                    ariaLabel={category}
-                                    value={decision}
-                                    options={[
-                                      { value: "allow", label: tPair(lang, "自动允许", "Allow") },
-                                      { value: "ask", label: tPair(lang, "每次询问", "Ask me") },
-                                      { value: "deny", label: tPair(lang, "禁止", "Deny") },
-                                    ]}
-                                    onChange={(v) =>
-                                      void handlePolicyRuleChange(category, v as PolicyDecision)
-                                    }
-                                  />
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-
-                      <div className="wb-note" style={{ marginTop: 6 }}>
-                        {tPair(lang, "始终禁止访问受保护内容（不可更改）", "Always Blocked (Protected)")}
-                      </div>
-                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                        {hardDenyList.map((cat) => {
-                          const labelPair = HARD_DENY_LABELS[cat];
-                          return (
-                            <Badge key={cat} variant="warn" title={cat}>
-                              {labelPair ? `${tPair(lang, labelPair[0], labelPair[1])} (${cat})` : cat}
-                            </Badge>
-                          );
-                        })}
-                      </div>
-
-                      <div className="wb-toolbar-row" style={{ marginTop: 6 }}>
-                        <Button size="sm" onClick={() => void handleToggleAudit()}>
-                          {showAudit
-                            ? tPair(lang, "隐藏审计日志", "Hide Audit Log")
-                            : tPair(lang, "查看审计日志", "Audit Log")}
-                        </Button>
-                      </div>
-                      {showAudit && (
-                        <ul className="wb-audit-list">
-                          {auditEntries.length === 0 ? (
-                            <li className="wb-note">{tPair(lang, "暂无记录", "No audit entries")}</li>
-                          ) : (
-                            auditEntries.map((entry, idx) => {
-                              const ts =
-                                entry.ts || (entry as { timestamp?: string }).timestamp || "";
-                              return (
-                                <li key={entry.id || `${ts}-${idx}`}>
-                                  <Badge>{entry.source}</Badge>{" "}
-                                  <Badge>{entry.tool}</Badge>{" "}
-                                  <Badge variant={entry.ok ? "ok" : "warn"}>
-                                    {entry.decision}
-                                  </Badge>{" "}
-                                  <span>{entry.summary || entry.error || ts}</span>
-                                </li>
-                              );
-                            })
-                          )}
-                        </ul>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </>
-            )}
-          </div>
-        </TabsContent>
-
-        <TabsContent value="skills">
-          <div className="wb-agent-section">
-            <p className="wb-note">
-              {tPair(
-                lang,
-                "技能相当于给 AI 的专项工作提示。开启需要的技能即可在对话中生效，内置技能已开箱即用。",
-                "Skills are ready-made instructions for the AI. Toggle them on to apply automatically in Chat.",
-              )}
-            </p>
-
-            {skills.length > 0 && (
-              <div className="wb-skills-list">
-                {skills.map((skill) => {
-                  const isActive = settings.activeSkills.includes(skill.id);
-                  return (
-                    <div key={skill.id} className="wb-skill-item">
-                      <div className="wb-toolbar-row">
-                        <Button size="xs" onClick={() => void handleInspectSkill(skill)}>
-                          {skill.name}
-                        </Button>
-                        <Badge variant={skill.origin === "builtin" ? "ok" : "default"}>
-                          {skill.origin === "builtin"
-                            ? tPair(lang, "内置", "Built-in")
-                            : tPair(lang, "自定义", "Custom")}
-                        </Badge>
-                        {skill.shadowsBuiltin && (
-                          <Badge variant="warn">
-                            {tPair(lang, "覆盖内置", "shadows builtin")}
-                          </Badge>
-                        )}
-                        <Button
-                          size="xs"
-                          variant="toggle"
-                          active={isActive}
-                          onClick={() => void handleToggleSkillActive(skill.id)}
-                        >
-                          {isActive
-                            ? tPair(lang, "已启用", "Deactivate")
-                            : tPair(lang, "启用", "Activate")}
-                        </Button>
-                        {skill.origin === "user" && (
-                          <>
-                            <Button size="xs" onClick={() => void handleEditSkillInForm(skill)}>
-                              {tPair(lang, "编辑", "Edit")}
-                            </Button>
-                            <Button
-                              size="xs"
-                              variant="danger"
-                              onClick={() => void handleDeleteUserSkill(skill.id)}
-                            >
-                              <Trash2 size={11} aria-hidden="true" />
-                              {tPair(lang, "删除", "Delete")}
-                            </Button>
-                          </>
-                        )}
-                      </div>
-                      {skill.description && <p className="wb-note">{skill.description}</p>}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {inspectedSkill && (
-              <div className="wb-skill-inspector">
-                <div className="wb-toolbar-row">
-                  <strong>{inspectedSkill.name}</strong>
-                  <Badge>{inspectedSkill.id}</Badge>
-                </div>
-                {inspectedSkill.tags.length > 0 && (
-                  <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-                    {inspectedSkill.tags.map((tag) => (
-                      <Badge key={tag}>{tag}</Badge>
-                    ))}
-                  </div>
-                )}
-                <pre className="wb-pre">{inspectedSkill.body || ""}</pre>
-              </div>
-            )}
-
-            {!skillFormOpen ? (
-              <Button
-                size="sm"
-                onClick={() => {
-                  setSkillIdDraft("");
-                  setSkillNameDraft("");
-                  setSkillDescDraft("");
-                  setSkillTagsDraft("");
-                  setSkillBodyDraft("");
-                  setSkillAdvancedOpen(false);
-                  setSkillFormOpen(true);
-                }}
-              >
-                <Plus size={13} aria-hidden="true" />
-                {tPair(lang, "新建自定义技能", "New Custom Skill")}
-              </Button>
-            ) : (
-              <div className="wb-skill-form">
-                <div className="wb-toolbar-row" style={{ justifyContent: "space-between" }}>
-                  <strong>{tPair(lang, "新建自定义技能", "Custom Skill")}</strong>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => {
-                      setSkillNameDraft(tPair(lang, "检查底鼓与军鼓对齐", "Check Kick & Snare Pocket"));
-                      setSkillBodyDraft(
-                        tPair(
-                          lang,
-                          "检查每一小节的底鼓（Kick）和军鼓（Snare）拍点是否整齐，如有切分或连音遗漏请列出小节号。",
-                          "Check every bar for kick and snare alignment and list any bars with missing subdivisions or tuplets.",
-                        ),
-                      );
-                    }}
-                  >
-                    {tPair(lang, "填入示例", "Use Example")}
-                  </Button>
-                </div>
-                <label className="wb-form-label">
-                  {tPair(lang, "技能名称", "Skill Name")}
-                  <Input
-                    type="text"
-                    aria-label={tPair(lang, "技能名称", "Skill Name")}
-                    placeholder={tPair(lang, "例如：检查底鼓与军鼓对齐", "e.g., Check kick & snare pocket")}
-                    value={skillNameDraft}
-                    onChange={(e) => setSkillNameDraft(e.target.value)}
-                  />
-                </label>
-                <label className="wb-form-label">
-                  {tPair(lang, "告诉 AI 怎么做", "Instructions for AI")}
-                  <textarea
-                    rows={4}
-                    aria-label={tPair(lang, "技能正文", "Skill Body")}
-                    placeholder={tPair(
-                      lang,
-                      "用普通话写出希望 AI 遵循的步骤，例如：每次分析前先检查连音与休止符。",
-                      "Describe in plain words what the AI should check or do...",
-                    )}
-                    value={skillBodyDraft}
-                    onChange={(e) => setSkillBodyDraft(e.target.value)}
-                  />
-                </label>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  style={{ alignSelf: "flex-start" }}
-                  onClick={() => setSkillAdvancedOpen((v) => !v)}
-                >
-                  {skillAdvancedOpen ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
-                  {tPair(lang, "更多选项（ID、简介、标签）", "More options")}
-                </Button>
-                {skillAdvancedOpen && (
-                  <>
-                    <label className="wb-form-label">
-                      {tPair(lang, "技能 ID", "Skill ID")}
-                      <Input
-                        type="text"
-                        aria-label={tPair(lang, "技能 ID", "Skill ID")}
-                        placeholder="my-custom-skill"
-                        value={skillIdDraft}
-                        onChange={(e) => setSkillIdDraft(e.target.value)}
-                      />
-                    </label>
-                    <label className="wb-form-label">
-                      {tPair(lang, "技能描述", "Skill Description")}
-                      <Input
-                        type="text"
-                        aria-label={tPair(lang, "技能描述", "Skill Description")}
-                        value={skillDescDraft}
-                        onChange={(e) => setSkillDescDraft(e.target.value)}
-                      />
-                    </label>
-                    <label className="wb-form-label">
-                      {tPair(lang, "标签", "Skill Tags")}
-                      <Input
-                        type="text"
-                        aria-label={tPair(lang, "标签", "Skill Tags")}
-                        placeholder="groove, rock"
-                        value={skillTagsDraft}
-                        onChange={(e) => setSkillTagsDraft(e.target.value)}
-                      />
-                    </label>
-                  </>
-                )}
-                <div className="wb-toolbar-row">
-                  <Button variant="primary" size="sm" onClick={() => void handleSaveUserSkill()}>
-                    {tPair(lang, "保存技能", "Save Skill")}
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={resetSkillForm}>
-                    {tPair(lang, "取消", "Cancel")}
-                  </Button>
-                </div>
-              </div>
-            )}
-          </div>
-        </TabsContent>
+                "检查每一小节的底鼓（Kick）和军鼓（Snare）拍点是否整齐，如有切分或连音遗漏请列出小节号。",
+                "Check every bar for kick and snare alignment and list any bars with missing subdivisions or tuplets.",
+              ),
+            );
+          }}
+          onSaveUserSkill={() => void handleSaveUserSkill()}
+          onResetSkillForm={resetSkillForm}
+        />
         </div>
       </TabsRoot>
+      </div>
     </aside>
   );
 };

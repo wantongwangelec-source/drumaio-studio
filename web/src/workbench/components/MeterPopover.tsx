@@ -112,6 +112,7 @@ export const MeterPopover: React.FC<MeterPopoverProps> = ({
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
+        triggerRef.current?.focus();
       } else if (e.key === "Enter" && (e.target as HTMLElement | null)?.tagName !== "BUTTON") {
         // A focused wheel option handles its own Enter; everything else submits the meter.
         e.preventDefault();
@@ -126,7 +127,7 @@ export const MeterPopover: React.FC<MeterPopoverProps> = ({
       window.removeEventListener("mousedown", onMouseDown, true);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  });
+  }, [apply, open]);
 
   const beatOptions = METER_BEATS.map((b) => ({ value: b, label: b }));
   const valueOptions = METER_NOTE_VALUES.map((v) => ({

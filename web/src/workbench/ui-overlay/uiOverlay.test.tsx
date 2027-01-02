@@ -280,8 +280,8 @@ describe("Track D2: OverlayRenderer (L1 Tokens, L2 Nodes/Cycles, ErrorBoundary, 
     fireEvent.click(screen.getByRole("button", { name: "Save Now" }));
     expect(onDispatchAction).toHaveBeenCalledWith("save_current_song", { force: true });
 
-    const checkbox = screen.getByRole("checkbox");
-    fireEvent.click(checkbox);
+    const toggle = screen.getByRole("switch");
+    fireEvent.click(toggle);
     expect(onUpdateState).toHaveBeenCalledWith("practiceMode", true);
 
     const slider = screen.getByRole("slider");

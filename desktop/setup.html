@@ -8,6 +8,7 @@
   <style>
     /* Same design tokens as workbench Light theme so first launch matches the app frame. */
     :root {
+      color-scheme: light;
       --bg-color: #F7F7F7;
       --color-bg: #F7F7F7;
       --color-bg-secondary: #E8EEF5;
@@ -19,11 +20,15 @@
       --color-primary-hover: #0063C9;
       --color-secondary: #176E3B;
       --color-danger: #DC4248;
+      --warning-bg: #fff8e6;
+      --warning-border: #e5c36b;
+      --warning-text: #8a4b08;
+      --ui-on-primary: #ffffff;
       --card-bg: #FFFFFF;
       --ui-surface-canvas: var(--bg-color);
       --ui-surface-elevated: var(--card-bg);
       --ui-surface-muted: color-mix(in srgb, var(--color-bg-secondary) 52%, var(--bg-color));
-      --ui-surface-hover: color-mix(in srgb, var(--color-text) 6%, transparent);
+      --ui-surface-hover: color-mix(in srgb, var(--color-text) 8%, transparent);
       --ui-border-subtle: color-mix(in srgb, var(--color-border) 58%, transparent);
       --ui-radius-control: 6px;
       --ui-radius-card: 10px;
@@ -32,6 +37,7 @@
     }
 
     *, *::before, *::after { box-sizing: border-box; }
+    * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--color-border) 78%, transparent) transparent; }
 
     html, body {
       margin: 0;
@@ -126,8 +132,22 @@
 
     .setup-heading-toggle {
       cursor: pointer;
-      display: inline-block;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
       transition: color 0.15s ease;
+    }
+    .setup-heading-toggle::after {
+      content: "▸";
+      font-size: 12px;
+      opacity: 0.55;
+      transition: transform 0.15s ease;
+    }
+    .setup-heading-toggle[aria-expanded="true"]::after {
+      transform: rotate(90deg);
+    }
+    #setupRoot[data-mode="launch"] .setup-heading-toggle::after {
+      display: none;
     }
     .setup-heading-toggle:hover {
       color: var(--color-primary);
@@ -153,24 +173,34 @@
 
     #retry, #exportLogs {
       margin-top: 12px;
-      background: var(--color-primary);
-      color: #FFFFFF;
-      border: 0;
       border-radius: var(--ui-radius-control);
       height: 28px;
       padding: 0 14px;
       font: 600 12px var(--font-family-ui);
       cursor: pointer;
     }
-    #retry:hover, #exportLogs:hover { background: var(--color-primary-hover); }
+    #retry {
+      background: var(--color-primary);
+      color: var(--ui-on-primary);
+      border: 0;
+    }
+    #retry:hover { background: var(--color-primary-hover); }
     #retry:active, #exportLogs:active { transform: scale(0.97); }
+    #retry:focus-visible, #exportLogs:focus-visible, .setup-notice-dismiss:focus-visible {
+      outline: 2px solid var(--color-primary);
+      outline-offset: 2px;
+    }
+    #retry:disabled, #exportLogs:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
     #retry[hidden], #exportLogs[hidden] { display: none; }
     #exportLogs {
       background: var(--ui-surface-elevated);
       color: var(--color-text);
       border: 1px solid var(--color-border);
     }
-    #exportLogs:hover { background: var(--ui-surface-hover); }
+    #exportLogs:hover:not(:disabled) { background: var(--ui-surface-hover); }
     #exportLogsStatus {
       margin: 6px 0 0;
       font-size: 12px;
@@ -185,9 +215,9 @@
       gap: 10px;
       padding: 9px 12px;
       border-radius: var(--ui-radius-control);
-      background: #FEF7E0;
-      border: 1px solid #F2D070;
-      color: #6B4E00;
+      background: var(--warning-bg);
+      border: 1px solid var(--warning-border);
+      color: var(--warning-text);
       font-size: 12px;
       line-height: 1.5;
     }
@@ -195,7 +225,7 @@
     .setup-notice-dismiss {
       background: transparent;
       border: 0;
-      color: #6B4E00;
+      color: var(--warning-text);
       font: 600 12px var(--font-family-ui);
       padding: 0 4px;
       cursor: pointer;

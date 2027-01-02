@@ -104,7 +104,6 @@ export interface EditorToolbarProps {
   onOpenPerformance: () => void;
   onOpenPractice?: () => void;
   practiceActive?: boolean;
-  onOpenScoreInfo?: () => void;
   onAttachAudio: (file: File) => void;
   onReplaceScore: (file: File) => void;
   onSeparateStems: () => void;
@@ -117,6 +116,8 @@ export interface EditorToolbarProps {
   onExport: (format: string, opts?: { expandShuffle?: boolean }) => void;
   onBroadcastLan?: () => void;
   onSave: () => void;
+  detectingTempo?: boolean;
+  separatingStems?: boolean;
   dirty?: boolean;
   saving?: boolean;
 }
@@ -187,6 +188,8 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
   onExport,
   onBroadcastLan,
   onSave,
+  detectingTempo = false,
+  separatingStems = false,
   dirty = false,
   saving = false,
 }) {
@@ -194,10 +197,54 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
   const audioInputRef = useRef<HTMLInputElement>(null);
   const scoreInputRef = useRef<HTMLInputElement>(null);
   const bpmInputRef = useRef<HTMLInputElement>(null);
+  const offInputRef = useRef<HTMLInputElement>(null);
   const bpmWheelTravel = useRef<{ pixels: number; dir: number; time: number } | null>(null);
   const [bpmDraft, setBpmDraft] = useState<string>(String(bpm));
   const [editingBpm, setEditingBpm] = useState(false);
   const skipBpmBlurCommitRef = useRef(false);
+  const [offDraft, setOffDraft] = useState<string>(String(toDrumOffsetMs(offsetMs)));
+  const [editingOff, setEditingOff] = useState(false);
+  const skipOffBlurCommitRef = useRef(false);
+
+  useEffect(() => {
+    if (!editingOff) setOffDraft(String(toDrumOffsetMs(offsetMs)));
+  }, [editingOff, offsetMs]);
+
+  const commitOffDraft = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === "-") {
+      setOffDraft(String(toDrumOffsetMs(offsetMs)));
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setOffDraft(String(toDrumOffsetMs(offsetMs)));
+      return;
+    }
+    const rounded = Math.round(parsed);
+    setOffDraft(String(rounded));
+    if (rounded !== toDrumOffsetMs(offsetMs)) {
+      onOffsetChange(fromDrumOffsetMs(rounded));
+    }
+  };
+
+  useEffect(() => {
+    const input = offInputRef.current;
+    if (!input) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!hasSong || e.ctrlKey) return;
+      if (Math.abs(e.deltaY) < 1) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const step = e.shiftKey ? 50 : 10;
+      const dir = e.deltaY < 0 ? 1 : -1;
+      const nextDrumOffset = Math.round(toDrumOffsetMs(offsetMs) + dir * step);
+      setOffDraft(String(nextDrumOffset));
+      onOffsetChange(fromDrumOffsetMs(nextDrumOffset));
+    };
+    input.addEventListener("wheel", onWheel, { passive: false });
+    return () => input.removeEventListener("wheel", onWheel);
+  }, [hasSong, offsetMs, onOffsetChange]);
 
   useEffect(() => {
     if (!editingBpm) {
@@ -354,8 +401,8 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
               className="wb-tempo-btn"
               data-toolbar-id="bpm-decrease"
               disabled={!hasSong || bpm <= 20}
-              title="BPM -1 (-)"
-              aria-label="Decrease BPM"
+              title={tPair(lang, "BPM -1 (-)", "BPM -1 (-)")}
+              aria-label={tPair(lang, "降低 BPM", "Decrease BPM")}
               onClick={() => {
                 const next = Math.max(20, Math.round(bpm) - 1);
                 setBpmDraft(String(next));
@@ -410,7 +457,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
                   commitBpmDraft(e.target.value);
                 }}
                 onKeyDown={(e) => {
-                  if (rateActive) return;
+                  if (rateActive || e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (e.key === "Enter") {
                     skipBpmBlurCommitRef.current = true;
                     setEditingBpm(false);
@@ -440,8 +487,8 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
               className="wb-tempo-btn"
               data-toolbar-id="bpm-increase"
               disabled={!hasSong || bpm >= 360}
-              title="BPM +1 (=)"
-              aria-label="Increase BPM"
+              title={tPair(lang, "BPM +1 (+)", "BPM +1 (=)")}
+              aria-label={tPair(lang, "提高 BPM", "Increase BPM")}
               onClick={() => {
                 const next = Math.min(360, Math.round(bpm) + 1);
                 setBpmDraft(String(next));
@@ -467,11 +514,12 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
             id="autoBpm"
             variant="ghost"
             size="sm"
-            disabled={!hasSong || !hasAudio}
+            disabled={!hasSong || !hasAudio || detectingTempo}
+            aria-label={tr(lang, "detectTempo")}
             title={tPair(lang, "根据伴奏音频自动重新测算 BPM 与偏移", "Auto-detect BPM and offset from backing audio")}
             onClick={onDetectTempo}
           >
-            <Gauge size={12} aria-hidden="true" />
+            {detectingTempo ? <Loader2 size={12} className="wb-spin" aria-hidden="true" /> : <Gauge size={12} aria-hidden="true" />}
             <span className="wb-btn-label">{tr(lang, "detectTempo")}</span>
           </Button>
           <Button
@@ -479,6 +527,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
             variant="ghost"
             size="sm"
             disabled={!hasSong}
+            aria-label={tr(lang, "applyBpmAll")}
             title={tPair(lang, "将全局 BPM 应用到全部小节", "Apply global BPM to all bars")}
             onClick={onApplyBpmAll}
           >
@@ -538,21 +587,39 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
               </label>
             )}
             <input
+              ref={offInputRef}
               id="offIn"
               type="number"
               step={10}
               aria-label={tr(lang, "offsetMs")}
               disabled={!hasSong}
-              value={toDrumOffsetMs(offsetMs)}
-              onChange={(e) => onOffsetChange(fromDrumOffsetMs(Number(e.target.value) || 0))}
-              onWheel={(e) => {
-                if (!hasSong) return;
-                e.preventDefault();
-                if (Math.abs(e.deltaY) < 1) return;
-                const step = e.shiftKey ? 50 : 10;
-                const dir = e.deltaY < 0 ? 1 : -1;
-                const nextDrumOffset = Math.round(toDrumOffsetMs(offsetMs) + dir * step);
-                onOffsetChange(fromDrumOffsetMs(nextDrumOffset));
+              value={offDraft}
+              onFocus={() => {
+                skipOffBlurCommitRef.current = false;
+                setEditingOff(true);
+              }}
+              onChange={(e) => setOffDraft(e.target.value)}
+              onBlur={(e) => {
+                setEditingOff(false);
+                if (skipOffBlurCommitRef.current) {
+                  skipOffBlurCommitRef.current = false;
+                  return;
+                }
+                commitOffDraft(e.target.value);
+              }}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter") {
+                  skipOffBlurCommitRef.current = true;
+                  setEditingOff(false);
+                  commitOffDraft(e.currentTarget.value);
+                  e.currentTarget.blur();
+                } else if (e.key === "Escape") {
+                  skipOffBlurCommitRef.current = true;
+                  setEditingOff(false);
+                  setOffDraft(String(toDrumOffsetMs(offsetMs)));
+                  e.currentTarget.blur();
+                }
               }}
             />
           </div>
@@ -579,21 +646,21 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
             const labelText = separatingNoDrums
               ? tPair(lang, "分离中", "Separating")
               : effectiveStem === "no_drums"
-                ? tPair(lang, "去鼓轨", "No drums")
+                ? tPair(lang, "无鼓伴奏", "No drums")
                 : effectiveStem === "drums"
-                  ? tPair(lang, "仅鼓轨", "Drums")
-                  : tPair(lang, "原音频", "Original");
+                  ? tPair(lang, "分离鼓轨", "Drums")
+                  : tPair(lang, "原音频", "Original audio");
             const tooltip = !hasAudio
               ? tPair(lang, "请先添加伴奏音频", "Attach backing audio first")
               : separatingNoDrums
                 ? tPair(lang, "正在分离原曲鼓轨…", "Separating original drums…")
                 : effectiveStem === "no_drums"
-                  ? tPair(lang, "当前：去鼓伴奏（点击切换为仅鼓轨）", "Current: Minus-drums BGM (click for drums only)")
+                  ? tPair(lang, "当前：无鼓伴奏（点击切换为分离鼓轨）", "Current: Minus-drums BGM (click for drums only)")
                   : effectiveStem === "drums"
-                    ? tPair(lang, "当前：仅鼓轨（点击切换回原音频）", "Current: Separated drums only (click for original audio)")
+                    ? tPair(lang, "当前：分离鼓轨（点击切换回原音频）", "Current: Separated drums only (click for original audio)")
                     : !hasNoDrumsStem
-                      ? tPair(lang, "当前：原音频（点击分离并循环切换：原音频 → 去鼓轨 → 仅鼓轨）", "Current: Original audio (click to separate & cycle: Original → No drums → Drums)")
-                      : tPair(lang, "当前：原音频（点击切换为去鼓伴奏）", "Current: Original audio (click for minus-drums BGM)");
+                      ? tPair(lang, "当前：原音频（点击分离并循环切换：原音频 → 无鼓伴奏 → 分离鼓轨）", "Current: Original audio (click to separate & cycle: Original → No drums → Drums)")
+                      : tPair(lang, "当前：原音频（点击切换为无鼓伴奏）", "Current: Original audio (click for minus-drums BGM)");
             return (
               <Button
                 id="removeBgmDrumsBtn"
@@ -602,6 +669,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
                 data-bgm-stem={effectiveStem}
                 active={isActive}
                 aria-pressed={isActive}
+                aria-label={labelText}
                 disabled={!hasAudio || separatingNoDrums}
                 title={tooltip}
                 onClick={onCycleBgmStem ?? onToggleRemoveBgmDrums}
@@ -673,6 +741,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
                 variant="toggle"
                 active={followPlayback}
                 aria-pressed={followPlayback}
+                aria-label={tr(lang, "followPlayback")}
                 disabled={!hasSong}
                 title={tPair(lang, "播放时自动滚动到当前小节", "Auto-scroll to active bar during playback")}
                 onClick={onToggleFollowPlayback}
@@ -723,11 +792,12 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
             variant="toggle"
             active={showNotation && !naturalSpacing && !showSource}
             aria-pressed={showNotation && !naturalSpacing && !showSource}
+            aria-label={tr(lang, "notationToggle")}
             disabled={!hasSong}
             title={tPair(lang, "按 16 分网格对齐显示五线谱", "Show VexFlow notation aligned to the 16th-note grid")}
             onClick={onToggleNotation}
           >
-            <Music2 size={12} aria-hidden="true" />
+            <AlignHorizontalSpaceAround size={12} aria-hidden="true" />
             <span className="wb-btn-label">{tr(lang, "notationToggle")}</span>
           </Button>
           <Button
@@ -736,6 +806,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
             variant="toggle"
             active={showNotation && naturalSpacing && !showSource}
             aria-pressed={showNotation && naturalSpacing && !showSource}
+            aria-label={tr(lang, "naturalSpacingToggle")}
             disabled={!hasSong}
             title={tPair(
               lang,
@@ -744,7 +815,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
             )}
             onClick={onToggleNaturalSpacing}
           >
-            <AlignHorizontalSpaceAround size={12} aria-hidden="true" />
+            <Music2 size={12} aria-hidden="true" />
             <span className="wb-btn-label">{tr(lang, "naturalSpacingToggle")}</span>
           </Button>
           <Button
@@ -753,6 +824,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
             variant="toggle"
             active={showSource && hasSource}
             aria-pressed={showSource && hasSource}
+            aria-label={tr(lang, "sourceToggle")}
             disabled={!hasSong || !hasSource}
             title={
               hasSong && !hasSource
@@ -773,6 +845,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
             id="fullScoreBtn"
             variant="ghost"
             size="sm"
+            aria-label={tr(lang, "fullScore")}
             disabled={!hasSong || !hasFullScore}
             title={tr(lang, "fullScore")}
             onClick={onOpenFullScore}
@@ -784,6 +857,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
             id="performanceBtn"
             variant="ghost"
             size="sm"
+            aria-label={tr(lang, "performancePrint")}
             disabled={!hasSong}
             title={tPair(
               lang,
@@ -796,7 +870,9 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
             <span className="wb-btn-label">{tr(lang, "performancePrint")}</span>
           </Button>
           {onOpenPractice && <Button id="practiceBtn" size="sm" variant="toggle" disabled={!hasSong}
-            active={practiceActive} title={tPair(lang, "练习", "Practice")} onClick={onOpenPractice}>
+            active={practiceActive} aria-pressed={practiceActive} aria-haspopup="dialog"
+            aria-label={tPair(lang, "练习", "Practice")}
+            title={tPair(lang, "练习", "Practice")} onClick={onOpenPractice}>
             <Repeat2 size={12} aria-hidden="true" />
             <span className="wb-btn-label">{tPair(lang, "练习", "Practice")}</span>
           </Button>}
@@ -819,7 +895,8 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
           <Button
             variant="ghost"
             size="sm"
-            disabled={!hasSong}
+            aria-label={tr(lang, "attachAudio")}
+            disabled={!hasSong || saving}
             title={tr(lang, "attachAudio")}
             onClick={() => audioInputRef.current?.click()}
           >
@@ -841,7 +918,8 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
           <Button
             variant="ghost"
             size="sm"
-            disabled={!hasSong}
+            aria-label={tr(lang, "replaceScore")}
+            disabled={!hasSong || saving}
             title={tr(lang, "replaceScore")}
             onClick={() => scoreInputRef.current?.click()}
           >
@@ -853,11 +931,12 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
             <Button
               variant="ghost"
               size="sm"
-              disabled={!hasSong}
+              aria-label={tr(lang, "separateStems")}
+              disabled={!hasSong || separatingStems}
               title={tr(lang, "separateStems")}
               onClick={onSeparateStems}
             >
-              <Layers size={12} aria-hidden="true" />
+              {separatingStems ? <Loader2 size={12} className="wb-spin" aria-hidden="true" /> : <Layers size={12} aria-hidden="true" />}
               <span className="wb-btn-label">{tr(lang, "separateStems")}</span>
             </Button>
           )}
@@ -875,11 +954,11 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
         {/* Trailing cluster: Undo/Redo immediately before Save & filled Export split button. */}
         <div className="wb-toolbar-group wb-ribbon-tail">
           <div className="wb-toolbar-group">
-            <Button id="undoEdit" variant="ghost" size="sm" disabled={!canUndo} title={`${tr(lang, "undo")} (Ctrl+Z)`} onClick={onUndo}>
+            <Button id="undoEdit" variant="ghost" size="sm" disabled={!canUndo} aria-label={tr(lang, "undo")} title={`${tr(lang, "undo")} (Ctrl+Z)`} onClick={onUndo}>
               <Undo2 size={12} aria-hidden="true" />
               <span className="wb-btn-label">{tr(lang, "undo")}</span>
             </Button>
-            <Button id="redoEdit" variant="ghost" size="sm" disabled={!canRedo} title={`${tr(lang, "redo")} (Ctrl+Y)`} onClick={onRedo}>
+            <Button id="redoEdit" variant="ghost" size="sm" disabled={!canRedo} aria-label={tr(lang, "redo")} title={`${tr(lang, "redo")} (Ctrl+Y / Ctrl+Shift+Z)`} onClick={onRedo}>
               <Redo2 size={12} aria-hidden="true" />
               <span className="wb-btn-label">{tr(lang, "redo")}</span>
             </Button>
@@ -905,7 +984,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = React.memo(function E
               onClick={onBroadcastLan}>
               <Share2 size={13} aria-hidden="true" />
             </Button>}
-            <SplitExportButton lang={lang} disabled={!hasSong} grooveFeel={grooveFeel} onExport={onExport} />
+            <SplitExportButton lang={lang} disabled={!hasSong || saving} grooveFeel={grooveFeel} onExport={onExport} />
           </div>
         </div>
       </div>

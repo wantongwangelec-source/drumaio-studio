@@ -21,7 +21,7 @@ Use this skill to write a part from scratch or built-in patterns, extend an exis
 
 ## Workflow
 1. Inspect `get_workbench_state` for `drums`, `meter`, `cellsPerBar`, `grooveFeel` and existing `tuplets`. To start fresh, use `create_draft_song` or browse `list_rhythm_packs`.
-2. Plan sections before notes. Give each a groove, a timeline voice and an energy level. Mark them with `edit_score_layout({ sectionMarks })`.
+2. Plan the song flow before notes (groove, timeline voice and energy level for each bar range). Write `sectionMarks` or `systemBreaks` only if the user explicitly asks to label sections or insert line breaks.
 3. Write the skeleton (kick and snare) for one typical bar, then the timeline. Use multi-bar `edit_cells({ barEdits: [...] })` (up to 128 cells per call) and `copy_bars` for repeats.
 4. Add fills at section changes: one beat, two beats or a bar, by importance. Land on a crash with a kick, and drop the timeline stroke under the crash.
 5. Add nuance last: ghosts on weak sixteenths, `edit_techniques`, `edit_dynamics`, `edit_tuplet`, `set_groove_feel`.

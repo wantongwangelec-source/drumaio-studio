@@ -99,6 +99,17 @@ test('the log keeps the newest lines and is capped so a long first run cannot gr
   assert.ok(text.includes('package-3900'), 'recent lines are kept');
 });
 
+test('the loading page syncs persisted theme and aligns warning/button tokens with ui.css', () => {
+  const html = read('desktop/setup.html');
+  const js = read('desktop/setup.js');
+  assert.match(js, /prefs\.theme/, 'setup.js should apply persisted theme preference');
+  assert.match(html, /color-scheme:/, 'setup.html should declare color-scheme');
+  assert.match(html, /scrollbar-width:\s*thin/, 'setup.html should style thin scrollbars consistently');
+  assert.match(html, /#retry:focus-visible/, 'setup buttons need :focus-visible styling');
+  assert.match(html, /#exportLogs:disabled/, 'exportLogs needs :disabled styling');
+  assert.match(html, /#fff8e6/i, 'setup notice should align with ui.css --warning-bg');
+});
+
 test('status messages are derived from the phase and the current item only', () => {
   const copy = setupCopy('en');
   assert.equal(viewFor({ phase: 'preparing', overallPct: 40, steps: steps(100, 60, 0, 0) }, copy).status, 'Downloading and syncing dependencies…');

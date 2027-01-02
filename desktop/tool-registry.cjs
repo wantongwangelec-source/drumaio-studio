@@ -403,7 +403,7 @@ function createToolRegistry({
   const tools = [
     {
       name: 'check_score',
-      description: 'Deterministic check of the open score, unsaved edits included (or a saved song by name). Reports limb conflicts, foot conflicts, stroke rates, one-off variations, tom use, plus suggested sections, fills with landings, kit pieces and per-layer counts. Findings use 1-based bars and exact in-bar quarter-note positions, most serious first; narrow them by bar range or severity, or page with nextOffset. Pass applyFixes with returned finding IDs, or applySections, to change the open score in one undoable edit.',
+      description: 'Deterministic check of the open score, unsaved edits included (or a saved song by name). Reports limb conflicts, foot conflicts, stroke rates, one-off variations, tom use, plus rough suggested sections, fills with landings, kit pieces and per-layer counts. Findings use 1-based bars and exact in-bar quarter-note positions, most serious first; narrow them by bar range or severity, or page with nextOffset. Pass applyFixes with returned finding IDs to fix verified issues. Do not pass applySections:true unless the user explicitly asks to add section marks or line breaks.',
       category: 'read.library',
       resolveCategory: (args) => (args?.applySections === true || args?.applyFixes?.length ? 'editor.mutate' : 'read.library'),
       opCount: (args) => (Array.isArray(args?.applyFixes) ? Math.max(1, args.applyFixes.length) : 1),
@@ -416,7 +416,7 @@ function createToolRegistry({
           ...PAGE,
           player: PLAYER_SCHEMA,
           applyFixes: { type: 'array', items: { type: 'string' }, maxItems: 100, description: 'Finding IDs whose fix should be applied. IDs are checked again against the current score' },
-          applySections: { type: 'boolean', description: 'Write suggested section letters and system breaks, keeping marks that already exist' },
+          applySections: { type: 'boolean', description: 'Write suggested section letters and system breaks, keeping marks that already exist. Only use when the user explicitly requests section marks or line breaks; never use automatically during transcription or proofreading.' },
         },
       },
       async handler(args) {
@@ -1768,8 +1768,8 @@ function createToolRegistry({
           scoreTitle: { type: 'string', maxLength: 120 },
           subtitle: { type: 'string', maxLength: 120 },
           author: { type: 'string', maxLength: 120 },
-          systemBreaks: { type: 'array', items: { type: 'integer', minimum: 1 }, description: 'Full list of 1-based bar numbers that start a new stave system' },
-          sectionMarks: { type: 'object', additionalProperties: { type: 'string' }, description: 'Full map of rehearsal marks by 1-based bar, e.g. { "1": "Intro", "9": "A" }. Omitted bars lose their mark' },
+          systemBreaks: { type: 'array', items: { type: 'integer', minimum: 1 }, description: 'Full list of 1-based bar numbers that start a new stave system. Only change when the user explicitly asks for line breaks.' },
+          sectionMarks: { type: 'object', additionalProperties: { type: 'string' }, description: 'Full map of rehearsal marks by 1-based bar, e.g. { "1": "Intro", "9": "A" }. Omitted bars lose their mark. Only change when the user explicitly asks to mark sections.' },
           toggleSystemBreakBar: { type: 'integer', minimum: 1, description: 'Toggle a single 1-based bar number system break' },
           sourceTempo: {
             type: ['object', 'null'],
@@ -1978,14 +1978,12 @@ function createToolRegistry({
               'performance',
               'offset',
               'practice',
-              'scoreInfo',
               'fullScore',
               'aiImport',
               'draft',
               'sounds',
               'aiSettings',
               'updates',
-              'libraryBackup',
               'lanReceive',
               'lanSend',
               'shortcuts',

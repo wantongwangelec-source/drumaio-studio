@@ -71,7 +71,7 @@ describe("drummer-shared themes", () => {
     expect(document.documentElement.style.getPropertyValue("--bg-color")).toBe("#F7F7F7");
     expect(document.documentElement.style.getPropertyValue("--color-primary")).toBe("#0171E3");
     expect(document.documentElement.style.getPropertyValue("--color-secondary")).toBe("#176E3B");
-    expect(document.documentElement.style.getPropertyValue("--save-green")).toBe("#2B9C52");
+    expect(document.documentElement.style.getPropertyValue("--save-green")).toBe("#1E7E43");
     expect(document.documentElement.style.getPropertyValue("--score-paper")).toBe("#FFFFFF");
     expect(document.documentElement.style.colorScheme).toBe("light");
 
@@ -428,7 +428,7 @@ describe("drummer-shared vexflowNotation & renderer", () => {
     for (const barIdx of [0, 1]) {
       const barGrid = song.grid.map((row) => row.slice(barIdx * 16, (barIdx + 1) * 16));
       const host = document.createElement("div");
-      renderBarNotation(host, barGrid, song.drums, { width: 368, height: 168, spacingMode });
+      renderBarNotation(host, barGrid, song.drums, { width: 368, height: 168, spacingMode, ghostNoteStyle: "paren-gray" });
       const svg = host.querySelector("svg")!;
       // No drifted VexFlow U+E4A0/U+E4A1 articulations or drifted U+28 ghost accidentals left behind.
       const vfTexts = [...svg.querySelectorAll(".vf-notehead > text")];
@@ -537,6 +537,7 @@ describe("drummer-shared vexflowNotation & renderer", () => {
       cellTechniques,
       dynamics,
       spacingMode: "grid",
+      ghostNoteStyle: "paren-gray",
     });
     const svg = host.querySelector("svg")!;
     const vb = (svg.getAttribute("viewBox") || "0 0 420 168").split(/\s+/).map(Number);
@@ -619,6 +620,7 @@ describe("drummer-shared vexflowNotation & renderer", () => {
       ],
       420,
       72,
+      "paren-gray",
     );
     expect(host.querySelectorAll(".vf-accent-marker")).toHaveLength(1);
     expect(host.querySelectorAll(".vf-ghost-parens")).toHaveLength(1);
@@ -637,7 +639,7 @@ describe("drummer-shared vexflowNotation & renderer", () => {
     grid[1][4] = CELL_GHOST;
 
     const host = document.createElement("div");
-    renderBarNotation(host, grid, drums, { width: 380, height: 140, spacingMode: "grid", inkColor: "#1f1e1b" });
+    renderBarNotation(host, grid, drums, { width: 380, height: 140, spacingMode: "grid", inkColor: "#1f1e1b", ghostNoteStyle: "paren-gray" });
     const svg = host.querySelector("svg")!;
 
     // Both ghost notes (mixed chord + solo) get gray parentheses (never pure black ink)
@@ -668,7 +670,7 @@ describe("drummer-shared vexflowNotation & renderer", () => {
 
     // Legend ghost entry also uses gray notehead and gray parentheses
     const legendHost = document.createElement("div");
-    renderScoreLegend(legendHost, [{ drum: "Snare", variant: "ghost", label: "Ghost" }], 160, 72);
+    renderScoreLegend(legendHost, [{ drum: "Snare", variant: "ghost", label: "Ghost" }], 160, 72, "paren-gray");
     const legendParen = legendHost.querySelector(".vf-ghost-parens path")!;
     expect(legendParen.getAttribute("stroke")).toBe("#7d808a");
     const legendHead = legendHost.querySelector(".vf-notehead > text")!;
@@ -1176,6 +1178,56 @@ describe("drummer-shared GridCell & DrumGrid", () => {
     );
     expect(beatGrid.container.querySelector(".drum-grid-playhead")).toHaveStyle({ transform: "translateX(400%)" });
 
+    // Unified live cursor updaters drive both VexFlowStave and DrumGrid via GPU transform in lockstep
+    let staveUpdate: ((cell: number | null) => void) | null = null;
+    let gridUpdate: ((cell: number | null) => void) | null = null;
+    const liveStave = render(
+      <VexFlowStave
+        barGrid={grid}
+        drums={["Hi-Hat Closed", "Snare", "Kick"]}
+        cellsPerBar={16}
+        cursorCell={0}
+        cursorStep="sixteenth"
+        spacingMode="grid"
+        registerCursorUpdater={(fn) => { staveUpdate = fn; }}
+      />,
+    );
+    const liveGrid = render(
+      <DrumGrid
+        barIndex={0}
+        drums={["Hi-Hat Closed", "Snare", "Kick"]}
+        barGrid={grid}
+        cellsPerBar={16}
+        playingCell={0}
+        cursorStep="sixteenth"
+        registerCursorUpdater={(fn) => { gridUpdate = fn; }}
+        onCellChange={() => {}}
+        onTupletSlotChange={() => {}}
+      />,
+    );
+    expect(staveUpdate).toBeTypeOf("function");
+    expect(gridUpdate).toBeTypeOf("function");
+    staveUpdate!(4.75);
+    gridUpdate!(4.75);
+    expect((liveStave.container.querySelector(".vexflow-stave-playhead") as HTMLElement).style.transform).toBe("translateX(400.000%)");
+    expect((liveGrid.container.querySelector(".drum-grid-playhead") as HTMLElement).style.transform).toBe("translateX(400%)");
+    expect(liveGrid.container.querySelector(".drum-grid-beat-cell.playing")).toBeNull();
+
+    // Stopping live cursor mode clears imperative transform on VexFlowStave so the resting cursor is exact
+    liveStave.rerender(
+      <VexFlowStave
+        barGrid={grid}
+        drums={["Hi-Hat Closed", "Snare", "Kick"]}
+        cellsPerBar={16}
+        cursorCell={0}
+        cursorStep="sixteenth"
+        spacingMode="grid"
+      />,
+    );
+    const stoppedStaveCursor = liveStave.container.querySelector(".vexflow-stave-playhead") as HTMLElement;
+    expect(stoppedStaveCursor.style.left).toBe("0%");
+    expect(stoppedStaveCursor.style.transform).toBe("");
+
     rerender(
       <VexFlowStave
         barGrid={grid}
@@ -1389,7 +1441,7 @@ describe("drummer-shared GridCell & DrumGrid", () => {
           },
         ],
         drums,
-        { width: 420, height: 130, spacingMode: "grid" },
+        { width: 420, height: 130, spacingMode: "grid", ghostNoteStyle: "paren-gray" },
       );
       const poly = host.querySelector("polygon.vf-technique-ride-bell");
       expect(poly).not.toBeNull();

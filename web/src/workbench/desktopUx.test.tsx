@@ -41,7 +41,7 @@ import { ImportHub } from "./components/ImportHub";
 import { LibrarySidebar } from "./components/LibrarySidebar";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { TopBar } from "./components/TopBar";
-import { DrumSoundsModal, SettingsModal } from "./components/modals/WorkbenchModals";
+import { SettingsModal } from "./components/modals/WorkbenchModals";
 import { PerformanceScoreHeader } from "./components/modals/PerformanceScore";
 import { WheelSelect } from "./components/WheelSelect";
 import { tr } from "./i18n";
@@ -832,8 +832,10 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     const { container, findByText } = render(<App />);
     const click = (selector: string) => fireEvent.click(document.querySelector(selector)!);
     fireEvent.click(await findByText("DemoBeat"));
-    await waitFor(() => expect(container.querySelector("#scoreCheckBtn")).toHaveTextContent(/练习编配|Practice/));
-    click("#scoreCheckBtn");
+    await waitFor(() => expect(container.querySelector("#agentToggle")).toBeInTheDocument());
+    click("#agentToggle");
+    fireEvent.click(screen.getByRole("tab", { name: /校对清单|Checklist/ }));
+    expect(container.querySelector(".wb-right-pane #scoreCheckPanel")).toBeInTheDocument();
     click("#expertSelectAll");
     click("#expertApply");
     expect(document.querySelector("#confirmActionModal")).toHaveTextContent(/1 处|1 position/);
@@ -883,9 +885,9 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     stubFetchWithWarnings([], song);
     const { container, findByText } = render(<App />);
     fireEvent.click(await findByText("DemoBeat"));
-    await waitFor(() => expect(container.querySelector("#scoreCheckBtn")).toBeInTheDocument());
-    expect(container.querySelector("#scoreCheckBtn")).toHaveTextContent(/编配可回退|Revert practice/i);
-    fireEvent.click(container.querySelector("#scoreCheckBtn")!);
+    await waitFor(() => expect(container.querySelector("#agentToggle")).toBeInTheDocument());
+    fireEvent.click(container.querySelector("#agentToggle")!);
+    fireEvent.click(screen.getByRole("tab", { name: /校对清单|Checklist/ }));
     fireEvent.click(container.querySelector("#practiceTab")!);
     expect(container.querySelector(".wb-practice-section")).toHaveTextContent(/拍手|handclaps/i);
     expect(container.querySelector("#practiceRevert")).toBeDisabled();
@@ -908,10 +910,10 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     fireEvent.click(await findByText("DemoBeat"));
     const rows = () => container.querySelectorAll(".wb-expert-row");
     const click = (selector: string) => fireEvent.click(document.querySelector(selector)!);
-    await waitFor(() => expect(container.querySelector("#scoreCheckBtn")).toBeInTheDocument());
-    expect(container.querySelector("#scoreCheckBtn")).toHaveTextContent("校对建议 2");
-    expect(container.querySelector("#scoreCheckBtn")).toHaveAttribute("title", expect.stringContaining("校对建议"));
-    click("#scoreCheckBtn");
+    await waitFor(() => expect(container.querySelector("#agentToggle")).toBeInTheDocument());
+    click("#agentToggle");
+    fireEvent.click(screen.getByRole("tab", { name: /校对清单|Checklist/ }));
+    expect(container.querySelector(".wb-check-badge")).toHaveTextContent("2");
     expect(container.querySelector(".wb-expert-head strong")).toHaveTextContent("校对建议");
     expect(rows()).toHaveLength(2);
     expect(rows()[0]).toHaveTextContent(/底鼓|Kick/);
@@ -952,10 +954,10 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     click("#expertSelectAll");
     click("#expertKeep");
     expect(container.querySelector("#notices")).toBeNull();
-    expect(container.querySelector("#scoreCheckBtn")).not.toHaveAttribute("data-pending");
+    expect(container.querySelector(".wb-check-badge")).toBeNull();
     click("#undoEdit");
     expect(container.querySelector("#notices")).toBeInTheDocument();
-    expect(container.querySelector("#scoreCheckBtn")).toHaveAttribute("data-pending");
+    expect(container.querySelector(".wb-check-badge")).toHaveTextContent("2");
   });
 
   it("discards expert confirmation if the document changes under the dialog", async () => {
@@ -969,9 +971,10 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     stubFetchWithWarnings(["ADT timing [2]"], song);
     const { container, findByText } = render(<App />);
     fireEvent.click(await findByText("DemoBeat"));
-    await waitFor(() => expect(container.querySelector("#scoreCheckBtn")).toBeInTheDocument());
+    await waitFor(() => expect(container.querySelector("#agentToggle")).toBeInTheDocument());
     const click = (selector: string) => fireEvent.click(document.querySelector(selector)!);
-    click("#scoreCheckBtn");
+    click("#agentToggle");
+    fireEvent.click(screen.getByRole("tab", { name: /校对清单|Checklist/ }));
     click(".wb-notice-item .wb-notice-fix-btn");
     click("#expertSelectAll");
     click("#expertApply");
@@ -996,9 +999,10 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     stubFetchWithWarnings(["warning 1", "warning 2"], song);
     const { container, findByText } = render(<App />);
     fireEvent.click(await findByText("DemoBeat"));
-    await waitFor(() => expect(container.querySelector("#scoreCheckBtn")).toBeInTheDocument());
-    expect(container.querySelector("#scoreCheckBtn")).toHaveTextContent("1 suggested edit");
-    fireEvent.click(container.querySelector("#scoreCheckBtn")!);
+    await waitFor(() => expect(container.querySelector("#agentToggle")).toBeInTheDocument());
+    fireEvent.click(container.querySelector("#agentToggle")!);
+    fireEvent.click(screen.getByRole("tab", { name: /校对清单|Checklist/ }));
+    expect(container.querySelector(".wb-check-badge")).toHaveTextContent("3");
     expect(container.querySelector(".wb-expert-head strong")).toHaveTextContent("Suggested edits");
     fireEvent.click(container.querySelector(".wb-notices-head .wb-notice-fix-btn")!);
     expect(container.querySelectorAll(".wb-notice-item")).toHaveLength(0);
@@ -1013,8 +1017,9 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     stubFetchWithWarnings(["ADT timing [2]", "ADT hi-hat [1]"], song);
     const { container, findByText } = render(<App />);
     fireEvent.click(await findByText("DemoBeat"));
-    await waitFor(() => expect(container.querySelector("#scoreCheckBtn")).toBeInTheDocument());
-    fireEvent.click(container.querySelector("#scoreCheckBtn")!);
+    await waitFor(() => expect(container.querySelector("#agentToggle")).toBeInTheDocument());
+    fireEvent.click(container.querySelector("#agentToggle")!);
+    fireEvent.click(screen.getByRole("tab", { name: /校对清单|Checklist/ }));
     expect(container.querySelector("#notices")).toHaveTextContent(/核对节拍|Check timing/);
     expect(container.querySelector("#notices")).toHaveTextContent(/核对踩镲|Check hi-hat/);
     expect(container.querySelector("#notices")).not.toHaveTextContent(/一键修复|Quick fix|Fix all/);
@@ -1025,7 +1030,7 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     expect(container.querySelector(".wb-jump-chip")).toHaveTextContent("#1");
   });
 
-  it("keeps notices and checks behind one status bar button, in one panel", async () => {
+  it("hosts notices and checks inside the right dock Manual Review mode with no bottom-left yellow button", async () => {
     localStorage.clear();
     stubFetchWithWarnings(["1 个小节节奏识别损坏：[2]", "检测到 2 个连音符"]);
     const { container, findByText } = render(<App />);
@@ -1033,20 +1038,19 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
     fireEvent.click(await findByText("DemoBeat"));
     await waitFor(() => expect(container.querySelectorAll(".wb-bar-card").length).toBe(2));
 
-    // Notices sit collapsed behind #scoreCheckBtn in bottom-left #workbenchStatusBar by default
-    const statusBar = container.querySelector("#workbenchStatusBar")!;
-    const toggleBtn = statusBar.querySelector("#scoreCheckBtn") as HTMLButtonElement;
+    expect(container.querySelector("#scoreCheckBtn")).toBeNull();
+    const toggleBtn = container.querySelector("#agentToggle") as HTMLButtonElement;
     expect(toggleBtn).toBeInTheDocument();
     expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
     expect(container.querySelector("#notices .wb-notices-list")).not.toBeInTheDocument();
 
     fireEvent.click(toggleBtn);
     expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(screen.getByRole("tab", { name: /校对清单|Checklist/ }));
     const notices = container.querySelector("#notices")!;
     expect(notices).toBeInTheDocument();
     expect(notices.querySelector(".wb-notices-list")).toBeInTheDocument();
     expect(notices.closest("#scoreCheckPanel")).toContainElement(container.querySelector("#reviewLevels"));
-    expect(container.querySelectorAll("#scoreCheckBtn")).toHaveLength(1);
 
     // Clicking bar-jump chip #2 focuses bar 2
     const jumpChip = notices.querySelector(".wb-jump-chip") as HTMLButtonElement;
@@ -1156,31 +1160,83 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
       fireEvent.click(await findByText("DemoBeat"));
       await waitFor(() => expect(container.querySelectorAll(".wb-bar-card").length).toBe(2));
 
-      // Click bar 2 header toggles bar loop audition WITHOUT auto-selecting cell 0
+      // Click bar 2 header plays bar 2 once WITHOUT auto-selecting cell 0
       const bar2Head = container.querySelector('.wb-bar-card[data-bar="2"] .wb-bar-head')!;
       fireEvent.click(bar2Head);
       expect(container.querySelector('.wb-bar-card[data-bar="2"] .drum-cell.selected')).toBeNull();
+      expect(startSpy).toHaveBeenLastCalledWith(
+        expect.anything(),
+        1,
+        0,
+        expect.any(Function),
+        1,
+        expect.objectContaining({ playOnce: true }),
+      );
       await waitFor(() => expect(container.querySelector('.wb-bar-card[data-bar="2"]')).toHaveClass("playing"));
 
-      // Second click on the same bar header toggles audition off
+      // Clicking bar 2 header again before completion stops cleanly without leaving a playhead at the end
       fireEvent.click(bar2Head);
+      await waitFor(() => {
+        expect(container.querySelector('.wb-bar-card[data-bar="2"]')).not.toHaveClass("playing");
+        expect(container.querySelector('.wb-bar-card[data-bar="2"] .drum-grid-playhead')).not.toBeInTheDocument();
+        expect(container.querySelector('.wb-bar-card[data-bar="2"] .vexflow-stave-playhead')).not.toBeInTheDocument();
+      });
+
+      // Restart bar 2 once, then click the right-side loop button to switch into looping mode
+      fireEvent.click(bar2Head);
+      await waitFor(() => expect(container.querySelector('.wb-bar-card[data-bar="2"]')).toHaveClass("playing"));
+      const bar2LoopBtn = container.querySelector('.wb-bar-card[data-bar="2"] .wb-bar-audition-btn')!;
+      fireEvent.click(bar2LoopBtn);
+      expect(startSpy).toHaveBeenLastCalledWith(
+        expect.anything(),
+        1,
+        0,
+        expect.any(Function),
+        1,
+        expect.not.objectContaining({ playOnce: true }),
+      );
+      await waitFor(() => expect(bar2LoopBtn).toHaveAttribute("aria-pressed", "true"));
+
+      // Second click on the loop button toggles loop audition off
+      fireEvent.click(bar2LoopBtn);
       await waitFor(() =>
         expect(container.querySelector('.wb-bar-card[data-bar="2"]')).not.toHaveClass("playing"),
       );
 
-      // Clicking beat ruler cell seeks resting playhead cursor across grid and VexFlow stave
+      // Clicking beat ruler cell seeks resting playhead cursor across grid and VexFlow stave without marking the bar as playing
       const beat3 = container.querySelectorAll('.wb-bar-card[data-bar="1"] .drum-grid-beat-cell')[8]!;
       fireEvent.click(beat3);
       expect(container.querySelector('.wb-bar-card[data-bar="1"] .drum-grid-playhead')).toBeInTheDocument();
       expect(container.querySelector('.wb-bar-card[data-bar="1"] .vexflow-stave-playhead')).toBeInTheDocument();
+      expect(container.querySelector('.wb-bar-card[data-bar="1"]')).not.toHaveClass("playing");
 
       const bar2Beat3 = container.querySelectorAll('.wb-bar-card[data-bar="2"] .drum-grid-beat-cell')[8]!;
       fireEvent.click(bar2Beat3);
+      // Status bar uses beat-count format (e.g. 3, 1&) and hides drum name outside keyboard navigation
+      const hudFocus = container.querySelector(".wb-hud-focus")!;
+      expect(hudFocus.tagName).toBe("BUTTON");
+      expect(hudFocus.textContent).toMatch(/#2 · 3$/);
+      expect(hudFocus.textContent).not.toMatch(/Hi-Hat|Snare|Kick|China/);
+      // Half-beat cell shows 1& matching the bar ruler notation
+      const bar2OneAnd = container.querySelectorAll('.wb-bar-card[data-bar="2"] .drum-grid-beat-cell')[2]!;
+      fireEvent.click(bar2OneAnd);
+      expect(container.querySelector(".wb-hud-focus")?.textContent).toMatch(/#2 · 1&$/);
+      fireEvent.click(bar2Beat3);
+      const scrollSpy = vi.fn();
+      (container.querySelector('.wb-bar-card[data-bar="2"]') as HTMLElement).scrollIntoView = scrollSpy;
+      fireEvent.click(hudFocus);
+      expect(scrollSpy).toHaveBeenCalledTimes(1);
+      // Keyboard navigation adds the drum name AFTER the beat-count position
+      fireEvent.keyDown(window, { key: "ArrowRight" });
+      expect(container.querySelector(".wb-hud-focus")?.textContent).toMatch(/#\d+ · \d+(?:[ea&])? · .+/);
+      fireEvent.pointerDown(window);
+      expect(container.querySelector(".wb-hud-focus")?.textContent).toMatch(/#2 · 3$/);
       fireEvent.click(container.querySelector("#play")!);
       expect(startSpy).toHaveBeenLastCalledWith(expect.anything(), 1, 8, expect.any(Function), null, expect.objectContaining({ countIn: 0 }));
       fireEvent.click(container.querySelector("#stop")!);
       expect(container.querySelector('.wb-bar-card[data-bar="2"] .drum-grid-playhead')).not.toBeInTheDocument();
       expect(container.querySelector('.wb-bar-card[data-bar="1"] .drum-grid-playhead')).toBeInTheDocument();
+      expect(container.querySelector('.wb-bar-card[data-bar="1"]')).not.toHaveClass("playing");
       fireEvent.click(container.querySelector("#play")!);
       expect(startSpy).toHaveBeenLastCalledWith(expect.anything(), 0, 0, expect.any(Function), null, expect.any(Object));
       fireEvent.click(container.querySelector("#stop")!);
@@ -1329,24 +1385,11 @@ describe("Workbench layout, notices, library filter, lightbox, and wheel ergonom
       expect(row.querySelector(".wb-wheel-select.wb-sound-select .wb-wheel-trigger")).toBeInTheDocument();
       expect(row.querySelector("select:not(.wb-wheel-native-proxy)")).toBeNull();
       expect(row.querySelector("button")).toBeInTheDocument();
-      const uploadLabel = row.querySelector("label.wb-sound-upload-btn");
-      expect(uploadLabel).toBeInTheDocument();
-      expect(uploadLabel?.querySelector('input[type="file"]')).toBeInTheDocument();
+      const uploadBtn = row.querySelector("button.wb-sound-upload-btn");
+      expect(uploadBtn).toBeInTheDocument();
+      expect(uploadBtn?.nextElementSibling).toMatchObject({ tagName: "INPUT", type: "file" });
     }
     settingsRender.unmount();
-
-    const modalRoot = render(
-      <DrumSoundsModal
-        lang="zh"
-        drums={["Snare", "Kick"]}
-        onSelectVariant={vi.fn()}
-        onPreviewDrum={vi.fn()}
-        onClose={vi.fn()}
-      />,
-    );
-    await waitFor(() => {
-      expect(modalRoot.baseElement.querySelectorAll(".wb-sound-row")).toHaveLength(2);
-    });
   });
 
   it("removes brand mark/subtitle, uses single settings trigger, supports 4 bars per row, and aligns DrumGrid lane colors", async () => {
@@ -1447,7 +1490,6 @@ describe("Narrow-viewport chrome alignment with Drummer header & transport", () 
         onToggleSource={vi.fn()}
         onOpenFullScore={vi.fn()}
         onOpenPerformance={vi.fn()}
-        onOpenScoreInfo={vi.fn()}
         onAttachAudio={vi.fn()}
         onReplaceScore={vi.fn()}
         onSeparateStems={vi.fn()}
@@ -1689,7 +1731,7 @@ describe("Narrow-viewport chrome alignment with Drummer header & transport", () 
     it("shows a separate engraving icon without adding glyphs to note value labels", () => {
       const { popover, getByRole } = openMeter();
       const noteValue = popover()!.querySelectorAll<HTMLButtonElement>(".wb-wheel-trigger")[1];
-      expect(noteValue).toHaveAccessibleName("Quarter note");
+      expect(noteValue).toHaveAccessibleName(/Quarter note/);
       expect(noteValue.querySelector(".wb-meter-note-icon")).toHaveAttribute("aria-hidden", "true");
       expect(popover()!.querySelector(".wb-meter-slash")).toHaveAttribute("aria-hidden", "true");
       fireEvent.click(noteValue);
@@ -1979,7 +2021,6 @@ describe("Home hub, header trimming & export split button", () => {
       onToggleSource: vi.fn(),
       onOpenFullScore: vi.fn(),
       onOpenPerformance: vi.fn(),
-      onOpenScoreInfo: vi.fn(),
       onAttachAudio: vi.fn(),
       onReplaceScore: vi.fn(),
       onSeparateStems: vi.fn(),
@@ -2489,14 +2530,14 @@ describe("Home hub, header trimming & export split button", () => {
     // What is left is what actually works without a score — and nothing that is merely a setting
     // (theme switching lives in Settings), so the list is short and every row is meaningful.
     expect(labels).toEqual(
-      expect.arrayContaining(["Toggle Library", "Agent", "Drum Sounds", "Settings", "Keyboard Shortcuts"]),
+      expect.arrayContaining(["Toggle Library", "Agent", "Drum Sounds", "Library Backup", "Settings", "Keyboard Shortcuts"]),
     );
     expect(labels.some((l) => /^Theme:/i.test(l))).toBe(false);
     // Every row is either an app command or a library song (navigation) — nothing else.
     for (const b of items) {
       expect(["Action", "Library", "曲库"]).toContain(b.querySelector(".wb-cmd-group")?.textContent);
     }
-    expect(labels).toHaveLength(5 + 2); // 5 app commands + the fixture's two library songs
+    expect(labels).toHaveLength(6 + 2); // 6 app commands + the fixture's two library songs
     // The keyboard highlight is on the first row, which is runnable.
     expect(items[0]).toHaveClass("active");
     expect(items[0]).toBeEnabled();
@@ -2518,6 +2559,11 @@ describe("Home hub, header trimming & export split button", () => {
     // — and says why, so the row explains itself instead of looking broken.
     expect(byLabel(/Ghost Note/)).toBeEnabled();
     expect(byLabel(/^Paste$/)).toBeDisabled();
+    expect(byLabel(/Export DMO \(\.dmo\)/)).toBeEnabled();
+    expect(byLabel(/Export ZIP \(\.zip\)/)).toBeEnabled();
+    expect(byLabel(/^Go Home$/)).toBeEnabled();
+    expect(byLabel(/^Undo$/)).toBeDisabled();
+    expect(byLabel(/^Redo$/)).toBeDisabled();
     // Copying a bar satisfies it.
     fireEvent.click(byLabel(/^Copy$/));
     await waitFor(() => expect(baseElement.querySelector("#commandPalette")).not.toBeInTheDocument());
@@ -3588,7 +3634,7 @@ describe("Home hub, header trimming & export split button", () => {
     await waitFor(() => expect(document.querySelector("#lanBroadcastModal")).toHaveTextContent(/等待对方确认|Waiting consent/));
     await waitFor(() => expect(document.querySelector("#lanBroadcastModal")).toHaveTextContent(/发送完成|Completed: 1 sent/));
     expect(startDialogs).toEqual(["lanReceiveModal", "lanReceiveModal", "lanBroadcastModal"]);
-    const sendDialog = () => getByRole("dialog", { name: /发送到局域网设备|Send to LAN Devices/ });
+    const sendDialog = () => getByRole("dialog", { name: /分享到局域网|Share on LAN/ });
     fireEvent.click(within(sendDialog()).getAllByRole("button", { name: /^关闭$|^Close$/i }).at(-1)!);
     fireEvent.click(container.querySelector("#broadcastLanBtn")!);
     await waitFor(() => expect(broadcastStarts).toBe(2));
@@ -3665,7 +3711,7 @@ describe("Home hub, header trimming & export split button", () => {
     await waitFor(() => expect(container.querySelectorAll(".wb-bar-card")).toHaveLength(1));
 
     fireEvent.click(container.querySelector("#broadcastLanBtn")!);
-    const modal = await findByRole("dialog", { name: /发送到局域网设备|Send to LAN Devices/ });
+    const modal = await findByRole("dialog", { name: /分享到局域网|Share on LAN/ });
     const compatCheck = modal.querySelector("#lanExpandShuffle") as HTMLInputElement;
     expect(compatCheck).toBeInTheDocument();
     expect(compatCheck.checked).toBe(true);
@@ -4176,7 +4222,8 @@ describe("Marquee & selection blank-area dismiss", () => {
     await waitFor(() => expect(container.querySelector(".wb-song-item")).toBeInTheDocument());
     fireEvent.click(container.querySelector(".wb-song-item")!);
     await waitFor(() => expect(container.querySelectorAll(".grid-cell").length).toBeGreaterThan(0));
-    fireEvent.click(container.querySelector("#scoreCheckBtn")!);
+    fireEvent.click(container.querySelector("#agentToggle")!);
+    fireEvent.click(screen.getByRole("tab", { name: /校对清单|Checklist/ }));
     await waitFor(() => expect(container.querySelector("#scoreCheckSummary")).toHaveTextContent("No limb conflicts found"));
     expect(checks[0].song.drums).toEqual(fixture.drums);
 
@@ -4282,7 +4329,9 @@ describe("Marquee & selection blank-area dismiss", () => {
     expect(posted.find((p) => p.url.endsWith("/evidence"))!.body).toMatchObject({ startBar: 1, endBar: 2 });
 
     const restores = () => posted.filter((p) => p.url === "/api/versions" && p.body.action === "restore");
-    fireEvent.click(container.querySelector("#scoreCheckBtn")!);
+    fireEvent.click(container.querySelector("#agentToggle")!);
+    fireEvent.click(screen.getByRole("tab", { name: /校对清单|Checklist/ }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Overview" }));
     fireEvent.click(await screen.findByText("Before"));
     fireEvent.click(await screen.findByText("Keep current"));
     await waitFor(() => expect(screen.queryByText("Keep current")).toBeNull());

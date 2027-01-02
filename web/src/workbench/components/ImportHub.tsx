@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { AlertCircle, CheckCircle2, Link2, Loader2, Radio, Sparkles, Upload, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, Link2, Loader2, Radio, Sparkles, Square, Upload, X } from "lucide-react";
 import type { TranscriptionRoute } from "../api/desktopBridge";
 import { tPair, tr, type Lang } from "../i18n";
 import { Button, Input } from "../ui";
@@ -368,18 +368,18 @@ export const ImportHub: React.FC<ImportHubProps> = ({
                   <Button
                     id="importCancelBtn"
                     size="xs"
-                    variant="ghost"
+                    variant="danger"
                     disabled={cancellingJob}
                     aria-label={cancellingJob ? tPair(lang, "正在取消…", "Cancelling…") : tr(lang, "cancel")}
                     title={cancellingJob ? tPair(lang, "正在取消…", "Cancelling…") : tr(lang, "cancel")}
-                    style={{ padding: 0, width: 20, minWidth: 20, height: 20, minHeight: 20 }}
                     onClick={() => void onCancelJob(activeJob.name)}
                   >
                     {cancellingJob ? (
-                      <Loader2 size={13} className="wb-spin" aria-hidden="true" />
+                      <Loader2 size={12} className="wb-spin" aria-hidden="true" />
                     ) : (
-                      <X size={14} aria-hidden="true" />
+                      <Square size={11} aria-hidden="true" />
                     )}
+                    <span>{cancellingJob ? tPair(lang, "取消中…", "Cancelling…") : tr(lang, "cancel")}</span>
                   </Button>
                 )}
                 {activeJob.status === "done" && onOpenImportedSong && (

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CellState } from "../../drummer-shared/types/pattern";
 import { renderScoreSystem } from "../../drummer-shared/utils/vexflowRenderer";
@@ -41,10 +41,11 @@ const handlers = () => ({
   onListenFocus: vi.fn(), onPlayRate: vi.fn(), onJump: vi.fn(), onAudition: vi.fn(), onEdit: vi.fn(), onKeep: vi.fn(), onCompareBeat: vi.fn(), onRunLevel: vi.fn(), onRestoreVersion: vi.fn(),
   onSections: vi.fn(), onLayer: vi.fn(), onLayerSolo: vi.fn(), onLayerDone: vi.fn(), onPlayer: vi.fn(), onMark: vi.fn(), onOffset: vi.fn(), onSeparate: vi.fn(), onClose: vi.fn(),
 });
-const panel = (h: ReturnType<typeof handlers>, s = song()) =>
-  <ScoreCheckPanel lang="en" song={s} selectedBar={1} selectedCell={9} playRate={1} listenFocus="" layer="" layerSolo={false} versions={[{ version: "before-arrange", savedAt: 1 }, { version: "arrange", savedAt: 2 }]} runningLevel={null} player={DEFAULT_PLAYER} {...h} />;
+const panel = (h: ReturnType<typeof handlers>, s = song(), extra: Partial<React.ComponentProps<typeof ScoreCheckPanel>> = {}) =>
+  <ScoreCheckPanel lang="en" song={s} selectedBar={1} selectedCell={9} playRate={1} listenFocus="" layer="" layerSolo={false} versions={[{ version: "before-arrange", savedAt: 1 }, { version: "arrange", savedAt: 2 }]} runningLevel={null} player={DEFAULT_PLAYER} {...h} {...extra} />;
 
 beforeEach(() => {
+  localStorage.clear();
   vi.spyOn(studioApi, "checkScore").mockResolvedValue(result);
   vi.spyOn(studioApi, "stemStatus").mockResolvedValue({ stems: ["snare"] });
 });
@@ -84,7 +85,8 @@ it("names sections and shows fills", async () => {
   const h = handlers();
   render(panel(h, song({ sectionMarks: { "1": "Intro" } })));
   await screen.findByText("Three hands");
-  fireEvent.click(screen.getByRole("tab", { name: "Structure" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Score" }));
+  fireEvent.click(screen.getByRole("button", { name: "Structure" }));
   const input = await screen.findByLabelText("Section name at bar 3");
   expect((screen.getByLabelText("Section name at bar 1") as HTMLInputElement).value).toBe("Intro");
   fireEvent.change(input, { target: { value: " Chorus " } });
@@ -176,14 +178,15 @@ it("walks through layers and adapts the check to the drummer", async () => {
   const s = song({ layerReview: { skeleton: "old" } });
   s.grid[3][0] = 1;
   render(panel(h, s));
-  fireEvent.click(screen.getByRole("tab", { name: "Layers" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Score" }));
+  fireEvent.click(screen.getByRole("button", { name: "Layers" }));
   fireEvent.click(await screen.findByText("Timeline"));
   expect(h.onLayer).toHaveBeenCalledWith("timeline");
-  expect(screen.getByText("Changed since")).toBeTruthy();
-  fireEvent.click(screen.getByLabelText("Kick & snare finished"));
+  expect(screen.getByText("Needs recheck")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Kick & snare changed since review/i }));
   expect(h.onLayerDone).toHaveBeenCalledWith("skeleton", true);
-  fireEvent.click(screen.getByRole("tab", { name: "Playing" }));
-  fireEvent.click(await screen.findByLabelText("Double pedal"));
+  fireEvent.click(screen.getByRole("button", { name: "Playability" }));
+  fireEvent.click(await screen.findByRole("switch", { name: "Double pedal" }));
   expect(h.onPlayer).toHaveBeenCalledWith({ ...DEFAULT_PLAYER, doublePedal: false });
   fireEvent.click(screen.getByRole("button", { name: "Tom 2" }));
   expect(h.onPlayer.mock.lastCall![0].missing).toEqual(["Tom 2"]);
@@ -200,9 +203,9 @@ it("loops a beat, draws the spectrogram, compares tone and finds a known groove"
   fireEvent.click(screen.getByRole("tab", { name: "Listen" }));
   fireEvent.click(await screen.findByText("Loop beat 3"));
   expect(h.onAudition).toHaveBeenCalledWith(1, [8, 4]);
-  await screen.findByRole("option", { name: "Snare" });
-  fireEvent.change(screen.getByLabelText("Track"), { target: { value: "snare" } });
-  fireEvent.click(screen.getByText("Show #2"));
+  const trackTabs = await screen.findByRole("tablist", { name: "Spectrogram track" });
+  const snareTab = await within(trackTabs).findByRole("tab", { name: "Snare" });
+  fireEvent.click(snareTab);
   await screen.findByAltText(/Spectrogram of bar 2/);
   fireEvent.click(screen.getByLabelText("Enlarge spectrogram"));
   await screen.findByText("Bar 2 spectrogram");
@@ -269,22 +272,35 @@ it("offers three levels, takes machine changes back exactly, and starts or rever
     { bar: 3, cell: 7, drum: "Snare", from: 0, to: 2, rule: "heard" }] } });
   s.grid[2][23] = 2;
   s.grid[2][39] = 1; // The user has changed this one since, so it is no longer the machine's.
-  const view = render(panel(h, s));
+  const view = render(panel(h, s, { hasNotices: true }));
   expect(screen.getByText("Corrected 2 strokes at import")).toBeTruthy();
   fireEvent.click(screen.getByText("Take back"));
   const undone = applyScoreEdits(s, h.onEdit.mock.lastCall![0]);
   expect([undone.grid[1][0], undone.grid[2][23], undone.grid[2][39]]).toEqual([1, 0, 1]);
-  view.rerender(panel(h, undone));
+  view.rerender(panel(h, undone, { hasNotices: true }));
   fireEvent.click(await screen.findByText("Apply again"));
   expect(applyScoreEdits(undone, h.onEdit.mock.lastCall![0]).grid).toEqual(s.grid);
   fireEvent.click(document.getElementById("run-detail")!);
   expect(h.onRunLevel).toHaveBeenCalledWith("detail");
   fireEvent.click(screen.getByText("Before"));
   expect(h.onRestoreVersion).toHaveBeenCalledWith("before-arrange");
-  view.rerender(<ScoreCheckPanel {...panel(h, undone).props} versions={[{ version: "previous", savedAt: 1 }]} />);
+  view.rerender(panel(h, undone, { hasNotices: true, versions: [{ version: "previous", savedAt: 1 }] }));
   fireEvent.click(screen.getByText("Swap back the previous score"));
   expect(h.onRestoreVersion).toHaveBeenLastCalledWith("previous");
   // Nothing may replace the score under a running Agent, whichever level it is on.
-  view.rerender(<ScoreCheckPanel {...panel(h, undone).props} runningLevel="detail" />);
+  view.rerender(panel(h, undone, { hasNotices: true, runningLevel: "detail" }));
   expect(screen.queryByText("Before")).toBeNull();
+});
+
+it("provides an inline bar picker in Listen even when no bar is selected on the canvas", async () => {
+  const h = handlers();
+  render(panel(h, song(), { selectedBar: undefined, selectedCell: undefined }));
+  fireEvent.click(screen.getByRole("tab", { name: "Listen" }));
+  expect(await screen.findByText("Loop #1")).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Next bar" }));
+  expect(await screen.findByText("Loop #2")).toBeEnabled();
+  fireEvent.click(screen.getByText("Loop #2"));
+  expect(h.onAudition).toHaveBeenCalledWith(1);
+  fireEvent.click(screen.getByRole("button", { name: "Jump to bar" }));
+  expect(h.onJump).toHaveBeenCalledWith(1);
 });

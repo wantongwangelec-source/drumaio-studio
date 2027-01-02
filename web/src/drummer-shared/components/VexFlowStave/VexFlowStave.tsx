@@ -24,6 +24,7 @@ export interface VexFlowStaveProps {
   cursorCell?: number | null;
   cursorStep?: CursorStepMode;
   readCursorCell?: () => number | null;
+  registerCursorUpdater?: (fn: ((cell: number | null) => void) | null) => void;
   showClef?: boolean;
   showTimeSignature?: boolean;
   isLastBar?: boolean;
@@ -48,6 +49,7 @@ export const VexFlowStave: React.FC<VexFlowStaveProps> = React.memo(function Vex
   cursorCell = null,
   cursorStep = "sixteenth",
   readCursorCell,
+  registerCursorUpdater,
   showClef = true,
   showTimeSignature = false,
   isLastBar = false,
@@ -59,6 +61,12 @@ export const VexFlowStave: React.FC<VexFlowStaveProps> = React.memo(function Vex
   const hostRef = useRef<HTMLDivElement>(null);
   const playheadRef = useRef<HTMLDivElement>(null);
   const [metrics, setMetrics] = useState<BarNotationMetrics | null>(null);
+  const [ghostStyleRev, setGhostStyleRev] = useState(0);
+  useEffect(() => {
+    const onChange = () => setGhostStyleRev((n) => n + 1);
+    window.addEventListener("drumaio:ghost-style-change", onChange);
+    return () => window.removeEventListener("drumaio:ghost-style-change", onChange);
+  }, []);
   const [canRender, setCanRender] = useState<boolean>(() => typeof IntersectionObserver === "undefined");
   const shouldRender = canRender || cursorCell !== null || Boolean(readCursorCell);
   const tsNum = timeSignature[0];
@@ -121,7 +129,7 @@ export const VexFlowStave: React.FC<VexFlowStaveProps> = React.memo(function Vex
     } catch {
       // Keep previous render safe if VexFlow encounters transient layout state in tests
     }
-  }, [shouldRender, barGrid, drums, tsNum, tsDen, tuplets, cellTechniques, sticking, dynamics, width, height, showClef, showTimeSignature, isLastBar, inkColor, spacingMode]);
+  }, [shouldRender, barGrid, drums, tsNum, tsDen, tuplets, cellTechniques, sticking, dynamics, width, height, showClef, showTimeSignature, isLastBar, inkColor, spacingMode, ghostStyleRev]);
 
   const computeLeftPct = useCallback(
     (cellValue: number) => {
@@ -139,25 +147,58 @@ export const VexFlowStave: React.FC<VexFlowStaveProps> = React.memo(function Vex
     [cellsPerBar, cellsPerBeat, cursorStep, metrics, noteOnsets, spacingMode],
   );
 
-  const useSmoothLoop = Boolean(readCursorCell && (spacingMode === "natural" || cursorStep === "note"));
+  const applyCursorCell = useCallback(
+    (live: number | null) => {
+      const el = playheadRef.current;
+      if (!el || !metrics || live === null || live < 0) return;
+      const leftPct = computeLeftPct(live);
+      const translatePct = leftPct * Math.max(1, cellsPerBar);
+      el.style.left = "0%";
+      el.style.transform = `translateX(${translatePct.toFixed(3)}%)`;
+    },
+    [cellsPerBar, computeLeftPct, metrics],
+  );
+
+  useLayoutEffect(() => {
+    if (!registerCursorUpdater) return;
+    registerCursorUpdater(metrics ? applyCursorCell : null);
+    return () => {
+      registerCursorUpdater(null);
+      if (playheadRef.current) {
+        playheadRef.current.style.transform = "";
+      }
+    };
+  }, [applyCursorCell, metrics, registerCursorUpdater]);
+
+  const useSmoothLoop = Boolean(
+    !registerCursorUpdater && readCursorCell && (spacingMode === "natural" || cursorStep === "note"),
+  );
 
   useLayoutEffect(() => {
     if (!useSmoothLoop || !readCursorCell || !metrics || !playheadRef.current) return;
     let frame = 0;
     const tick = () => {
-      const el = playheadRef.current;
-      if (!el) return;
-      const live = readCursorCell();
-      if (live !== null && live >= 0) {
-        el.style.left = `${computeLeftPct(live).toFixed(3)}%`;
-      }
+      applyCursorCell(readCursorCell());
       frame = requestAnimationFrame(tick);
     };
     tick();
-    return () => cancelAnimationFrame(frame);
-  }, [computeLeftPct, metrics, readCursorCell, useSmoothLoop]);
+    return () => {
+      cancelAnimationFrame(frame);
+      if (playheadRef.current) {
+        playheadRef.current.style.transform = "";
+      }
+    };
+  }, [applyCursorCell, metrics, readCursorCell, useSmoothLoop]);
 
-  const showCursor = Boolean(metrics && (useSmoothLoop || (cursorCell !== null && cursorCell >= 0)));
+  useLayoutEffect(() => {
+    if (!registerCursorUpdater && !useSmoothLoop && playheadRef.current) {
+      playheadRef.current.style.transform = "";
+    }
+  }, [registerCursorUpdater, useSmoothLoop]);
+
+  const showCursor = Boolean(
+    metrics && (registerCursorUpdater || useSmoothLoop || (cursorCell !== null && cursorCell >= 0)),
+  );
   const widthPct = 100 / Math.max(1, cellsPerBar);
   const staticLeftPct =
     cursorCell !== null && cursorCell >= 0 && metrics ? computeLeftPct(cursorCell) : 0;
@@ -170,10 +211,17 @@ export const VexFlowStave: React.FC<VexFlowStaveProps> = React.memo(function Vex
           ref={playheadRef}
           className="vexflow-stave-playhead"
           aria-hidden="true"
-          style={{
-            left: `${staticLeftPct.toFixed(3)}%`,
-            width: `${widthPct.toFixed(4)}%`,
-          }}
+          style={
+            registerCursorUpdater
+              ? {
+                  left: "0%",
+                  width: `${widthPct.toFixed(4)}%`,
+                }
+              : {
+                  left: `${staticLeftPct.toFixed(3)}%`,
+                  width: `${widthPct.toFixed(4)}%`,
+                }
+          }
         />
       )}
     </div>

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ChevronLeft, ChevronRight, ListChecks, Loader2, Radio, X } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, Loader2, Radio, X } from "lucide-react";
 import {
   CELL_ACCENT,
   CELL_DOUBLE_32,
@@ -22,6 +22,7 @@ import {
   type TupletHitKind,
 } from "./drummer-shared/types/pattern";
 import { isCursorStepMode, type CursorStepMode } from "./drummer-shared/utils/cursor";
+import { isGhostNoteStyle, type GhostNoteStyle } from "./drummer-shared/utils/vexflowRenderer";
 import { sanitizeDrumMix, type DrumMixMap } from "./drummer-shared/domain/drumMix";
 import { attacks, canHaveSticking, stickingHandAt, VALID_HANDS } from "./drummer-shared/domain/sticking";
 import { drumTechniques, parseTechniqueKey, TECHNIQUE_MARKS, techniqueKey, type CellTechniques, type DrumTechnique } from "./drummer-shared/domain/techniques";
@@ -79,7 +80,6 @@ import { createStageProgressTracker } from "./workbench/utils/stageProgress";
 import { PracticeModal } from "./workbench/components/modals/PracticeModal";
 import { DraftModal } from "./workbench/components/modals/DraftModal";
 import { BackingOffsetModal } from "./workbench/components/modals/BackingOffsetModal";
-import { LibraryBackupModal } from "./workbench/components/modals/LibraryBackupModal";
 import {
   BoundedHistory,
   clearBarAt,
@@ -135,9 +135,11 @@ import { LibrarySidebar } from "./workbench/components/LibrarySidebar";
 import { EditorToolbar, type BarsPerRowMode } from "./workbench/components/EditorToolbar";
 import { BarCard } from "./workbench/components/BarCard";
 import { AgentDock } from "./workbench/components/AgentDock";
+import { notifySystem } from "./workbench/components/agent/helpers";
 import { ApprovalModal } from "./workbench/components/ApprovalModal";
 import { ContextMenu, type ContextMenuItem } from "./workbench/components/ContextMenu";
 import { CommandPalette, type CommandPaletteAction } from "./workbench/components/CommandPalette";
+import { EXPORT_FORMATS, formatExportLabel } from "./workbench/components/exportFormats";
 import { ShortcutsModal } from "./workbench/components/ShortcutsModal";
 import { OnboardingTour } from "./workbench/components/OnboardingTour";
 import { ONBOARDING_STEPS, createStarterGrooveSong, isTutorialDemoSong } from "./workbench/onboarding/steps";
@@ -169,7 +171,6 @@ import {
   AIImportModal,
   FullScoreModal,
   PerformanceModal,
-  ScoreInfoModal,
   SettingsModal,
   type SettingsTab,
 } from "./workbench/components/modals/WorkbenchModals";
@@ -521,12 +522,21 @@ export const App: React.FC = () => {
     const saved = typeof localStorage !== "undefined" ? localStorage.getItem("drumaio.cursorStep") : null;
     return isCursorStepMode(saved) ? saved : "sixteenth";
   });
-  const { expertGroups, practiceCount, appliedPracticeCount } = useMemo(() => {
+  const [ghostNoteStyle, setGhostNoteStyle] = useState<GhostNoteStyle>(() => {
+    const saved = typeof localStorage !== "undefined" ? localStorage.getItem("drumaio.ghostNoteStyle") : null;
+    return isGhostNoteStyle(saved) ? saved : "small";
+  });
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.dataset.ghostNoteStyle = ghostNoteStyle;
+      window.dispatchEvent(new Event("drumaio:ghost-style-change"));
+    }
+  }, [ghostNoteStyle]);
+  const { expertGroups, practiceCount } = useMemo(() => {
     const groups = availableExpertChanges(song);
     return {
       expertGroups: groups,
       practiceCount: groups.pending.filter(c => c.practice).length,
-      appliedPracticeCount: groups.applied.filter(c => c.practice).length,
     };
   }, [song]);
   const hasExpertReview = expertGroups.pending.length + expertGroups.applied.length > 0;
@@ -545,9 +555,18 @@ export const App: React.FC = () => {
     cellIndex: 0,
     auditionBar: null,
   });
+  const [auditionOnce, setAuditionOnce] = useState(false);
+  const auditionOnceRef = useRef(false);
+  useEffect(() => {
+    if (!playback.playing && auditionOnceRef.current) {
+      auditionOnceRef.current = false;
+      setAuditionOnce(false);
+    }
+  }, [playback.playing]);
 
   const [selectedCell, setSelectedCell] = useState<{ bar: number; drum: number; cell: number } | null>(null);
   const [cursorPos, setCursorPos] = useState<{ bar: number; cell: number } | null>(null);
+  const [kbNavActive, setKbNavActive] = useState(false);
   const [marquee, setMarquee] = useState<MarqueeRange | null>(null);
   const [copiedBar, setCopiedBar] = useState<CopiedBarClipboard | null>(null);
 
@@ -571,9 +590,12 @@ export const App: React.FC = () => {
   });
 
   const [modal, setModal] = useState<
-    null | "aiImport" | "fullScore" | "scoreInfo" | "performance" | "practice" | "draft" | "offset" | "libraryBackup"
+    null | "aiImport" | "fullScore" | "performance" | "practice" | "draft" | "offset"
   >(null);
-  const [scoreCheckOpen, setScoreCheckOpen] = useState(false);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
+  const [detectingTempo, setDetectingTempo] = useState(false);
+  const [separatingStems, setSeparatingStems] = useState(false);
+  const [rightDockMode, setRightDockMode] = useState<"agent" | "check">("agent");
   const [listenFocus, setListenFocus] = useState<ListenFocus>("");
   const [layer, setLayer] = useState<Layer | "">("");
   const [layerSolo, setLayerSolo] = useState(false);
@@ -604,6 +626,8 @@ export const App: React.FC = () => {
   const handledLanImportsRef = useRef<Set<string>>(new Set());
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [agentDockOpen, setAgentDockOpen] = useState(false);
+  const agentDockOpenRef = useRef(false);
+  agentDockOpenRef.current = agentDockOpen;
   const [agentDraft, setAgentDraft] = useState<AgentDraft | null>(null);
   const [agentTask, setAgentTask] = useState<AgentTask | null>(null);
   const [runningLevel, setRunningLevel] = useState<AgentLevel | null>(null);
@@ -690,6 +714,7 @@ export const App: React.FC = () => {
       showDrumLabels: labels,
       barsPerRow: bpr,
       cursorStep: step,
+      ghostNoteStyle: savedGhostStyle,
       drumMix: savedMix,
       onboardingCompleted,
       pdfImportMode: savedPdfMode,
@@ -704,6 +729,7 @@ export const App: React.FC = () => {
       setShowDrumLabels(labels);
       setBarsPerRow(bpr);
       setCursorStep(step);
+      setGhostNoteStyle(savedGhostStyle);
       setDrumMix(savedMix);
       setPdfImportMode(savedPdfMode);
       setVideoImportMode(savedVideoMode);
@@ -793,17 +819,24 @@ export const App: React.FC = () => {
 
   const startSidebarResize = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
+    const target = e.currentTarget;
+    target.setPointerCapture?.(e.pointerId);
     const startX = e.clientX;
     const startW = sidebarWidth;
+    const minCenter = Math.min(420, Math.max(240, (window.innerWidth || 1280) - 768));
+    const rightOpen = agentDockOpen || (!uiState.safeMode && Object.values(uiState.spec.widgets || {}).some((w) => (w.slot || "rightDock.widgets") === "rightDock.widgets"));
+    const maxW = Math.min(440, Math.max(200, (window.innerWidth || 1280) - minCenter - (rightOpen ? rightPaneWidth : 0)));
     let latestW = startW;
     const onMove = (ev: PointerEvent) => {
-      latestW = Math.max(200, Math.min(440, Math.round(startW + (ev.clientX - startX))));
+      latestW = Math.max(200, Math.min(maxW, Math.round(startW + (ev.clientX - startX))));
       setSidebarWidth(latestW);
     };
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
       try {
+        target.releasePointerCapture?.(e.pointerId);
         localStorage.setItem("drumaio.sidebarWidth", String(latestW));
       } catch {
         // ignore
@@ -811,14 +844,19 @@ export const App: React.FC = () => {
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
-  }, [sidebarWidth]);
+    window.addEventListener("pointercancel", onUp);
+  }, [agentDockOpen, rightPaneWidth, sidebarWidth, uiState.safeMode, uiState.spec.widgets]);
 
   const startRightPaneResize = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
+    const target = e.currentTarget;
+    target.setPointerCapture?.(e.pointerId);
     const startX = e.clientX;
     const startW = rightPaneWidth;
     const dirSign = typeof document !== "undefined" && document.documentElement.dir === "rtl" ? 1 : -1;
-    const maxW = Math.min(720, Math.max(360, Math.round((window.innerWidth || 1280) * 0.6)));
+    const minCenter = Math.min(420, Math.max(240, (window.innerWidth || 1280) - 768));
+    const availMax = Math.max(300, (window.innerWidth || 1280) - minCenter - (sidebarOpen ? sidebarWidth : 0));
+    const maxW = Math.min(720, Math.max(300, Math.round((window.innerWidth || 1280) * 0.6)), availMax);
     let latestW = startW;
     const onMove = (ev: PointerEvent) => {
       latestW = Math.max(300, Math.min(maxW, Math.round(startW + dirSign * (ev.clientX - startX))));
@@ -827,7 +865,9 @@ export const App: React.FC = () => {
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
       try {
+        target.releasePointerCapture?.(e.pointerId);
         localStorage.setItem("drumaio.agentDockWidth", String(latestW));
       } catch {
         // ignore
@@ -835,7 +875,8 @@ export const App: React.FC = () => {
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
-  }, [rightPaneWidth]);
+    window.addEventListener("pointercancel", onUp);
+  }, [rightPaneWidth, sidebarOpen, sidebarWidth]);
 
   const handleChangeTheme = useCallback((nextTheme: string) => {
     setThemeName(nextTheme);
@@ -891,6 +932,11 @@ export const App: React.FC = () => {
     persistDesktopPreferences({ cursorStep: next });
   }, []);
 
+  const handleChangeGhostNoteStyle = useCallback((next: GhostNoteStyle) => {
+    setGhostNoteStyle(next);
+    persistDesktopPreferences({ ghostNoteStyle: next });
+  }, []);
+
   const handleChangePdfImportMode = useCallback((next: PdfImportMode) => {
     setPdfImportMode(next);
     persistDesktopPreferences({ pdfImportMode: next });
@@ -904,6 +950,7 @@ export const App: React.FC = () => {
   const refreshLibrary = useCallback(async () => {
     try {
       const list = await studioApi.listVideos();
+      setLibraryError(null);
       setSongs((prev) => {
         if (prev.length === list.length && JSON.stringify(prev) === JSON.stringify(list)) {
           return prev;
@@ -911,15 +958,19 @@ export const App: React.FC = () => {
         return list;
       });
       return list;
-    } catch {
+    } catch (err) {
+      setLibraryError(err instanceof Error ? err.message : String(err));
       return [];
     } finally {
       setLibraryLoading(false);
     }
   }, []);
 
+  const scoreCheckOpen = Boolean(agentDockOpen && rightDockMode === "check" && song);
+
   const handleInspectWarning = useCallback(() => {
-    setScoreCheckOpen(true);
+    setRightDockMode("check");
+    setAgentDockOpen(true);
   }, []);
 
   const applyLibraryPreferences = useCallback((raw: Record<string, unknown>) => {
@@ -1146,6 +1197,13 @@ export const App: React.FC = () => {
     if (bridge.onAgentApprovalRequest) {
       unsubApproval = bridge.onAgentApprovalRequest((req) => {
         setApprovalQueue((prev) => [...prev, req]);
+        if (typeof document !== "undefined" && (!document.hasFocus() || document.hidden || !agentDockOpenRef.current)) {
+          notifySystem(
+            tPair(lang, "Drumaio Agent 需要确认", "Drumaio Agent needs approval"),
+            req.summary || req.tool || tPair(lang, "请在工作台中查看待确认操作。", "Review the pending action in Drumaio Studio."),
+            bridge,
+          );
+        }
       });
     }
     return () => {
@@ -1182,11 +1240,6 @@ export const App: React.FC = () => {
     setLayer("");
     setLayerSolo(false);
   }, []);
-
-  const toggleScoreCheck = useCallback(() => {
-    setScoreCheckOpen((open) => !open);
-    clearListeningAids();
-  }, [clearListeningAids]);
 
   // A band filter or layer view belongs to one listening task. Do not carry it into another song or a performance.
   useEffect(() => {
@@ -2398,9 +2451,9 @@ export const App: React.FC = () => {
       bgmStemRef.current = resolved;
       setStatusText(
         resolved === "no_drums"
-          ? tPair(lang, "伴奏音轨：去鼓伴奏", "Backing audio: Minus-drums BGM")
+          ? tPair(lang, "伴奏音轨：无鼓伴奏", "Backing audio: Minus-drums BGM")
           : resolved === "drums"
-            ? tPair(lang, "伴奏音轨：仅鼓轨", "Backing audio: Separated drums")
+            ? tPair(lang, "伴奏音轨：分离鼓轨", "Backing audio: Separated drums")
             : tPair(lang, "伴奏音轨：原音频", "Backing audio: Original audio"),
       );
       if (Boolean(cur.removeDrumsFromBgm) !== nextRemove) {
@@ -2473,8 +2526,9 @@ export const App: React.FC = () => {
   }, [lang, mutateSong, practice, reportError, separatingNoDrums]);
 
   const separateCurrentStems = () => {
-    if (!song) return;
+    if (!song || separatingStems) return;
     const targetName = song.name;
+    setSeparatingStems(true);
     void studioApi
       .separateStems(targetName)
       .then(async (res) => {
@@ -2522,7 +2576,8 @@ export const App: React.FC = () => {
         void refreshLibrary();
         setStatusText(tPair(lang, "分轨分离完成", "Stem separation complete"));
       })
-      .catch((e) => reportError(e));
+      .catch((e) => reportError(e))
+      .finally(() => setSeparatingStems(false));
   };
 
   const handleCycleBgmStem = useCallback(() => {
@@ -2747,7 +2802,7 @@ export const App: React.FC = () => {
             setSettingsTab(null);
             setLanShare(null);
             setShortcutsOpen(false);
-            setScoreCheckOpen(false);
+            if (rightDockMode === "check") setAgentDockOpen(false);
           } else if (m === "aiSettings") {
             setModal(null);
             setSettingsTab("ai");
@@ -2755,7 +2810,8 @@ export const App: React.FC = () => {
             setModal(null);
             setSettingsTab(m);
           } else if (m === "scoreCheck") {
-            setScoreCheckOpen(true);
+            setRightDockMode("check");
+            setAgentDockOpen(true);
           } else if (m === "shortcuts") {
             setShortcutsOpen(true);
           } else if (m === "lanReceive") {
@@ -2764,15 +2820,16 @@ export const App: React.FC = () => {
           } else if (m === "lanSend" && songRef.current) {
             setModal(null);
             setLanShare({ kind: "send", songName: songRef.current.name });
+          } else if (m === "libraryBackup") {
+            setModal(null);
+            setSettingsTab("backup");
           } else if (
             m === "performance" ||
             m === "offset" ||
             m === "practice" ||
-            m === "scoreInfo" ||
             m === "fullScore" ||
             m === "aiImport" ||
-            m === "draft" ||
-            m === "libraryBackup"
+            m === "draft"
           ) {
             setSettingsTab(null);
             setLanShare(null);
@@ -2902,7 +2959,6 @@ export const App: React.FC = () => {
           else if (
             m === "aiImport" ||
             m === "fullScore" ||
-            m === "scoreInfo" ||
             m === "performance"
           ) {
             setModal(m);
@@ -2987,16 +3043,37 @@ export const App: React.FC = () => {
   }, []);
 
   const auditionBarAt = useCallback(
-    (bi: number, loopCells?: [number, number]) => {
+    (bi: number, loopCells?: [number, number], opts?: { once?: boolean }) => {
       const cur = songRef.current;
       if (!cur) return;
-      if (!loopCells && playbackRef.current.playing && playbackRef.current.auditionBar === bi) {
+      const once = Boolean(opts?.once);
+      if (
+        !loopCells &&
+        playbackRef.current.playing &&
+        playbackRef.current.auditionBar === bi &&
+        auditionOnceRef.current === once
+      ) {
+        auditionOnceRef.current = false;
+        setAuditionOnce(false);
         audioRef.current?.stop();
+        setCursorPos(null);
       } else {
+        auditionOnceRef.current = once;
+        setAuditionOnce(once);
         void audioRef.current?.start(cur, bi, 0, setPlayback, bi, {
           backingStem: bgmStemRef.current || undefined,
           backingStems: selectedKitStemsRef.current.length ? selectedKitStemsRef.current : undefined,
           loopCells,
+          ...(once
+            ? {
+                playOnce: true,
+                onEnd: () => {
+                  auditionOnceRef.current = false;
+                  setAuditionOnce(false);
+                  setCursorPos(null);
+                },
+              }
+            : {}),
         });
       }
     },
@@ -3022,6 +3099,7 @@ export const App: React.FC = () => {
       if (!(await persistCurrentSong())) throw new Error(tPair(lang, "保存失败，没有开始校对", "Saving failed, so the pass was not started"));
       await studioApi.changeVersion(cur.name, "save", `before-${level}`);
       void refreshVersions(cur.name);
+      setRightDockMode("agent");
       setAgentDockOpen(true);
       setAgentTask({ id: `${level}-${Date.now()}`, level, song: cur.name, text: levelPrompt(level, cur.name, isChinese(lang)) });
     } catch (e) {
@@ -3119,6 +3197,7 @@ export const App: React.FC = () => {
   }, [reportError]);
 
   const handleAuditionBar = useCallback((bi: number) => auditionBarAt(bi), [auditionBarAt]);
+  const handlePlayBarOnce = useCallback((bi: number) => auditionBarAt(bi, undefined, { once: true }), [auditionBarAt]);
 
   const copyBarAt = useCallback((bi: number) => {
     const cur = songRef.current;
@@ -3228,8 +3307,9 @@ export const App: React.FC = () => {
         return sel;
       });
       mutateSong((p) => deleteBarAt(p, bi));
+      setStatusText(tPair(lang, `已删除第 ${bi + 1} 小节（可按 Ctrl+Z 撤销）`, `Deleted bar ${bi + 1} (press Ctrl+Z to undo)`));
     },
-    [mutateSong],
+    [lang, mutateSong],
   );
 
   const toggleSystemBreakAt = useCallback(
@@ -3433,7 +3513,9 @@ export const App: React.FC = () => {
 
   const handleToggleSidebar = useCallback(() => setSidebarOpen((v) => !v), []);
   const handleCollapseSidebar = useCallback(() => setSidebarOpen(false), []);
-  const handleToggleAgent = useCallback(() => setAgentDockOpen((v) => !v), []);
+  const handleToggleAgent = useCallback(() => {
+    setAgentDockOpen((open) => !open);
+  }, []);
   const handleOpenSettingsGeneral = useCallback(() => {
     setSettingsTab(updateState.status === "ready" ? "updates" : "general");
   }, [updateState.status]);
@@ -3510,10 +3592,14 @@ export const App: React.FC = () => {
   const keyDownHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
   useLayoutEffect(() => {
     keyDownHandlerRef.current = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       const target = e.target as HTMLElement | null;
       if (target instanceof Element && target.closest(".wb-lightbox-card")) return;
-      if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
+      if (target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable)) return;
       if (contextMenu) return;
+      const anyBlockingDialogOpen = Boolean(
+        modal || settingsTab || commandPaletteOpen || shortcutsOpen || confirmDialog || intakeState || lanShare || activeApproval,
+      );
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -3541,7 +3627,6 @@ export const App: React.FC = () => {
           return;
         }
         if (modal) {
-          setModal(null);
           return;
         }
         if (onboardingOpen) {
@@ -3554,7 +3639,7 @@ export const App: React.FC = () => {
         }
         return;
       }
-      if (modal || settingsTab || commandPaletteOpen || shortcutsOpen) return;
+      if (anyBlockingDialogOpen) return;
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
         e.preventDefault();
@@ -3597,40 +3682,44 @@ export const App: React.FC = () => {
         void persistCurrentSong();
         return;
       }
-      if (e.key === " ") {
+      if (e.key === " " && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const interactiveTarget =
+          target instanceof Element &&
+          Boolean(target.closest('button, a, [role="button"], [role="switch"], [role="tab"], [role="slider"]'));
+        if (interactiveTarget) return;
         e.preventDefault();
         controlPlayback(playback.playing ? "pause" : "play");
         return;
       }
-      if (e.key === "-" || e.key === "_") {
+      if ((e.key === "-" || e.key === "_") && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         const delta = e.shiftKey ? 5 : 1;
         mutateSong((p) => ({ ...p, bpm: Math.max(20, Math.round(p.bpm) - delta) }));
         return;
       }
-      if (e.key === "=" || e.key === "+") {
+      if ((e.key === "=" || e.key === "+") && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         const delta = e.shiftKey ? 5 : 1;
         mutateSong((p) => ({ ...p, bpm: Math.min(360, Math.round(p.bpm) + delta) }));
         return;
       }
-      if (e.key.toLowerCase() === "n" && !e.ctrlKey && !e.metaKey) {
+      if (e.key.toLowerCase() === "n" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         if (e.shiftKey) handleToggleNaturalSpacing();
         else setShowNotation((v) => !v);
         return;
       }
-      if (e.key.toLowerCase() === "t" && !e.ctrlKey && !e.metaKey) {
+      if (e.key.toLowerCase() === "t" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         handleCycleTuplet();
         return;
       }
-      if (e.key.toLowerCase() === "d" && !e.ctrlKey && !e.metaKey) {
+      if (e.key.toLowerCase() === "d" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         handleCycleDynamics();
         return;
       }
-      if (e.key.toLowerCase() === "p" && !e.ctrlKey && !e.metaKey) {
+      if (e.key.toLowerCase() === "p" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         auditionBarAt(selectedCell?.bar ?? cursorPos?.bar ?? playback.barIndex ?? 0);
         return;
@@ -3650,7 +3739,12 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (e.key === "Tab") {
+      if (
+        e.key === "Tab" &&
+        selectedCell !== null &&
+        target instanceof Element &&
+        target.closest("#bars .wb-bar-card .drum-grid")
+      ) {
         e.preventDefault();
         setMarquee(null);
         const nextCur = moveCellCursor(
@@ -3801,11 +3895,13 @@ export const App: React.FC = () => {
           target.isContentEditable);
       if (!inEditable && kbKeys.has(e.key)) {
         document.getElementById("drumaio-spa-ready")?.setAttribute("data-kb-nav", "true");
+        setKbNavActive(true);
       }
       keyDownHandlerRef.current(e);
     };
     const clearKbNav = () => {
       document.getElementById("drumaio-spa-ready")?.removeAttribute("data-kb-nav");
+      setKbNavActive(false);
     };
     window.addEventListener("keydown", listener);
     window.addEventListener("pointerdown", clearKbNav, true);
@@ -3889,32 +3985,6 @@ export const App: React.FC = () => {
     },
     [lang, persistCurrentSong, reportError],
   );
-
-  const handleSaveExportDmo = useCallback(async () => {
-    const cur = songRef.current;
-    if (!cur) return;
-    if (isTutorialDemoSong(cur)) {
-      setStatusText(tPair(lang, "示例律动仅用于引导预览，创建或导入曲目后可保存", "Tutorial preview is in-memory; create or import a score to save"));
-      return;
-    }
-    const saved = await persistCurrentSong();
-    if (!saved) return;
-    const latest = songRef.current;
-    if (!latest) return;
-    setBusyCount((c) => c + 1);
-    try {
-      const res = await studioApi.exportSong(buildSavePayload(latest));
-      setStatusText(
-        res.path
-          ? `${tr(lang, "saved")} → ${res.path}`
-          : `${tr(lang, "saved")} (.dmo)`,
-      );
-    } catch (e) {
-          reportError(e);
-    } finally {
-      setBusyCount((c) => Math.max(0, c - 1));
-    }
-  }, [lang, persistCurrentSong]);
 
   const handleAttachAudioToCurrentSong = useCallback(
     (file: File) => {
@@ -4221,15 +4291,45 @@ export const App: React.FC = () => {
   );
 
   const selectionLabel = useMemo(() => {
+    const formatCell = (barIdx: number, cellIdx: number): string => {
+      if (!song) return String(cellIdx + 1);
+      const meter = song.bars[barIdx]?.meter ?? song.meter;
+      const cellsPerBeat = 16 / meter[1];
+      const beat = Math.floor(cellIdx / cellsPerBeat) + 1;
+      const sub = cellIdx % cellsPerBeat;
+      if (sub === 0) return String(beat);
+      if (cellsPerBeat === 4) return `${beat}${["", "e", "&", "a"][sub] ?? `+${sub}`}`;
+      if (cellsPerBeat === 2 && sub === 1) return `${beat}&`;
+      return `${beat}+${sub}`;
+    };
     if (marquee && song) {
       return `${tr(lang, "barPrefix")} #${marquee.barIndex + 1} · [${marquee.startCell + 1}..${marquee.endCell + 1}]`;
     }
-    if (selectedCell && song) {
+    if (kbNavActive && selectedCell && song) {
       const d = song.drums[selectedCell.drum] || "";
-      return `${tr(lang, "barPrefix")} #${selectedCell.bar + 1} · ${d} · ${selectedCell.cell + 1}`;
+      const posLabel = formatCell(selectedCell.bar, selectedCell.cell);
+      return d
+        ? `${tr(lang, "barPrefix")} #${selectedCell.bar + 1} · ${posLabel} · ${d}`
+        : `${tr(lang, "barPrefix")} #${selectedCell.bar + 1} · ${posLabel}`;
+    }
+    if (cursorPos && song) {
+      return `${tr(lang, "barPrefix")} #${cursorPos.bar + 1} · ${formatCell(cursorPos.bar, cursorPos.cell)}`;
+    }
+    if (selectedCell && song) {
+      return `${tr(lang, "barPrefix")} #${selectedCell.bar + 1}`;
     }
     return "";
-  }, [lang, marquee, selectedCell, song]);
+  }, [cursorPos, kbNavActive, lang, marquee, selectedCell, song]);
+
+  const handleFocusJump = useCallback(() => {
+    const targetBar =
+      marquee?.barIndex ??
+      (kbNavActive ? selectedCell?.bar : cursorPos?.bar ?? selectedCell?.bar);
+    if (typeof targetBar !== "number") return;
+    document
+      .querySelector(`.wb-bar-card[data-bar="${targetBar + 1}"]`)
+      ?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+  }, [cursorPos?.bar, kbNavActive, marquee?.barIndex, selectedCell?.bar]);
 
   const activeApproval = approvalQueue[0] || null;
   const handleApprovalRespond = useCallback(
@@ -4613,6 +4713,7 @@ export const App: React.FC = () => {
         disabled: running,
         onSelect: () => {
           setAgentDraft({ id: `retranscribe-${Date.now()}`, text: retranscribePrompt(item, isChinese(lang)) });
+          setRightDockMode("agent");
           setAgentDockOpen(true);
         },
       };
@@ -4991,8 +5092,36 @@ export const App: React.FC = () => {
         group: actGroup,
         label: tr(lang, "saveExport"),
         shortcut: "Ctrl+S",
-        run: () => void handleSaveExportDmo(),
+        run: () => void persistCurrentSong(),
       },
+      {
+        id: "cmd-undo",
+        group: actGroup,
+        label: tPair(lang, "撤销", "Undo"),
+        shortcut: "Ctrl+Z",
+        disabled: !historyRef.current.canUndo,
+        run: handleUndo,
+      },
+      {
+        id: "cmd-redo",
+        group: actGroup,
+        label: tPair(lang, "重做", "Redo"),
+        shortcut: "Ctrl+Shift+Z",
+        disabled: !historyRef.current.canRedo,
+        run: handleRedo,
+      },
+      {
+        id: "cmd-home",
+        group: actGroup,
+        label: tPair(lang, "返回首页", "Go Home"),
+        run: () => goHomeRef.current(),
+      },
+      ...EXPORT_FORMATS.map((f) => ({
+        id: `cmd-export-${f.value}`,
+        group: tPair(lang, "导出", "Export"),
+        label: `${tPair(lang, "导出", "Export")} ${formatExportLabel(f, lang)}`,
+        run: () => void handleConvertExport(f.value),
+      })),
       {
         id: "cmd-notation",
         group: actGroup,
@@ -5012,7 +5141,10 @@ export const App: React.FC = () => {
         group: actGroup,
         label: tPair(lang, "扒谱检查", "Score check"),
         run: () => {
-          if (songRef.current) setScoreCheckOpen(true);
+          if (songRef.current) {
+            setRightDockMode("check");
+            setAgentDockOpen(true);
+          }
         },
       },
       {
@@ -5026,7 +5158,7 @@ export const App: React.FC = () => {
       {
         id: "cmd-lan-broadcast",
         group: actGroup,
-        label: tPair(lang, "发送到局域网设备…", "Send to LAN devices…"),
+        label: tPair(lang, "分享到局域网…", "Share on LAN…"),
         run: () => {
           if (songRef.current) void handleBroadcastLan();
         },
@@ -5068,6 +5200,12 @@ export const App: React.FC = () => {
         run: () => setSettingsTab("sounds"),
       },
       {
+        id: "cmd-backup",
+        group: actGroup,
+        label: tPair(lang, "曲库备份", "Library Backup"),
+        run: () => setSettingsTab("backup"),
+      },
+      {
         id: "cmd-settings",
         group: actGroup,
         label: tr(lang, "settings"),
@@ -5097,9 +5235,12 @@ export const App: React.FC = () => {
     handleBroadcastLan,
     handleCellChange,
     handleCollapseSongToShuffle,
+    handleConvertExport,
     handleCycleDynamics,
     handleCycleTuplet,
-    handleSaveExportDmo,
+    handleRedo,
+    handleUndo,
+    persistCurrentSong,
     handleToggleNaturalSpacing,
     insertBarAtOffset,
     lang,
@@ -5270,6 +5411,8 @@ export const App: React.FC = () => {
               lang={lang}
               songs={songs}
               loading={libraryLoading}
+              loadError={libraryError}
+              onRetryLoad={() => void refreshLibrary()}
               currentName={song?.name ?? null}
               width={sidebarWidth}
               step={importStep}
@@ -5287,9 +5430,19 @@ export const App: React.FC = () => {
             <div
               className="wb-sidebar-resizer"
               role="separator"
+              tabIndex={0}
               aria-orientation="vertical"
+              aria-valuemin={200}
+              aria-valuemax={440}
+              aria-valuenow={sidebarWidth}
               aria-label={tPair(lang, "调节侧边栏宽度", "Resize library sidebar")}
               onPointerDown={startSidebarResize}
+              onKeyDown={(e) => {
+                if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                e.preventDefault();
+                const delta = e.key === "ArrowRight" ? 16 : -16;
+                setSidebarWidth((w) => Math.max(200, Math.min(440, w + delta)));
+              }}
             />
           </>
         )}
@@ -5307,6 +5460,7 @@ export const App: React.FC = () => {
                 spec={activeSpec}
                 scope={overlayScope}
                 lang={lang}
+                theme={themeName}
                 onDispatchAction={dispatchOverlayAction}
                 onRunMacro={runOverlayMacro}
                 onUpdateState={updateOverlayState}
@@ -5323,99 +5477,6 @@ export const App: React.FC = () => {
           />
 
           <main className="wb-workspace" id="workspace">
-
-        {scoreCheckOpen && song && (
-          <ScoreCheckPanel
-            key={song.name}
-            lang={lang}
-            song={song}
-            selectedBar={selectedCell?.bar}
-            playRate={playRate}
-            listenFocus={listenFocus}
-            onListenFocus={setListenFocus}
-            selectedCell={selectedCell?.cell}
-            layer={layer}
-            layerSolo={layerSolo}
-            onLayer={setLayer}
-            onLayerSolo={setLayerSolo}
-            onLayerDone={(id, done) => mutateSong((p) => markLayer(p, id, done))}
-            player={player}
-            onPlayer={handleChangePlayer}
-            onPlayRate={setPlayRate}
-            onJump={jumpToStroke}
-            onAudition={auditionBarAt}
-            onEdit={handleScoreEdits}
-            versions={versions}
-            runningLevel={runningLevel}
-            onRunLevel={(level) => void startAgentLevel(level)}
-            onRestoreVersion={(version) => void restoreVersion(version)}
-            onKeep={(items) => mutateSong((p) => keepAsWritten(p, items))}
-            onCompareBeat={compareBeat}
-            onSections={handleApplySections}
-            onMark={setSectionMark}
-            onOffset={(offsetMs) => mutateSong((p) => ({ ...p, offsetMs }))}
-            onSeparate={separateCurrentStems}
-            onClose={toggleScoreCheck}
-          >
-            {hasNotices && (
-              <div className="wb-notices" id="notices">
-              {hasExpertReview && (
-                <ExpertReviewPanel key={song.name} lang={lang} groups={expertGroups}
-                  onJump={jumpToExpertChange} onAction={handleExpertAction} />
-              )}
-              {(song.warnings.length > 0 || song.reviewStatus === "candidate") && (
-                <div className="wb-notices-head">
-                  <div className="wb-notices-summary">
-                    <AlertTriangle size={14} aria-hidden="true" />
-                    {song.reviewStatus === "candidate" && <strong>{tr(lang, "candidateWarning")}</strong>}
-                    {song.warnings.length > 0 && (
-                      <span>
-                        {tPair(
-                          lang,
-                          `共 ${song.warnings.length} 条识谱提示`,
-                          `${song.warnings.length} diagnostic notice(s)`,
-                        )}
-                      </span>
-                    )}
-                  </div>
-                  {song.warnings.length > 1 && !song.warnings.some(isAdtReview) && (
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      className="wb-notice-fix-btn"
-                      onClick={() => handleQuickFixWarning()}
-                    >
-                      {tPair(lang, "全部一键修复", "Fix all")}
-                    </Button>
-                  )}
-                </div>
-              )}
-              {song.warnings.length > 0 && (
-                <div className="wb-notices-list">
-                  {song.warnings.map((w, i) => (
-                    <div key={i} className="wb-notice-item">
-                      <span className="wb-notice-bullet" aria-hidden="true">•</span>
-                      <span className="wb-notice-text">
-                        {renderWarningWithBarJumps(reviewLabel(w, lang), song.total, jumpToBar)}
-                      </span>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        className="wb-notice-fix-btn"
-                        onClick={() => handleQuickFixWarning(i)}
-                      >
-                        {isAdtReview(w)
-                          ? tPair(lang, "已复核", "Reviewed")
-                          : tPair(lang, "一键修复", "Quick fix")}
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-              )}
-              </div>
-            )}
-          </ScoreCheckPanel>
-        )}
 
         <section className="wb-main">
           <EditorToolbar
@@ -5463,10 +5524,14 @@ export const App: React.FC = () => {
             followPlayback={followPlayback}
             selectionLabel={selectionLabel}
             onBpmChange={(bpm) => mutateSong((p) => ({ ...p, bpm }))}
-            onApplyBpmAll={() => mutateSong((p) => ({ ...p, barBpm: {} }))}
+            onApplyBpmAll={() => {
+              mutateSong((p) => ({ ...p, barBpm: {} }));
+              setStatusText(tPair(lang, "已统一全部小节 BPM（可按 Ctrl+Z 撤销）", "Applied BPM to all bars (press Ctrl+Z to undo)"));
+            }}
             onDetectTempo={() => {
               const targetSong = songRef.current?.name;
-              if (!targetSong) return;
+              if (!targetSong || detectingTempo) return;
+              setDetectingTempo(true);
               void studioApi
                 .detectTempo(targetSong)
                 .then((res) => {
@@ -5478,8 +5543,11 @@ export const App: React.FC = () => {
                     offsetMs: typeof res.offsetMs === "number" ? res.offsetMs : p.offsetMs,
                   }));
                 })
-                .catch((e) => reportError(e));
+                .catch((e) => reportError(e))
+                .finally(() => setDetectingTempo(false));
             }}
+            detectingTempo={detectingTempo}
+            separatingStems={separatingStems}
             onOffsetChange={(offsetMs) => mutateSong((p) => ({ ...p, offsetMs }))}
             onOpenOffset={() => setModal("offset")}
             onShiftBarlines={(barlineDeltaCells) =>
@@ -5523,7 +5591,7 @@ export const App: React.FC = () => {
             onCycleDynamics={handleCycleDynamics}
             onExport={(format, opts) => void handleConvertExport(format, opts)}
             onBroadcastLan={() => void handleBroadcastLan()}
-            onSave={() => void handleSaveExportDmo()}
+            onSave={() => void persistCurrentSong()}
             dirty={dirty}
             saving={saving}
           />
@@ -5533,6 +5601,7 @@ export const App: React.FC = () => {
             spec={activeSpec}
             scope={overlayScope}
             lang={lang}
+            theme={themeName}
             onDispatchAction={dispatchOverlayAction}
             onRunMacro={runOverlayMacro}
             onUpdateState={updateOverlayState}
@@ -5545,6 +5614,7 @@ export const App: React.FC = () => {
             spec={activeSpec}
             scope={overlayScope}
             lang={lang}
+            theme={themeName}
             onDispatchAction={dispatchOverlayAction}
             onRunMacro={runOverlayMacro}
             onUpdateState={updateOverlayState}
@@ -5559,14 +5629,22 @@ export const App: React.FC = () => {
             data-bars-per-row={barsPerRow}
           >
             {uiState.safeMode && (
-              <div className="wb-notices" id="safeModeNotice">
+              <div className="wb-notices" id="safeModeNotice" role="status">
                 <strong>
                   {tPair(
                     lang,
-                    "安全 UI 模式已启用：已跳过自定义覆盖层（可在 Agent 工坊中回滚或重置）。",
+                    "安全 UI 模式已启用：已跳过自定义覆盖层（可在 Agent 工作台中回滚或重置）。",
                     "Safe UI Mode active: custom UI overlays skipped (rollback or reset in Agent Dock).",
                   )}
                 </strong>
+                <div className="wb-notices-actions">
+                  <Button size="xs" onClick={() => setAgentDockOpen(true)}>
+                    {tPair(lang, "打开 Agent 工作台", "Open Agent Dock")}
+                  </Button>
+                  <Button size="xs" variant="ghost" onClick={() => void handleResetSafeOverlay()}>
+                    {tPair(lang, "重置覆盖层", "Reset UI")}
+                  </Button>
+                </div>
               </div>
             )}
 
@@ -5710,9 +5788,10 @@ export const App: React.FC = () => {
                     drumMix={drumMix}
                     compact={barsPerRow !== "1"}
                     playingCell={playingCell}
+                    isPlaying={playback.playing && playback.barIndex === bi}
                     cursorStep={cursorStep}
                     readCursorCell={playback.playing && playback.barIndex === bi ? readActiveBarCursorCell : undefined}
-                    auditioning={playback.playing && playback.auditionBar === bi}
+                    auditioning={playback.playing && playback.auditionBar === bi && !auditionOnce}
                     selectedCell={selectedCell?.bar === bi ? selectedCellInBar : null}
                     marquee={marquee && marquee.barIndex === bi ? marquee : null}
                     isFocused={selectedCell?.bar === bi}
@@ -5721,6 +5800,7 @@ export const App: React.FC = () => {
                     onBarMeterChange={handleBarMeterChange}
                     onBarBpmChange={handleBarBpmChange}
                     onToggleSystemBreak={toggleSystemBreakAt}
+                    onPlayBarOnce={handlePlayBarOnce}
                     onAuditionBar={handleAuditionBar}
                     onCopyBar={copyBarAt}
                     onPasteBar={pasteBarAt}
@@ -5753,9 +5833,19 @@ export const App: React.FC = () => {
             <div
               className="wb-sidebar-resizer wb-right-resizer"
               role="separator"
+              tabIndex={0}
               aria-orientation="vertical"
-              aria-label={tPair(lang, "调节 Agent 面板宽度", "Resize Agent dock")}
+              aria-valuemin={300}
+              aria-valuemax={720}
+              aria-valuenow={rightPaneWidth}
+              aria-label={tPair(lang, "调节 Agent 工作台宽度", "Resize Agent dock")}
               onPointerDown={startRightPaneResize}
+              onKeyDown={(e) => {
+                if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                e.preventDefault();
+                const delta = e.key === "ArrowLeft" ? 16 : -16;
+                setRightPaneWidth((w) => Math.max(300, Math.min(720, w + delta)));
+              }}
             />
             <aside className="wb-right-pane" style={{ width: rightPaneWidth }}>
               {hasRightWidgets && (
@@ -5764,6 +5854,7 @@ export const App: React.FC = () => {
                   spec={activeSpec}
                   scope={overlayScope}
                   lang={lang}
+                  theme={themeName}
                   onDispatchAction={dispatchOverlayAction}
                   onRunMacro={runOverlayMacro}
                   onUpdateState={updateOverlayState}
@@ -5788,6 +5879,114 @@ export const App: React.FC = () => {
                   task={agentTask}
                   onTaskStart={() => setAgentTask(null)}
                   onTaskEnd={(task, ok) => void finishAgentLevel(task, ok)}
+                  rightDockMode={rightDockMode}
+                  onRightDockModeChange={(mode) => {
+                    setRightDockMode(mode);
+                    if (mode === "agent") clearListeningAids();
+                  }}
+                  checkBadgeCount={song ? song.warnings.length + correctionCount + practiceCount : 0}
+                  checkPanel={
+                    song ? (
+                      <ScoreCheckPanel
+                        key={song.name}
+                        lang={lang}
+                        song={song}
+                        hasNotices={hasNotices}
+                        selectedBar={selectedCell?.bar}
+                        playRate={playRate}
+                        listenFocus={listenFocus}
+                        onListenFocus={setListenFocus}
+                        selectedCell={selectedCell?.cell}
+                        layer={layer}
+                        layerSolo={layerSolo}
+                        onLayer={setLayer}
+                        onLayerSolo={setLayerSolo}
+                        onLayerDone={(id, done) => mutateSong((p) => markLayer(p, id, done))}
+                        player={player}
+                        onPlayer={handleChangePlayer}
+                        onPlayRate={setPlayRate}
+                        onJump={jumpToStroke}
+                        onAudition={auditionBarAt}
+                        onEdit={handleScoreEdits}
+                        versions={versions}
+                        runningLevel={runningLevel}
+                        onRunLevel={(level) => void startAgentLevel(level)}
+                        onRestoreVersion={(version) => void restoreVersion(version)}
+                        onKeep={(items) => mutateSong((p) => keepAsWritten(p, items))}
+                        onCompareBeat={compareBeat}
+                        onSections={handleApplySections}
+                        onMark={setSectionMark}
+                        onOffset={(offsetMs) => mutateSong((p) => ({ ...p, offsetMs }))}
+                        onSeparate={separateCurrentStems}
+                      >
+                        {hasNotices && (
+                          <div className="wb-notices" id="notices">
+                            {hasExpertReview && (
+                              <ExpertReviewPanel key={song.name} lang={lang} groups={expertGroups}
+                                onJump={jumpToExpertChange} onAction={handleExpertAction} />
+                            )}
+                            {(song.warnings.length > 0 || song.reviewStatus === "candidate") && (
+                              <div className="wb-notices-head">
+                                <div className="wb-notices-summary">
+                                  <AlertTriangle size={14} aria-hidden="true" />
+                                  {song.reviewStatus === "candidate" && <strong>{tr(lang, "candidateWarning")}</strong>}
+                                  {song.warnings.length > 0 && (
+                                    <span>
+                                      {tPair(
+                                        lang,
+                                        `共 ${song.warnings.length} 条识谱提示`,
+                                        `${song.warnings.length} diagnostic notice(s)`,
+                                      )}
+                                    </span>
+                                  )}
+                                </div>
+                                {song.warnings.length > 1 && !song.warnings.some(isAdtReview) && (
+                                  <Button
+                                    size="xs"
+                                    variant="ghost"
+                                    className="wb-notice-fix-btn"
+                                    onClick={() => handleQuickFixWarning()}
+                                  >
+                                    {tPair(lang, "全部一键修复", "Fix all")}
+                                  </Button>
+                                )}
+                              </div>
+                            )}
+                            {song.warnings.length > 0 && (
+                              <div className="wb-notices-list">
+                                {song.warnings.map((w, i) => (
+                                  <div key={i} className="wb-notice-item">
+                                    <span className="wb-notice-bullet" aria-hidden="true">•</span>
+                                    <span className="wb-notice-text">
+                                      {renderWarningWithBarJumps(reviewLabel(w, lang), song.total, jumpToBar)}
+                                    </span>
+                                    <Button
+                                      size="xs"
+                                      variant="ghost"
+                                      className="wb-notice-fix-btn"
+                                      onClick={() => handleQuickFixWarning(i)}
+                                    >
+                                      {isAdtReview(w)
+                                        ? tPair(lang, "已复核", "Reviewed")
+                                        : tPair(lang, "一键修复", "Quick fix")}
+                                    </Button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </ScoreCheckPanel>
+                    ) : (
+                      <aside className="wb-score-check no-print" id="scoreCheckPanel" aria-label={tPair(lang, "校对清单", "Checklist")}>
+                        <div className="wb-check-empty-state">
+                          <div className="wb-check-card wb-check-empty">
+                            <span>{tPair(lang, "请先打开一首鼓谱，即可按校对清单逐项检查、听辨核对与编排。", "Open a score to walk through the review checklist, listening checks, and arranging.")}</span>
+                          </div>
+                        </div>
+                      </aside>
+                    )
+                  }
                 />
               )}
             </aside>
@@ -5800,40 +5999,24 @@ export const App: React.FC = () => {
       {/* Visually-hidden runtime probe controls preserved for Electron main/updater checks */}
       <div className="wb-sr-only" aria-hidden="true">
         {settingsTab === null && (
-          <>
-            <select
-              id="desktopLanguage"
-              tabIndex={-1}
-              value={normalizeLanguagePreference(languagePref)}
-              onChange={(e) => {
-                const val = e.target.value;
-                if (isValidLanguagePreference(val)) handleChangeLanguagePref(val);
-              }}
-            >
-              <option value="system">{tPair(lang, "跟随系统", "Follow System")}</option>
-              {DRUMMER_LANGUAGE_OPTIONS.map((o) => (
-                <option key={o.code} value={o.code}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-            <select
-              id="desktopTheme"
-              tabIndex={-1}
-              value={themeName}
-              onChange={(e) => handleChangeTheme(e.target.value)}
-            >
-              {themes.map((t) => (
-                <option key={t.name} value={t.name}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
-          </>
+          <select
+            id="desktopLanguage"
+            tabIndex={-1}
+            value={normalizeLanguagePreference(languagePref)}
+            onChange={(e) => {
+              const val = e.target.value;
+              if (isValidLanguagePreference(val)) handleChangeLanguagePref(val);
+            }}
+          >
+            <option value="system">{tPair(lang, "跟随系统", "Follow System")}</option>
+            {DRUMMER_LANGUAGE_OPTIONS.map((o) => (
+              <option key={o.code} value={o.code}>
+                {o.label}
+              </option>
+            ))}
+          </select>
         )}
         <button id="desktopUpdates" type="button" tabIndex={-1} onClick={() => setSettingsTab("updates")} />
-        <button id="aiSettings" type="button" tabIndex={-1} onClick={() => setSettingsTab("ai")} />
-        <button id="drumSoundBtn" type="button" tabIndex={-1} onClick={() => setSettingsTab("sounds")} />
       </div>
 
       {activeApproval && (
@@ -5860,7 +6043,7 @@ export const App: React.FC = () => {
           detectedClis={detectedClis}
           updateState={updateState}
           backupPreferences={{ language: languagePref, theme: themeName, naturalSpacing, defaultRoute, showDrumLabels,
-            barsPerRow, cursorStep, pdfImportMode, videoImportMode, drumKit, drumVariants, drumMix }}
+            barsPerRow, cursorStep, ghostNoteStyle, pdfImportMode, videoImportMode, drumKit, drumVariants, drumMix }}
           onRestoreLibrary={(result) => {
             applyLibraryPreferences(result.preferences);
             void refreshLibrary();
@@ -5870,6 +6053,8 @@ export const App: React.FC = () => {
           onBarsPerRowChange={handleChangeBarsPerRow}
           cursorStep={cursorStep}
           onCursorStepChange={handleChangeCursorStep}
+          ghostNoteStyle={ghostNoteStyle}
+          onGhostNoteStyleChange={handleChangeGhostNoteStyle}
           showDrumLabels={showDrumLabels}
           onShowDrumLabelsChange={handleChangeShowDrumLabels}
           pdfImportMode={pdfImportMode}
@@ -6142,17 +6327,6 @@ export const App: React.FC = () => {
         <FullScoreModal lang={lang} songName={song.name} onClose={() => setModal(null)} />
       )}
 
-      {modal === "scoreInfo" && song && (
-        <ScoreInfoModal
-          lang={lang}
-          title={song.scoreTitle || song.name}
-          subtitle={song.subtitle || ""}
-          author={song.author || ""}
-          onSave={(meta) => mutateSong((p) => ({ ...p, ...meta }))}
-          onClose={() => setModal(null)}
-        />
-      )}
-
       {modal === "draft" && !song && (
         <DraftModal lang={lang} locale={languagePref === "system" ? navigator.language : languagePref}
           onClose={() => setModal(null)}
@@ -6164,17 +6338,6 @@ export const App: React.FC = () => {
             setModal(null);
             void refreshLibrary().then(() => loadSongByName(name));
           }} />
-      )}
-      {modal === "libraryBackup" && !song && (
-        <LibraryBackupModal lang={lang}
-          preferences={{ language: languagePref, theme: themeName, naturalSpacing, defaultRoute, showDrumLabels,
-            barsPerRow, cursorStep, pdfImportMode, videoImportMode, drumKit, drumVariants, drumMix }}
-          onRestore={(result) => {
-            applyLibraryPreferences(result.preferences);
-            void refreshLibrary();
-            setStatusText(tPair(lang, "曲库已恢复", "Library restored"));
-          }}
-          onClose={() => setModal(null)} />
       )}
       {modal === "offset" && song && songBarTiming && (() => {
         const bar = Math.max(0, Math.min(song.total - 1, selectedCell?.bar ?? cursorPos?.bar ?? 0));
@@ -6303,10 +6466,15 @@ export const App: React.FC = () => {
           id="lanBroadcastModal"
           open
           onOpenChange={(next) => { if (!next) setLanShare(null); }}
-          title={tPair(lang, "发送到局域网设备", "Send to LAN Devices")}
+          title={tPair(lang, "分享到局域网", "Share on LAN")}
           closeLabel={tPair(lang, "关闭", "Close")}
           footer={
             <>
+              <Button onClick={() => setLanShare(null)}>
+                {lanBroadcastActive
+                  ? tPair(lang, "取消发送", "Cancel")
+                  : tPair(lang, "关闭", "Close")}
+              </Button>
               {lanSendNeedsConfirm && !lanSendStarted && (
                 <Button
                   id="lanBroadcastSendBtn"
@@ -6319,11 +6487,6 @@ export const App: React.FC = () => {
                   {tPair(lang, "开始发送", "Start Send")}
                 </Button>
               )}
-              <Button onClick={() => setLanShare(null)}>
-                {lanBroadcastActive
-                  ? tPair(lang, "取消发送", "Cancel")
-                  : tPair(lang, "关闭", "Close")}
-              </Button>
             </>
           }
         >
@@ -6332,16 +6495,15 @@ export const App: React.FC = () => {
               <p className="wb-note">
                 {tPair(
                   lang,
-                  "当前鼓谱使用 Shuffle 律动。旧版 Drummer 移动端暂不支持 grooveFeel，勾选下方选项可无损展开为连音副本发送（本地源谱保持不变）。",
+                  "当前鼓谱使用 Shuffle 律动。旧版 Drummer 移动端暂不支持 grooveFeel，开启下方开关可无损展开为连音副本发送（本地源谱保持不变）。",
                   "This score uses Shuffle feel. Current Drummer mobile does not interpret grooveFeel yet; expand a lossless tuplet copy before sending (the local source score stays unchanged).",
                 )}
               </p>
               <label className="wb-check-row" htmlFor="lanExpandShuffle">
-                <input
+                <Switch
                   id="lanExpandShuffle"
-                  type="checkbox"
                   checked={lanExpandShuffle}
-                  onChange={(e) => setLanExpandShuffle(e.target.checked)}
+                  onCheckedChange={setLanExpandShuffle}
                 />
                 <span>
                   {tPair(
@@ -6474,7 +6636,7 @@ export const App: React.FC = () => {
           closeLabel={tr(lang, "close")}
           footer={
             <>
-              <Button onClick={() => resolveConfirm(false)}>
+              <Button autoFocus={Boolean(confirmDialog.danger)} onClick={() => resolveConfirm(false)}>
                 {confirmDialog.cancelLabel}
               </Button>
               <Button
@@ -6497,45 +6659,6 @@ export const App: React.FC = () => {
         <div className="wb-statusbar-left">
           {/* System status area (like an OS status bar): one LED for the app's state, the key
               facts that are always worth seeing, and the current progress / result / failure. */}
-          {/* One entry for everything about checking the score. It turns amber when something waits for the user. */}
-          {song && (
-            <div className="wb-notices-anchor">
-              <button
-                id="scoreCheckBtn"
-                type="button"
-                className="wb-notices-icon-btn"
-                data-pending={hasNotices || undefined}
-                data-listening={Boolean(listenFocus || layer) || undefined}
-                aria-expanded={scoreCheckOpen}
-                aria-controls="scoreCheckPanel"
-                title={hasExpertReview
-                  ? tPair(lang, "扒谱检查：查看识谱提示、校对建议与可回退的修改", "Score check: notices, suggested edits and changes you can revert")
-                  : song.warnings.length > 0
-                    ? tPair(lang, `扒谱检查：共 ${song.warnings.length} 条识谱提示`, `Score check: ${song.warnings.length} diagnostic notice(s)`)
-                    : song.reviewStatus === "candidate"
-                      ? tr(lang, "candidateWarning")
-                      : tPair(lang, "扒谱检查：三层校对、演奏、结构、听辨、编排", "Score check: proofreading levels, playing, structure, listening, arranging")}
-                onClick={toggleScoreCheck}
-              >
-                {hasNotices ? <AlertTriangle size={12} aria-hidden="true" /> : <ListChecks size={12} aria-hidden="true" />}
-                <span>{tPair(lang, "检查", "Check")}</span>
-                {song.warnings.length > 0 && (
-                  <span>{tPair(lang, `${song.warnings.length} 条待修订`, `${song.warnings.length} to review`)}</span>
-                )}
-                {correctionCount > 0 && (
-                  <span>{tPair(lang, `校对建议 ${correctionCount}`, `${correctionCount} suggested edit${correctionCount === 1 ? "" : "s"}`)}</span>
-                )}
-                {practiceCount > 0 && <span>{tPair(lang, `练习编配 ${practiceCount}`, `Practice · ${practiceCount}`)}</span>}
-                {appliedPracticeCount > 0 && (
-                  <span>{tPair(lang, `编配可回退 ${appliedPracticeCount}`, `Revert practice · ${appliedPracticeCount}`)}</span>
-                )}
-                {!appliedPracticeCount && !expertGroups.pending.length && expertGroups.applied.length > 0 && (
-                  <span>{tPair(lang, `已应用 ${expertGroups.applied.length} · 可回退`, `${expertGroups.applied.length} edits · Revert`)}</span>
-                )}
-                {!hasExpertReview && !song.warnings.length && song.reviewStatus === "candidate" && <span>!</span>}
-              </button>
-            </div>
-          )}
           <span
             className={`wb-hud-dot ${statusError ? "error" : busyCount > 0 || saving ? "busy" : playback.playing ? "live" : ""}`}
             aria-hidden="true"
@@ -6562,6 +6685,7 @@ export const App: React.FC = () => {
                 <Button
                   size="xs"
                   variant="ghost"
+                  aria-label={tPair(lang, "上一小节", "Previous bar")}
                   title="["
                   disabled={(selectedCell?.bar ?? cursorPos?.bar ?? 0) <= 0}
                   onClick={() => jumpToBar((selectedCell?.bar ?? cursorPos?.bar ?? 0) - 1)}
@@ -6580,11 +6704,13 @@ export const App: React.FC = () => {
                   title={tPair(lang, "输入小节号并回车跳转", "Type bar number and press Enter")}
                   onChange={(e) => setBarJumpDraft(e.target.value)}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                     if (e.key === "Enter") {
                       const n = parseInt(barJumpDraft, 10);
                       if (Number.isFinite(n) && n >= 1) {
                         jumpToBar(n - 1);
                         setBarJumpDraft("");
+                        e.currentTarget.blur();
                       }
                     } else if (e.key === "Escape") {
                       setBarJumpDraft("");
@@ -6595,6 +6721,7 @@ export const App: React.FC = () => {
                 <Button
                   size="xs"
                   variant="ghost"
+                  aria-label={tPair(lang, "下一小节", "Next bar")}
                   title="]"
                   disabled={(selectedCell?.bar ?? cursorPos?.bar ?? 0) >= song.total - 1}
                   onClick={() => jumpToBar((selectedCell?.bar ?? cursorPos?.bar ?? -1) + 1)}
@@ -6605,7 +6732,16 @@ export const App: React.FC = () => {
             </>
           )}
           {selectionLabel && <span className="wb-hud-sep">│</span>}
-          {selectionLabel && <span className="wb-hud-focus">{selectionLabel}</span>}
+          {selectionLabel && (
+            <button
+              type="button"
+              className="wb-hud-focus"
+              title={tPair(lang, "点击快速滚动定位到当前位置", "Click to scroll to this position")}
+              onClick={handleFocusJump}
+            >
+              {selectionLabel}
+            </button>
+          )}
           {/* Always mounted: an aria-live region that appears at the same moment as its first
               message is often not announced, so the region exists even while idle. */}
           {(statusText || statusError) && <span className="wb-hud-sep" aria-hidden="true">│</span>}

@@ -321,7 +321,7 @@ export const GridCell: React.FC<GridCellProps> = React.memo(function GridCell({
           )}
         </span>
       )}
-      {isAccent && !isThirtySecond && <span className="cell-accent-mark">&gt;</span>}
+      {isAccent && !isThirtySecond && <span className="cell-accent-mark" aria-hidden="true">&gt;</span>}
       {isActive && techniqueMark && <span className="cell-technique-mark" aria-hidden="true">{techniqueMark}</span>}
       {isActive && stickingMark && <span className="cell-sticking-mark" aria-hidden="true">{stickingMark}</span>}
     </button>

@@ -1,0 +1,22 @@
+# Tasks
+
+- [x] Add tests for `show-notification` preload/main IPC, Agent starter prompts, chat session history (save/switch/delete), and completion/error notifications.
+- [x] Add `show-notification` IPC handler in `desktop/main.cjs`, expose in `desktop/preload.cjs`, and type in `desktopBridge.ts` & `agent/helpers.ts`.
+- [x] Rename `人工校对` → `校对清单` (`ClipboardCheck` icon), update the 3 skill-free starters, add `History` session switcher/persistence, and trigger notifications on `done`/`error` and `onAgentApprovalRequest`.
+- [x] Update `workbench.css` for `.wb-agent-history-popover` and update `desktopUx.test.tsx` tab selector regex.
+- [x] Stabilize `校对清单` tab-switch width and layout (`scrollbar-gutter: stable`, `grid-template-columns: minmax(0, 1fr)`, `min-width: 0`, full-width equal `.wb-check-subtabs`, and `Structure` loading placeholder).
+- [x] Lock `.wb-dock-mode-btn` `font-weight: 600` to stop `Agent | 校对清单` width shifts, and move the 1px divider from `.wb-action-ribbon` `border-top` to `.wb-toolbar-transport-row` `border-bottom` to match `.wb-sidebar-head` and `.wb-agent-dock-head`.
+- [x] Raise `.wb-sidebar-resizer` `z-index` to `calc(var(--z-topbar) + 5)` (above `.wb-editor-toolbar: 20` and `.wb-topbar: 30`, below `--z-popover-inline: 40`) so left/right blue hover lines have uniform 2px thickness top-to-bottom.
+- [x] Remove automatic section marking / system breaks from Agent starter prompt, system prompt, built-in skills, tool descriptions, `levelPrompt("arrange")`, and `retranscribePrompt`.
+- [x] Update Agent's 3 starter prompts to prioritize the most common tasks: check selected bar, check whole song (no auto sections/breaks), and check score playability.
+- [x] Change bar header/title click to play the bar once (`playOnce: true`), while keeping the right-side button (`Repeat` / `Square`) for looping.
+- [x] Synchronize `VexFlowStave` and `DrumGrid` playheads via one unified `BarCard` `rAF` loop updating GPU `transform: translateX(...)` in lockstep (no React-render lag or `left` vs `transform` divergence).
+- [x] Rename view toggle label `五线谱` (`Notation`) → `对齐` (`Aligned`, `zh-TW`: `對齊`).
+- [x] Style `GridCell` accent as a solid `--drum-color` pad with a white `>` mark (no border; 32nd-note accented dots show centered white `>` via `::after`).
+- [x] Fix playhead smear and stuck-stop offset: override global button transition on `.drum-grid-beat-cell` with `transition: none;`, clear `VexFlowStave` imperative `style.transform` on exit/cleanup, and swap `对齐` (`AlignHorizontalSpaceAround`) / `自然` (`Music2`) toolbar icons.
+- [x] Shrink `.ui-tabs-list` / `.ui-tabs-trigger` and `.wb-check-subtabs` to `28px` outer / `22px` inner with `margin: 5px 10px` (compact `4px 10px`) so the right-dock tab strip aligns vertically with the main toolbar's second row (`.wb-action-ribbon`), and set `.wb-score-check .ui-tabs-panel` top padding to `0` (`5px` gap between row 1 and row 2 tabs).
+- [x] Remove yellow `.drum-grid-beat-cell.playing` highlight from beat ruler (keep gray `:hover` only).
+- [x] Clear stale `cursorPos` (`setCursorPos(null)`) when stopping or completing a bar audition in `auditionBarAt` so stopping mid-bar never jumps the playhead to a stale/end position.
+- [x] Pass explicit `isPlaying={playback.playing && playback.barIndex === bi}` to `BarCard` so resting cursors after Stop/Pause never leave a phantom green `.playing` border on stopped bars.
+- [x] Refine status-bar `.wb-hud-focus`: show drum name only during keyboard navigation (with beat-count position like `1&` before drum), show bar + beat-count cursor position when cursor is manually placed, and make it a clickable button that scrolls smoothly to that bar.
+- [x] Fix stale starter/history selectors in `agentDock.test.tsx` and run `npm run typecheck`, `npm run build`, `npm test`, `pytest tests scripts`, and macOS arm64 packaged smoke test.

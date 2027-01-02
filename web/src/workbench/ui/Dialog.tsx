@@ -22,6 +22,7 @@ export interface ModalDialogProps {
   bodyClassName?: string;
   bodyStyle?: React.CSSProperties;
   onKeyDown?: React.KeyboardEventHandler<HTMLDivElement>;
+  dataKind?: string;
   children: React.ReactNode;
 }
 
@@ -42,6 +43,7 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
   bodyClassName,
   bodyStyle,
   onKeyDown,
+  dataKind,
   children,
 }) => {
   const portalContainer = usePortalContainer();
@@ -52,7 +54,8 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
         <BaseDialog.Backdrop className={cn("ui-dialog-backdrop wb-modal-backdrop", backdropClassName)} />
         <BaseDialog.Popup
           id={id}
-          aria-label={ariaLabel}
+          aria-label={title ? undefined : ariaLabel}
+          data-kind={dataKind}
           className={cn("ui-dialog-popup wb-modal", wide && "wide", className)}
           onKeyDown={onKeyDown}
         >

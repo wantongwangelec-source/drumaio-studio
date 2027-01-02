@@ -27,8 +27,8 @@ Transcribe what the drummer did, not every sound in the recording. Each note nee
 4. Decide straight, shuffle or tuplet feel now. A wrong feel makes every later layer look wrong.
 
 ## 2. Structure
-1. `check_score()` returns suggested sections, repeats (`like`), fills and landings. Correct them against the source.
-2. Name sections from lyrics or the user. Otherwise keep the letters. Write marks with `edit_score_layout({ sectionMarks })`, or `check_score({ applySections: true })` to accept the suggestion.
+1. `check_score()` returns rough suggested groupings, repeats (`like`), fills and landings as a reading aid only — automatic bar grouping is often wrong. Verify repeats directly against the source.
+2. Do **not** write `sectionMarks`, `systemBreaks`, or pass `applySections: true` to `check_score` unless the user explicitly asks to add section marks or line breaks.
 3. Settle one typical bar for each groove, then compare its repeats.
 
 ## 3. Layers, each across the whole song

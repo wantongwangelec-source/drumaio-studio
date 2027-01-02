@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, CornerDownLeft, Image as ImageIcon, MoreHorizontal, Play, Square, X } from "lucide-react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, CornerDownLeft, Image as ImageIcon, MoreHorizontal, Repeat, Square, X } from "lucide-react";
 import {
   type CellState,
   type DynamicsMode,
@@ -49,6 +49,8 @@ export interface BarCardProps {
   readSourceTime?: () => number | undefined;
   playRate?: number;
   playingCell: number | null;
+  /** True only while audio transport is actively playing this bar (not merely a resting cursor). */
+  isPlaying?: boolean;
   cursorStep?: CursorStepMode;
   readCursorCell?: () => number | null;
   auditioning: boolean;
@@ -66,6 +68,7 @@ export interface BarCardProps {
   onBarBpmChange: (barIndex: number, bpm: number | undefined) => void;
   onBarMeterChange?: (barIndex: number, meter: TimeSignature | null) => void;
   onToggleSystemBreak?: (barIndex: number, enabled?: boolean) => void;
+  onPlayBarOnce?: (barIndex: number) => void;
   onAuditionBar: (barIndex: number) => void;
   onCopyBar?: (barIndex: number) => void;
   onPasteBar?: (barIndex: number) => void;
@@ -126,6 +129,7 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
   showDrumIcons = false,
   drumMix,
   playingCell,
+  isPlaying,
   cursorStep = "sixteenth",
   readCursorCell,
   auditioning,
@@ -139,6 +143,7 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
   onBarBpmChange,
   onBarMeterChange,
   onToggleSystemBreak,
+  onPlayBarOnce,
   onAuditionBar,
   onCellChange,
   onTupletSlotChange,
@@ -162,7 +167,36 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
     () => (dynamics.length ? barNotationDynamics(dynamics, barIndex, cellsPerBar, sixteenthSteps(timeSignature)) : EMPTY_NOTATION_DYNAMICS),
     [dynamics, barIndex, cellsPerBar, timeSignature],
   );
-  const isPlayingBar = playingCell !== null;
+  const isPlayingBar = isPlaying ?? playingCell !== null;
+  const staveCursorUpdaterRef = useRef<((cell: number | null) => void) | null>(null);
+  const gridCursorUpdaterRef = useRef<((cell: number | null) => void) | null>(null);
+  const liveCursorActive = isPlayingBar && Boolean(readCursorCell);
+  const registerStaveCursor = useCallback(
+    (fn: ((cell: number | null) => void) | null) => {
+      staveCursorUpdaterRef.current = fn;
+      if (fn && readCursorCell) fn(readCursorCell());
+    },
+    [readCursorCell],
+  );
+  const registerGridCursor = useCallback(
+    (fn: ((cell: number | null) => void) | null) => {
+      gridCursorUpdaterRef.current = fn;
+      if (fn && readCursorCell) fn(readCursorCell());
+    },
+    [readCursorCell],
+  );
+  useLayoutEffect(() => {
+    if (!liveCursorActive || !readCursorCell) return;
+    let frame = 0;
+    const tick = () => {
+      const live = readCursorCell();
+      staveCursorUpdaterRef.current?.(live);
+      gridCursorUpdaterRef.current?.(live);
+      frame = requestAnimationFrame(tick);
+    };
+    tick();
+    return () => cancelAnimationFrame(frame);
+  }, [liveCursorActive, readCursorCell]);
   const hasBpmOverride = typeof barBpm === "number" && Number.isFinite(barBpm);
   const bpmInputRef = useRef<HTMLInputElement>(null);
   const bpmWheelTravel = useRef<{ pixels: number; dir: number; time: number } | null>(null);
@@ -304,12 +338,13 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
     >
       <div
         className="wb-bar-head"
-        title={tPair(lang, "点击循环播放当前小节", "Click to loop this bar")}
+        title={tPair(lang, "点击播放当前小节一遍", "Click to play this bar once")}
         onClick={(e) => {
           if ((e.target as HTMLElement).closest("button, input, label, select, [role='menu'], [role='dialog']")) {
             return;
           }
-          onAuditionBar(barIndex);
+          onFocusBar?.(barIndex);
+          (onPlayBarOnce ?? onAuditionBar)(barIndex);
         }}
         onContextMenu={
           onBarContextMenu
@@ -324,7 +359,8 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
         <div className="wb-bar-title">
           <div className="wb-bar-timing">
             <button type="button" className="wb-bar-num-pill" onClick={() => {
-              onAuditionBar(barIndex);
+              onFocusBar?.(barIndex);
+              (onPlayBarOnce ?? onAuditionBar)(barIndex);
             }}>
               {compact ? `#${displayBarNum}` : `${tr(lang, "barPrefix")} #${displayBarNum}`}
             </button>
@@ -413,7 +449,7 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
           </div>
           {barMeta.copied && !compact && (
             <Badge>
-              {tPair(lang, "视觉复用", "Copied")}
+              {tPair(lang, "视觉复用", "Copied bar")}
             </Badge>
           )}
         </div>
@@ -471,14 +507,14 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
             className={`wb-bar-icon-btn wb-bar-audition-btn ${auditioning ? "is-auditioning" : ""}`.trim()}
             variant="ghost"
             aria-pressed={auditioning}
-            title={`${tr(lang, "auditionBar")} (P)`}
-            aria-label={tr(lang, "auditionBar")}
+            title={tPair(lang, "循环播放当前小节 (P)", "Loop bar (P)")}
+            aria-label={tPair(lang, "循环播放本小节", "Loop bar")}
             onClick={() => onAuditionBar(barIndex)}
           >
             {auditioning ? (
               <Square size={11} fill="currentColor" aria-hidden="true" />
             ) : (
-              <Play size={11} fill="currentColor" style={{ marginLeft: 1 }} aria-hidden="true" />
+              <Repeat size={11} aria-hidden="true" />
             )}
           </Button>
           <Button
@@ -530,7 +566,7 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
                 spacingMode={naturalSpacing ? "natural" : "grid"}
                 cursorCell={playingCell}
                 cursorStep={cursorStep}
-                readCursorCell={naturalSpacing || cursorStep === "note" ? readCursorCell : undefined}
+                registerCursorUpdater={liveCursorActive ? registerStaveCursor : undefined}
                 cellsPerBar={cellsPerBar}
                 width={notationWidth}
                 height={EDITOR_STAVE_HEIGHT}
@@ -553,6 +589,7 @@ export const BarCard: React.FC<BarCardProps> = React.memo(function BarCard({
           dynamics={dynamics}
           playingCell={playingCell}
           cursorStep={cursorStep}
+          registerCursorUpdater={liveCursorActive ? registerGridCursor : undefined}
           selectedCell={selectedCell}
           marquee={marquee}
           consensusMarks={consensusMarks}

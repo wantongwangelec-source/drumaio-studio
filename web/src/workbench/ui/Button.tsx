@@ -10,7 +10,7 @@ export type ButtonVariant =
   | "ghost"
   | "toggle";
 
-export type ButtonSize = "xs" | "sm" | "md" | "icon";
+export type ButtonSize = "xs" | "sm" | "md" | "icon" | "icon-xs";
 
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;

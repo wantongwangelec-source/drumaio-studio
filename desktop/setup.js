@@ -91,11 +91,54 @@ function applyCopy() {
 }
 
 window.drumaio.onSetupStatus(receive);
+const SETUP_THEMES = {
+  Paper: { scheme: 'light', bg: '#F6F1E7', card: '#FFFCF5', bg2: '#ECE4D3', text: '#2C241B', sec: '#5A4E3E', dim: '#726452', border: '#D8CCB8', pri: '#B85C28', priH: '#9D4B1D', onPri: '#ffffff' },
+  Sage: { scheme: 'light', bg: '#F1F6F3', card: '#FFFFFF', bg2: '#E0ECE5', text: '#182C26', sec: '#3E5A50', dim: '#547065', border: '#C1D5CB', pri: '#1F7A65', priH: '#176251', onPri: '#ffffff' },
+  Mist: { scheme: 'light', bg: '#F3F3F8', card: '#FFFFFF', bg2: '#E5E5F1', text: '#222136', sec: '#4B4A66', dim: '#61607D', border: '#CCCBE0', pri: '#5452C9', priH: '#4341B2', onPri: '#ffffff' },
+  Peach: { scheme: 'light', bg: '#F9F2F0', card: '#FFFFFF', bg2: '#F1E3DE', text: '#332227', sec: '#61464E', dim: '#785C64', border: '#E0C9C4', pri: '#C2455D', priH: '#A8354C', onPri: '#ffffff' },
+  Dracula: { scheme: 'dark', bg: '#282a36', card: '#44475a', bg2: '#21222c', text: '#f8f8f2', sec: '#acb8dd', dim: '#8a94b0', border: '#434b62', pri: '#bd93f9', priH: '#ff79c6', onPri: '#0f172a', warn: '#f2f28c' },
+  One: { scheme: 'dark', bg: '#282c34', card: '#21252b', bg2: '#1e2227', text: '#c6cedd', sec: '#8c96a8', dim: '#8e96a9', border: '#464b55', pri: '#61afef', priH: '#7aa6f2', onPri: '#0f172a', warn: '#d19a66' },
+  Gruvbox: { scheme: 'dark', bg: '#282828', card: '#3c3836', bg2: '#1d2021', text: '#ebdbb2', sec: '#afa499', dim: '#9c9085', border: '#5c554d', pri: '#fe8019', priH: '#d65e0e', onPri: '#0f172a', warn: '#fabd2f' },
+  Monokai: { scheme: 'dark', bg: '#272822', card: '#3e3d32', bg2: '#1e1f1a', text: '#f8f8f2', sec: '#aaaaa0', dim: '#95917b', border: '#5a584c', pri: '#a6e22e', priH: '#66d9ef', onPri: '#0f172a', warn: '#e6db74' },
+  Campbell: { scheme: 'dark', bg: '#000000', card: '#1f1f1f', bg2: '#080808', text: '#cccccc', sec: '#a0a0a0', dim: '#767676', border: '#444444', pri: '#3a96dd', priH: '#5cb3ff', onPri: '#0f172a', warn: '#c19c00' },
+  Solarized: { scheme: 'dark', bg: '#002b36', card: '#073642', bg2: '#001e26', text: '#a8bdc1', sec: '#8b9fa6', dim: '#7b949c', border: '#2e5159', pri: '#268bd2', priH: '#2aa198', onPri: '#0f172a', warn: '#c59500' },
+  Nord: { scheme: 'dark', bg: '#2e3440', card: '#3b4252', bg2: '#242933', text: '#d8dee9', sec: '#a3be8c', dim: '#95a0b4', border: '#505969', pri: '#88c0d0', priH: '#8fbcbb', onPri: '#0f172a', warn: '#ebcb8b' },
+  Night: { scheme: 'dark', bg: '#1a1b26', card: '#24283b', bg2: '#16161e', text: '#c0caf5', sec: '#a9b1d6', dim: '#7f86aa', border: '#414868', pri: '#7aa2f7', priH: '#7dcfff', onPri: '#0f172a', warn: '#e0af68' },
+  Rose: { scheme: 'dark', bg: '#191724', card: '#26233a', bg2: '#131118', text: '#e0def4', sec: '#c4a7e7', dim: '#908caa', border: '#403d52', pri: '#c4a7e7', priH: '#9ccfd8', onPri: '#0f172a', warn: '#f6c177' },
+  Yellow: { scheme: 'dark', bg: '#2b2620', card: '#3a332a', bg2: '#1f1b17', text: '#f2e6d4', sec: '#d4c4b0', dim: '#a89b8a', border: '#5a5044', pri: '#7fb3d5', priH: '#5dade2', onPri: '#0f172a', warn: '#f9d784' },
+};
+
+function applyTheme(themeName) {
+  const t = SETUP_THEMES[themeName];
+  if (!t) return;
+  const r = document.documentElement.style;
+  r.colorScheme = t.scheme;
+  r.setProperty('--bg-color', t.bg);
+  r.setProperty('--color-bg', t.bg);
+  r.setProperty('--card-bg', t.card);
+  r.setProperty('--color-bg-secondary', t.bg2);
+  r.setProperty('--color-text', t.text);
+  r.setProperty('--color-text-secondary', t.sec);
+  r.setProperty('--color-text-dim', t.dim);
+  r.setProperty('--color-border', t.border);
+  r.setProperty('--color-primary', t.pri);
+  r.setProperty('--color-primary-hover', t.priH);
+  r.setProperty('--ui-on-primary', t.onPri);
+  if (t.warn) {
+    r.setProperty('--warning-text', t.warn);
+    r.setProperty('--warning-bg', `color-mix(in srgb, ${t.warn} 12%, ${t.bg})`);
+    r.setProperty('--warning-border', `color-mix(in srgb, ${t.warn} 35%, ${t.border})`);
+  }
+}
+
 let preferredLang = '';
 try {
   const prefs = await window.drumaio.readPreferences?.();
   if (prefs && typeof prefs.language === 'string' && prefs.language !== 'system') {
     preferredLang = prefs.language;
+  }
+  if (prefs && typeof prefs.theme === 'string') {
+    applyTheme(prefs.theme);
   }
 } catch {}
 try {

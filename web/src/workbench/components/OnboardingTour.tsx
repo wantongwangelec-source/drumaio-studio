@@ -253,6 +253,12 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({
         style={{ top: pos.top, left: pos.left }}
         onPointerDown={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
+          if (e.key === "Escape" && tocOpen) {
+            e.preventDefault();
+            e.stopPropagation();
+            setTocOpen(false);
+            return;
+          }
           if (e.key === "ArrowRight") {
             e.preventDefault();
             if (isLast) onFinish();

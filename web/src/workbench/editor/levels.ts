@@ -11,11 +11,11 @@ export function levelPrompt(level: AgentLevel, song: string, zh: boolean): strin
   const skill = level === "arrange" ? "arrangement-proofreading" : "exact-restoration";
   if (zh) {
     return level === "arrange"
-      ? `请对工作台里打开的《${song}》做第二层校对：从编曲和演奏合理性检查整首鼓谱并修正。先读 read_skill("${skill}")，步骤和深度由你决定。完成后保存，并按段落说明改了什么、哪些是推断、哪些留给逐处还原。`
+      ? `请对工作台里打开的《${song}》做第二层校对：从编曲和演奏合理性检查整首鼓谱并修正。先读 read_skill("${skill}")，步骤和深度由你决定。不要自动添加段落标记或换行分段。完成后保存，并按小节范围说明改了什么、哪些是推断、哪些留给逐处还原。`
       : `请对工作台里打开的《${song}》做第三层校对：逐处还原录音，处理 compare_score_audio 列出的每一处疑点，直到都已改正、判定或明确存疑。先读 read_skill("${skill}")。中途可以多次保存。完成后报告前后的 coverage、补回的部分和仍存疑的小节，不要把未确认的说成已确认。`;
   }
   return level === "arrange"
-    ? `Do level 2 proofreading of the open song "${song}": judge the whole chart as arrangement and as playing, and correct it. Start with read_skill("${skill}"); the steps and depth are yours to choose. Save at the end and report by section what you changed, what you inferred and what is left for exact restoration.`
+    ? `Do level 2 proofreading of the open song "${song}": judge the whole chart as arrangement and as playing, and correct it. Start with read_skill("${skill}"); the steps and depth are yours to choose. Do not add section marks or system breaks. Save at the end and report by bar range what you changed, what you inferred and what is left for exact restoration.`
     : `Do level 3 proofreading of the open song "${song}": restore the recording stroke by stroke. Settle every dispute from compare_score_audio by correcting it, judging it, or listing it as open. Start with read_skill("${skill}"). Save during the work. Report coverage before and after, what you restored and which bars stay uncertain. Do not call anything confirmed that is not.`;
 }
 
@@ -46,7 +46,7 @@ export function retranscribePrompt(item: LibrarySongItem, zh: boolean): string {
     ...(pdf ? ["", "提示：可用 get_pdf_pages 查看完整 PDF 页面（记号说明、反复记号、拍号与排版），也可配合 get_bar_images 看切出的小节图。"] : []),
     ...(item.annotated ? ["", "注意：这首歌有已保存的鼓谱。重新识别会换成新结果，旧谱自动备份，我可以在「检查」里换回来。如果现有鼓谱改改就好，优先直接修改。"] : []),
     "",
-    "确认后，整首扒谱的步骤可参考 read_skill(\"drum-transcription-method\")。完成后说明改了什么、哪些是推断、哪些没法确认。",
+    "确认后，整首扒谱的步骤可参考 read_skill(\"drum-transcription-method\")。不要自动添加或修改段落标记和换行分段（不要传 applySections: true），除非我明确要求。完成后说明改了什么、哪些是推断、哪些没法确认。",
   ] : [
     `Transcribe the drums of "${item.name}" again.`,
     `Available sources: ${sources.join(", ")}.`,
@@ -63,7 +63,7 @@ export function retranscribePrompt(item: LibrarySongItem, zh: boolean): string {
     ...(pdf ? ["", "Tip: use get_pdf_pages to inspect full PDF pages (legends, repeats, meters, layout), and get_bar_images for the cut-out bars."] : []),
     ...(item.annotated ? ["", "Note: this song has a saved score. Recognition replaces it with the new result and keeps the old one, which I can swap back under Check. If the current score only needs corrections, prefer editing it."] : []),
     "",
-    "Once confirmed, read_skill(\"drum-transcription-method\") has steps for a whole song. At the end, tell me what changed, what you inferred and what you could not verify.",
+    "Once confirmed, read_skill(\"drum-transcription-method\") has steps for a whole song. Do not add or modify section marks or system breaks (do not pass applySections: true) unless I explicitly ask. At the end, tell me what changed, what you inferred and what you could not verify.",
   ];
   return lines.join("\n");
 }

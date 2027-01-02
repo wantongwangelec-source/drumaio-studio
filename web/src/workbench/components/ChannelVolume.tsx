@@ -51,7 +51,7 @@ export function ChannelVolume({ lang, channel, value, onChange, disabled = false
         aria-label={muteLabel} aria-pressed={value === 0}
         title={value === 0 ? restoreLabel : muteLabel}
         onClick={() => changeVolume(value === 0 ? lastAudible.current : 0)}>
-        {isDrum ? tPair(lang, "鼓", "Drum") : "BGM"}
+        {isDrum ? tPair(lang, "鼓", "Drums") : "BGM"}
       </button>
       <Slider ariaLabel={volumeLabel} min={0} max={1.2} step={0.05} disabled={disabled}
         value={value} onValueChange={changeVolume} />

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Check, Loader2, MoreHorizontal, PanelLeftClose, Search, X } from "lucide-react";
 import type { LibrarySongItem } from "../api/client";
-import { tPair, tr, type Lang } from "../i18n";
+import { languageTag, tPair, tr, type Lang } from "../i18n";
 import { Badge, Button, Input, UiTooltip } from "../ui";
 import { WheelSelect } from "./WheelSelect";
 
@@ -22,6 +22,8 @@ export interface LibrarySidebarProps {
   lang: Lang;
   songs: LibrarySongItem[];
   loading?: boolean;
+  loadError?: string | null;
+  onRetryLoad?: () => void;
   currentName: string | null;
   width?: number;
   step?: number;
@@ -41,6 +43,8 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
   lang,
   songs,
   loading = false,
+  loadError = null,
+  onRetryLoad,
   currentName,
   width,
   onToggleCollapse,
@@ -55,6 +59,8 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
   const [renamingOf, setRenamingOf] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [renameAuthorDraft, setRenameAuthorDraft] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [renameError, setRenameError] = useState("");
 
   const changeSort = (next: LibrarySortMode) => {
     setSortMode(next);
@@ -77,7 +83,7 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
         );
     const list = [...matched];
     const cmpName = (a: LibrarySongItem, b: LibrarySongItem) =>
-      a.name.localeCompare(b.name, lang === "zh" ? "zh-Hans-CN" : "en", { numeric: true, sensitivity: "base" });
+      a.name.localeCompare(b.name, languageTag(lang), { numeric: true, sensitivity: "base" });
     switch (sortMode) {
       case "name-asc":
         list.sort(cmpName);
@@ -92,7 +98,7 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
           if (aa && !ab) return -1;
           if (!aa && ab) return 1;
           if (aa && ab) {
-            const c = aa.localeCompare(ab, lang === "zh" ? "zh-Hans-CN" : "en", { numeric: true, sensitivity: "base" });
+            const c = aa.localeCompare(ab, languageTag(lang), { numeric: true, sensitivity: "base" });
             if (c !== 0) return c;
           }
           return cmpName(a, b);
@@ -116,12 +122,25 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
   }, [onRenameHandled, renameTarget, songs]);
 
   const commitRename = async (item: LibrarySongItem) => {
+    if (renameBusy) return;
     const nextName = renameDraft.trim() || item.name;
     const nextAuthor = renameAuthorDraft.trim();
     const prevAuthor = (item.author || "").trim();
-    setRenamingOf(null);
-    if (nextName === item.name && nextAuthor === prevAuthor) return;
-    await onRenameSong(item.name, nextName, nextAuthor);
+    if (nextName === item.name && nextAuthor === prevAuthor) {
+      setRenamingOf(null);
+      setRenameError("");
+      return;
+    }
+    setRenameBusy(true);
+    setRenameError("");
+    try {
+      await onRenameSong(item.name, nextName, nextAuthor);
+      setRenamingOf(null);
+    } catch (err) {
+      setRenameError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRenameBusy(false);
+    }
   };
 
   return (
@@ -205,6 +224,15 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
           <div className="wb-library-loading" role="status" aria-label={tPair(lang, "正在加载曲库", "Loading library")}>
             <Loader2 size={20} className="wb-spin" aria-hidden="true" />
           </div>
+        ) : loadError && songs.length === 0 ? (
+          <div className="wb-library-error" role="alert" style={{ padding: 12 }}>
+            <p className="wb-error">{loadError}</p>
+            {onRetryLoad && (
+              <Button size="xs" onClick={onRetryLoad}>
+                {tPair(lang, "重试", "Retry")}
+              </Button>
+            )}
+          </div>
         ) : songs.length === 0 ? (
           <p className="wb-note" style={{ padding: 12 }}>
             {tr(lang, "emptyLibrary")}
@@ -222,9 +250,26 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
             return (
               <div
                 key={item.name}
+                role="button"
+                tabIndex={isRenaming ? -1 : 0}
+                aria-current={active ? "true" : undefined}
                 className={`wb-song-item ${active ? "active" : ""} ${isJobRunning ? "is-processing" : ""}`.trim()}
                 onClick={() => {
                   if (!isRenaming) onSelectSong(item.name);
+                }}
+                onKeyDown={(e) => {
+                  if (isRenaming || e.target !== e.currentTarget) return;
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onSelectSong(item.name);
+                  } else if (e.key === "F2") {
+                    e.preventDefault();
+                    setRenamingOf(item.name);
+                    setRenameDraft(item.name);
+                    setRenameAuthorDraft(item.author || "");
+                    setRenameError("");
+                  }
                 }}
                 onContextMenu={
                   onSongContextMenu
@@ -249,15 +294,21 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
                         autoFocus
                         aria-label={tPair(lang, "歌曲名称", "Song title")}
                         value={renameDraft}
+                        disabled={renameBusy}
                         onChange={(e) => setRenameDraft(e.target.value)}
                         onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                           if (e.key === "Enter") void commitRename(item);
-                          if (e.key === "Escape") setRenamingOf(null);
+                          if (e.key === "Escape") {
+                            setRenamingOf(null);
+                            setRenameError("");
+                          }
                         }}
                       />
                       <Button
                         size="xs"
                         variant="primary"
+                        disabled={renameBusy}
                         className="wb-song-rename-btn"
                         aria-label={tPair(lang, "确认重命名", "Confirm rename")}
                         onClick={() => void commitRename(item)}
@@ -266,12 +317,17 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = React.memo(function
                       </Button>
                       <Button
                         size="xs"
+                        disabled={renameBusy}
                         className="wb-song-rename-btn"
                         aria-label={tPair(lang, "取消重命名", "Cancel rename")}
-                        onClick={() => setRenamingOf(null)}
+                        onClick={() => {
+                          setRenamingOf(null);
+                          setRenameError("");
+                        }}
                       >
                         <X size={12} aria-hidden="true" />
                       </Button>
+                      {renameError && <p className="wb-error" role="alert">{renameError}</p>}
                     </div>
                   ) : (
                     <>

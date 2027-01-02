@@ -807,6 +807,7 @@ for (const line of lines) {
     assert.ok(argv.includes('--include-partial-messages'));
     assert.ok(argv.includes('--append-system-prompt-file'));
     assert.ok(captured.systemPrompt.includes('SKILL_CLAUDE_MARKER'));
+    assert.match(captured.systemPrompt, /Do not add.*sectionMarks/i);
     await assert.rejects(readFile(argv[argv.indexOf('--append-system-prompt-file') + 1], 'utf8'));
 
     // Stderr must NEVER appear in assistant deltas or final message

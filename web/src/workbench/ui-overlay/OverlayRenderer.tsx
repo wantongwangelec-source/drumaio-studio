@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useRef } from "react";
+import { AlertCircle } from "lucide-react";
 import { evalBoolean, evaluateExpression } from "./expression";
 import type { UINode, UISlotName, UIWidget, WorkspaceUISpec } from "./types";
-import { isChinese, type Lang } from "../i18n";
+import { tPair, type Lang } from "../i18n";
+import { getThemeByName, isLightTheme } from "../../drummer-shared/styles/themes";
+import { Badge, Button, Slider, Switch } from "../ui";
 
 const VALID_CSS_VAR_NAME = /^--[a-zA-Z0-9_-]+$/;
 const UNSAFE_CSS_VALUE = /[;{}]|expression\s*\(|javascript:|url\s*\(/i;
@@ -83,36 +86,37 @@ export class OverlayErrorBoundary extends React.Component<
     const { error } = this.state;
     if (!error) return this.props.children;
 
-    const isZh = isChinese(this.props.lang ?? "en");
+    const lang: Lang = this.props.lang ?? "en";
     return (
       <div className="wb-overlay-error" role="alert">
+        <AlertCircle size={13} aria-hidden="true" />
         <span className="wb-overlay-error-msg">
-          {isZh ? "UI 覆盖层渲染异常：" : "Overlay render error: "}
+          {tPair(lang, "UI 覆盖层渲染异常：", "Overlay render error: ")}
           {error.message}
         </span>
         {this.props.onRollback && (
-          <button
-            type="button"
-            className="wb-overlay-btn"
+          <Button
+            size="xs"
+            variant="ghost"
             onClick={() => {
               this.setState({ error: null });
               this.props.onRollback?.();
             }}
           >
-            {isZh ? "回滚" : "Rollback"}
-          </button>
+            {tPair(lang, "回滚", "Rollback")}
+          </Button>
         )}
         {this.props.onResetSafe && (
-          <button
-            type="button"
-            className="wb-overlay-btn"
+          <Button
+            size="xs"
+            variant="ghost"
             onClick={() => {
               this.setState({ error: null });
               this.props.onResetSafe?.();
             }}
           >
-            {isZh ? "安全模式" : "Safe Mode"}
-          </button>
+            {tPair(lang, "安全模式", "Safe Mode")}
+          </Button>
         )}
       </div>
     );
@@ -128,14 +132,21 @@ function interpolateText(template: string | undefined, scope: Record<string, unk
   });
 }
 
-function buildWidgetSrcDoc(widgetHtml: string): string {
+function buildWidgetSrcDoc(widgetHtml: string, themeName?: string): string {
+  const themeObj = getThemeByName(themeName);
+  const scheme = isLightTheme(themeObj) ? "light" : "dark";
+  const c = themeObj.colors;
+  const style = [
+    `:root{color-scheme:${scheme};--color-text:${c.text};--color-text-secondary:${c.textSecondary};--color-primary:${c.primary};--color-border:${c.border};--bg-color:${c.bgColor};--card-bg:${c.cardBg};}`,
+    `html,body{margin:0;padding:0;font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC",sans-serif;background:transparent;color:${c.text};color-scheme:${scheme};}`,
+  ].join("");
   return [
     "<!DOCTYPE html>",
     "<html>",
     "<head>",
     '<meta charset="utf-8">',
     '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'unsafe-inline\';">',
-    "<style>html,body{margin:0;padding:0;font-family:sans-serif;background:transparent;color:inherit;}</style>",
+    `<style>${style}</style>`,
     "</head>",
     `<body>${widgetHtml}</body>`,
     "</html>",
@@ -144,17 +155,19 @@ function buildWidgetSrcDoc(widgetHtml: string): string {
 
 interface SandboxedWidgetProps {
   widget: UIWidget;
+  theme?: string;
   onDispatchAction?: (action: string, args?: Record<string, unknown>) => void;
   onRunMacro?: (macroId: string) => void;
 }
 
 const SandboxedWidget: React.FC<SandboxedWidgetProps> = ({
   widget,
+  theme,
   onDispatchAction,
   onRunMacro,
 }) => {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const srcDoc = useMemo(() => buildWidgetSrcDoc(widget.html), [widget.html]);
+  const srcDoc = useMemo(() => buildWidgetSrcDoc(widget.html, theme), [widget.html, theme]);
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
@@ -195,6 +208,7 @@ export interface OverlaySlotProps {
   spec: WorkspaceUISpec;
   scope: Record<string, unknown>;
   lang?: Lang;
+  theme?: string;
   onDispatchAction?: (action: string, args?: Record<string, unknown>) => void;
   onRunMacro?: (macroId: string) => void;
   onUpdateState?: (key: string, value: unknown) => void;
@@ -210,6 +224,7 @@ export const OverlaySlot: React.FC<OverlaySlotProps> = ({
   spec,
   scope,
   lang = "en",
+  theme,
   onDispatchAction,
   onRunMacro,
   onUpdateState,
@@ -280,7 +295,12 @@ export const OverlaySlot: React.FC<OverlaySlotProps> = ({
     switch (node.type) {
       case "panel":
         return (
-          <div className="wb-overlay-panel" data-node-id={node.id}>
+          <div
+            className="wb-overlay-panel"
+            data-node-id={node.id}
+            role={labelText ? "region" : undefined}
+            aria-label={labelText || undefined}
+          >
             {labelText && <div className="wb-overlay-panel-title">{labelText}</div>}
             {bodyText && <div className="wb-overlay-panel-body">{bodyText}</div>}
             {children}
@@ -289,22 +309,14 @@ export const OverlaySlot: React.FC<OverlaySlotProps> = ({
 
       case "row":
         return (
-          <div
-            className="wb-overlay-row"
-            data-node-id={node.id}
-            style={{ display: "flex", flexDirection: "row", gap: 8, alignItems: "center", flexWrap: "wrap" }}
-          >
+          <div className="wb-overlay-row" data-node-id={node.id}>
             {children}
           </div>
         );
 
       case "column":
         return (
-          <div
-            className="wb-overlay-column"
-            data-node-id={node.id}
-            style={{ display: "flex", flexDirection: "column", gap: 6 }}
-          >
+          <div className="wb-overlay-column" data-node-id={node.id}>
             {children}
           </div>
         );
@@ -318,9 +330,9 @@ export const OverlaySlot: React.FC<OverlaySlotProps> = ({
 
       case "badge":
         return (
-          <span className="wb-overlay-badge" data-node-id={node.id}>
+          <Badge variant="primary" mono={false} data-node-id={node.id}>
             {bodyText || labelText}
-          </span>
+          </Badge>
         );
 
       case "metric":
@@ -335,9 +347,8 @@ export const OverlaySlot: React.FC<OverlaySlotProps> = ({
 
       case "button":
         return (
-          <button
-            type="button"
-            className="wb-overlay-btn"
+          <Button
+            size="sm"
             data-node-id={node.id}
             onClick={() => {
               if (node.macroId) {
@@ -348,20 +359,20 @@ export const OverlaySlot: React.FC<OverlaySlotProps> = ({
             }}
           >
             {labelText || bodyText || node.id}
-          </button>
+          </Button>
         );
 
       case "toggle": {
         const checked = node.bindState
           ? Boolean(stateObj[node.bindState])
           : Boolean(node.props?.checked);
+        const toggleLabel = labelText || bodyText || node.id;
         return (
-          <label className="wb-overlay-toggle" data-node-id={node.id}>
-            <input
-              type="checkbox"
+          <div className="wb-overlay-toggle" data-node-id={node.id}>
+            <Switch
               checked={checked}
-              onChange={(e) => {
-                const nextVal = e.target.checked;
+              ariaLabel={toggleLabel}
+              onCheckedChange={(nextVal) => {
                 if (node.bindState) {
                   onUpdateState?.(node.bindState, nextVal);
                 }
@@ -371,7 +382,7 @@ export const OverlaySlot: React.FC<OverlaySlotProps> = ({
               }}
             />
             {(labelText || bodyText) && <span>{labelText || bodyText}</span>}
-          </label>
+          </div>
         );
       }
 
@@ -381,17 +392,17 @@ export const OverlaySlot: React.FC<OverlaySlotProps> = ({
         const step = Number(node.props?.step ?? 1);
         const rawVal = node.bindState ? stateObj[node.bindState] : node.props?.value;
         const numVal = typeof rawVal === "number" && Number.isFinite(rawVal) ? rawVal : min;
+        const sliderLabel = labelText || bodyText || node.id;
         return (
-          <label className="wb-overlay-slider" data-node-id={node.id}>
+          <div className="wb-overlay-slider" data-node-id={node.id}>
             {(labelText || bodyText) && <span>{labelText || bodyText}</span>}
-            <input
-              type="range"
+            <Slider
+              value={numVal}
               min={min}
               max={max}
               step={step}
-              value={numVal}
-              onChange={(e) => {
-                const nextVal = Number(e.target.value);
+              ariaLabel={sliderLabel}
+              onValueChange={(nextVal) => {
                 if (node.bindState) {
                   onUpdateState?.(node.bindState, nextVal);
                 }
@@ -400,8 +411,8 @@ export const OverlaySlot: React.FC<OverlaySlotProps> = ({
                 }
               }}
             />
-            <span className="wb-overlay-slider-val">{numVal}</span>
-          </label>
+            <span className="wb-overlay-slider-val ui-mono">{numVal}</span>
+          </div>
         );
       }
 
@@ -424,6 +435,7 @@ export const OverlaySlot: React.FC<OverlaySlotProps> = ({
           <SandboxedWidget
             key={widget.id}
             widget={widget}
+            theme={theme}
             onDispatchAction={onDispatchAction}
             onRunMacro={onRunMacro}
           />

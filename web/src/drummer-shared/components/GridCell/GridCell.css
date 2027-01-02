@@ -108,18 +108,14 @@
   );
 }
 
-/* Accent: crisp contrast border + chevron mark */
-.grid-cell.accent::before {
-  box-shadow: inset 0 0 0 1.5px var(--color-text);
-}
-
+/* Accent: solid drum-color pad with a crisp white '>' mark (no border) */
 .grid-cell .cell-accent-mark {
   position: absolute;
   z-index: 3;
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 800;
   line-height: 1;
-  color: #111827;
+  color: #fff;
   pointer-events: none;
 }
 
@@ -171,7 +167,17 @@
 }
 
 .grid-cell.accent .cell-32-dots .dot {
-  box-shadow: inset 0 0 0 1.5px var(--color-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.grid-cell.accent .cell-32-dots .dot::after {
+  content: ">";
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 1;
+  color: #fff;
 }
 
 /* Roll (state 14): diagonal stripe */

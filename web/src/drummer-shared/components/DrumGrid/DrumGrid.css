@@ -26,11 +26,21 @@
   justify-content: center;
   gap: 5px;
   padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  font: inherit;
   color: var(--drum-color, var(--color-text-secondary));
   white-space: nowrap;
   cursor: pointer;
   border-radius: 3px;
   transition: color 0.12s, background 0.12s;
+}
+
+.drum-grid-label:focus-visible {
+  outline: none;
+  box-shadow: var(--ui-focus-ring, 0 0 0 2px var(--accent-glow));
 }
 
 .drum-grid-icon {
@@ -43,6 +53,7 @@
 
 .drum-grid-label:hover {
   background: var(--glass-bg, var(--ui-surface-muted));
+  border-color: transparent;
 }
 
 .drum-grid-body {
@@ -66,23 +77,36 @@
   width: 100%;
   min-width: 0;
   height: 18px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  font: inherit;
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 9.5px;
   color: var(--color-text-dim);
   cursor: pointer;
+  border-radius: 3px;
+  transition: none;
+}
+
+.drum-grid-beat-cell:hover:not(:disabled) {
+  background: var(--ui-surface-hover, rgba(0, 0, 0, 0.06));
+  border-color: transparent;
+  color: var(--color-text);
+}
+
+.drum-grid-beat-cell:focus-visible {
+  outline: none;
+  box-shadow: var(--ui-focus-ring, 0 0 0 2px var(--accent-glow));
 }
 
 .drum-grid-beat-cell.beat-major {
   color: var(--color-beat-line);
   font-weight: 700;
-}
-
-.drum-grid-beat-cell.playing {
-  background: rgba(248, 222, 116, 0.36);
-  color: var(--color-text);
-  border-radius: 3px;
 }
 
 .drum-grid-rows {
@@ -98,10 +122,10 @@
   bottom: 0;
   left: 0;
   width: calc(100% / var(--cells-per-bar, 16));
-  background: rgba(248, 222, 116, 0.36);
+  background: var(--score-playhead, rgba(248, 222, 116, 0.36));
   border-radius: 3px;
   pointer-events: none;
-  z-index: 2;
+  z-index: 6;
   will-change: transform;
   box-sizing: border-box;
 }

@@ -2,7 +2,7 @@
  * State for the first-run loading page, kept free of the DOM so it can be unit tested.
  *
  * The page is deliberately small: one status strip (LED, status text, a thin progress line and the
- * percent) and one log pane that is always open and scrolls on its own. The four per-stage
+ * percent) and one collapsible log pane (hidden until the heading is clicked). The four per-stage
  * percentages still arrive from the runtime; they drive the single overall number instead of being
  * shown as separate cards.
  */
@@ -13,8 +13,8 @@ export const LOG_LIMIT = 60000;
 
 const ERROR_PHASES = new Set(['failed', 'stopped', 'timeout']);
 
-function formatTemplate(template, meta = {}, copy = {}) {
-  const isZh = /[\u3400-\u9fff]/.test(String(copy.failed || ''));
+function formatTemplate(template, meta = {}, copy = {}, isZhHint) {
+  const isZh = typeof isZhHint === 'boolean' ? isZhHint : /[\u3400-\u9fff]/.test(String(copy.failed || ''));
   return formatSetupTemplate(template, meta, isZh);
 }
 

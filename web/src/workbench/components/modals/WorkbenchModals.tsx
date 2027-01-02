@@ -22,6 +22,7 @@ import {
 } from "../../../drummer-shared/domain/drumMix";
 import { themes } from "../../../drummer-shared/styles/themes";
 import type { CursorStepMode } from "../../../drummer-shared/utils/cursor";
+import type { GhostNoteStyle } from "../../../drummer-shared/utils/vexflowRenderer";
 import {
   getDesktopBridge,
   type AISettings,
@@ -50,6 +51,7 @@ import {
 import { Badge, Button, Input, ModalDialog, Slider, Switch, UiTooltip } from "../../ui";
 import { WheelSelect } from "../WheelSelect";
 import { CliModelPicker } from "../CliModelPicker";
+import { AIEndpointFields, validateOpenAiConfig } from "../AIConfigForm";
 import { ACCEPTED_MEDIA_AND_SCORE_FILES } from "../ImportHub";
 import type { BarsPerRowMode } from "../EditorToolbar";
 import type {
@@ -69,112 +71,6 @@ import {
 } from "../../utils/aiConfig";
 import { LibraryBackupPanel } from "./LibraryBackupModal";
 import { SampleRecorder } from "./SampleRecorder";
-
-/* ---------- AI Endpoint Settings Modal ---------- */
-export const AISettingsModal: React.FC<{
-  lang: Lang;
-  settings: AISettings;
-  onSave: (next: AISettings) => void;
-  onClose: () => void;
-}> = ({ lang, settings, onSave, onClose }) => {
-  const [endpoint, setEndpoint] = useState(settings.endpoint);
-  const [model, setModel] = useState(settings.model);
-  const [key, setKey] = useState(settings.key);
-  const [persist, setPersist] = useState(true);
-  const [error, setError] = useState("");
-
-  const handleSave = async () => {
-    setError("");
-    try {
-      const url = new URL(endpoint.trim());
-      if (!["https:", "http:"].includes(url.protocol)) {
-        throw new Error(tPair(lang, "需要 HTTP(S) 接口地址", "HTTP(S) endpoint required"));
-      }
-      const next: AISettings = { endpoint: url.href, model: model.trim(), key };
-      if (!next.model) throw new Error(tPair(lang, "请填写模型名称", "Model name required"));
-      if (persist) {
-        const bridge = getDesktopBridge();
-        if (!bridge?.writeAISettings) {
-          throw new Error(
-            tPair(
-              lang,
-              "请在桌面应用中保存密钥；浏览器模式可取消勾选仅本次会话使用。",
-              "Use the desktop app to save a key; uncheck for session-only browser testing.",
-            ),
-          );
-        }
-        await bridge.writeAISettings(next);
-      }
-      onSave(next);
-      onClose();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
-
-  return (
-    <ModalDialog
-      open
-      onOpenChange={(next) => {
-        if (!next) onClose();
-      }}
-      title={tPair(lang, "AI 端点设置", "AI Endpoint Settings")}
-      closeLabel={tr(lang, "close")}
-      footer={
-        <>
-          <Button onClick={onClose}>{tr(lang, "cancel")}</Button>
-          <Button variant="primary" onClick={() => void handleSave()}>
-            {tr(lang, "save")}
-          </Button>
-        </>
-      }
-    >
-      <p className="wb-note">
-        {tPair(
-          lang,
-          "填写兼容 Chat Completions 的完整接口地址。密钥由系统加密保存在本机，不会写入鼓谱文件。",
-          "Enter the complete Chat Completions endpoint URL. Keys are encrypted by the OS and never written into score documents.",
-        )}
-      </p>
-      <label className="wb-form-label">
-        Endpoint URL
-        <Input
-          type="url"
-          placeholder="https://example.com/v1/chat/completions"
-          value={endpoint}
-          onChange={(e) => setEndpoint(e.target.value)}
-        />
-      </label>
-      <label className="wb-form-label">
-        Model
-        <Input
-          type="text"
-          placeholder="vision-model"
-          value={model}
-          onChange={(e) => setModel(e.target.value)}
-        />
-      </label>
-      <label className="wb-form-label">
-        API Key
-        <Input
-          type="password"
-          autoComplete="off"
-          value={key}
-          onChange={(e) => setKey(e.target.value)}
-        />
-      </label>
-      <label className="wb-form-check">
-        <input
-          type="checkbox"
-          checked={persist}
-          onChange={(e) => setPersist(e.target.checked)}
-        />
-        {tPair(lang, "使用系统加密保存密钥", "Save key with OS encryption")}
-      </label>
-      {error && <p className="wb-error">{error}</p>}
-    </ModalDialog>
-  );
-};
 
 /* ---------- AI Analysis & Candidate Import Modal ---------- */
 const AI_VISUAL_EXT_RE = /\.(jpg|jpeg|png|webp|pdf|mp4|mov|mkv|webm|avi)$/i;
@@ -1094,159 +990,6 @@ function updateStatusText(lang: Lang, state: UpdateState) {
   return parts.join(" · ");
 }
 
-export const UpdateModal: React.FC<{
-  lang: Lang;
-  state: UpdateState;
-  onStateChange: (next: UpdateState) => void;
-  onClose: () => void;
-}> = ({ lang, state, onStateChange, onClose }) => {
-  const [autoCheck, setAutoCheck] = useState(state.autoCheck !== false);
-  const [autoDownload, setAutoDownload] = useState(state.autoDownload !== false);
-  const [touchedPrefs, setTouchedPrefs] = useState(false);
-  const [error, setError] = useState(state.error || "");
-
-  // Synchronize stored checkbox preferences when IPC read finishes (without clobbering user edits)
-  useEffect(() => {
-    setError(state.error || "");
-    if (!touchedPrefs && state.loaded) {
-      setAutoCheck(state.autoCheck !== false);
-      setAutoDownload(state.autoDownload !== false);
-    }
-  }, [state.autoCheck, state.autoDownload, state.error, state.loaded, touchedPrefs]);
-
-  const bridge = getDesktopBridge();
-  const runAction = async (fn: () => Promise<unknown>) => {
-    setError("");
-    try {
-      if (!bridge?.readUpdateState) {
-        throw new Error(tPair(lang, "请在桌面应用中使用更新功能", "Open the desktop app to use updates"));
-      }
-      await fn();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
-
-  const busy = state.status === "checking" || state.status === "downloading";
-
-  return (
-    <ModalDialog
-      open
-      onOpenChange={(next) => {
-        if (!next) onClose();
-      }}
-      title={tPair(lang, "软件更新", "Software Updates")}
-      closeLabel={tr(lang, "close")}
-      footer={
-        <>
-          <Button onClick={onClose}>{tr(lang, "close")}</Button>
-          <Button
-            disabled={!bridge?.openUpdateRelease}
-            onClick={() => void runAction(() => bridge!.openUpdateRelease!())}
-          >
-            {tPair(lang, "发布页面", "Release page")}
-          </Button>
-          <Button
-            id="updateCheck"
-            disabled={busy || !bridge?.checkUpdates}
-            onClick={() =>
-              void runAction(async () => {
-                if (bridge?.writeUpdateSettings) {
-                  const saved = await bridge.writeUpdateSettings({
-                    autoCheck,
-                    autoDownload,
-                    token: "",
-                    clearToken: false,
-                  });
-                  setTouchedPrefs(false);
-                  onStateChange({ ...saved, loaded: true });
-                }
-                const checked = await bridge!.checkUpdates!();
-                onStateChange({ ...checked, loaded: true });
-              })
-            }
-          >
-            {tPair(lang, "检测更新", "Check for updates")}
-          </Button>
-          {state.canInstall && state.availableVersion && !busy && state.status !== "ready" && (
-            <Button
-              id="updateDownload"
-              disabled={!bridge?.downloadUpdate}
-              onClick={() =>
-                void runAction(async () => {
-                  const next = await bridge!.downloadUpdate!();
-                  onStateChange({ ...next, loaded: true });
-                })
-              }
-            >
-              {tPair(lang, "下载更新", "Download update")}
-            </Button>
-          )}
-          {state.status === "ready" && (
-            <Button
-              id="updateRestart"
-              variant="primary"
-              disabled={!bridge?.installUpdate}
-              onClick={() =>
-                void runAction(async () => {
-                  const accepted = await bridge!.installUpdate!();
-                  if (!accepted) {
-                    throw new Error(
-                      tPair(
-                        lang,
-                        "未能重启更新：请先完成当前保存或任务后重试。",
-                        "Restart declined: finish saving or active tasks and try again.",
-                      ),
-                    );
-                  }
-                })
-              }
-            >
-              {tPair(lang, "重启更新", "Restart to update")}
-            </Button>
-          )}
-        </>
-      }
-    >
-      <p className="wb-note">
-        {tPair(lang, "当前版本：", "Current version: ")}
-        <strong>{state.currentVersion || "dev"}</strong>
-      </p>
-      <p id="updateStatus" style={{ margin: 0, color: "var(--color-secondary)", fontWeight: 700 }}>
-        {updateStatusText(lang, state)}
-      </p>
-      {state.status === "downloading" && (
-        <progress max={100} value={state.progress ?? 0} style={{ width: "100%" }} />
-      )}
-      <label className="wb-form-check">
-        <input
-          id="updateAutoCheck"
-          type="checkbox"
-          checked={autoCheck}
-          onChange={(e) => {
-            setTouchedPrefs(true);
-            setAutoCheck(e.target.checked);
-          }}
-        />
-        {tPair(lang, "启动时及后台每 6 小时自动检查更新", "Check at startup and every 6 hours")}
-      </label>
-      <label className="wb-form-check">
-        <input
-          id="updateAutoDownload"
-          type="checkbox"
-          checked={autoDownload}
-          onChange={(e) => {
-            setTouchedPrefs(true);
-            setAutoDownload(e.target.checked);
-          }}
-        />
-        {tPair(lang, "发现更新后自动下载，准备好后提示重启", "Download automatically; ask before restarting")}
-      </label>
-      {error && <p id="updateError" className="wb-error">{error}</p>}
-    </ModalDialog>
-  );
-};
-
 /* ---------- Shared Drum Kit & Sound Variants Panel ---------- */
 function formatVariantLabel(
   entry: SoundVariantEntry,
@@ -1296,6 +1039,20 @@ export const DrumSoundsPanel: React.FC<{
   const [uploadError, setUploadError] = useState("");
   const [recordingDrum, setRecordingDrum] = useState<string | null>(null);
   const [colorPickerDrum, setColorPickerDrum] = useState<string | null>(null);
+  const soundRowsRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!colorPickerDrum) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      const openWrap = soundRowsRef.current?.querySelector(".wb-sound-color-wrap.open");
+      if (openWrap && target && !openWrap.contains(target)) {
+        setColorPickerDrum(null);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [colorPickerDrum]);
 
   useEffect(() => {
     void studioApi.listSoundCatalog().then((cat) => {
@@ -1407,7 +1164,7 @@ export const DrumSoundsPanel: React.FC<{
       {recordingDrum && <SampleRecorder key={recordingDrum} drum={recordingDrum} lang={lang}
         onApply={(file) => upload(recordingDrum, file)} onClose={() => setRecordingDrum(null)} />}
 
-      <div className="wb-sound-rows">
+      <div className="wb-sound-rows" ref={soundRowsRef}>
         {drums.map((drum) => {
           const list = variants[drum] || [
             ...availableKits.map((k) => ({ id: `kit:${k}`, origin: "builtin" as const })),
@@ -1551,22 +1308,29 @@ export const DrumSoundsPanel: React.FC<{
                   onClick={() => setRecordingDrum(drum)}>
                   <Mic size={13} aria-hidden="true" />
                 </Button>
-                <label className="ui-btn ui-btn-md wb-sound-upload-btn">
+                <Button
+                  size="md"
+                  className="wb-sound-upload-btn"
+                  onClick={(e) => {
+                    const input = e.currentTarget.nextElementSibling as HTMLInputElement | null;
+                    input?.click();
+                  }}
+                >
                   <Upload size={13} aria-hidden="true" />
                   <span>{tPair(lang, "上传音色", "Upload")}</span>
-                  <input
-                    type="file"
-                    hidden
-                    accept=".wav,.mp3,.ogg,.m4a,.flac"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = "";
-                      if (!f) return;
-                      void upload(drum, f)
-                        .catch((err) => setUploadError(err instanceof Error ? err.message : String(err)));
-                    }}
-                  />
-                </label>
+                </Button>
+                <input
+                  type="file"
+                  hidden
+                  accept=".wav,.mp3,.ogg,.m4a,.flac"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!f) return;
+                    void upload(drum, f)
+                      .catch((err) => setUploadError(err instanceof Error ? err.message : String(err)));
+                  }}
+                />
               </div>
             </div>
           );
@@ -1674,6 +1438,8 @@ export const SettingsModal: React.FC<{
   onBarsPerRowChange?: (next: BarsPerRowMode) => void;
   cursorStep?: CursorStepMode;
   onCursorStepChange?: (next: CursorStepMode) => void;
+  ghostNoteStyle?: GhostNoteStyle;
+  onGhostNoteStyleChange?: (next: GhostNoteStyle) => void;
   showDrumLabels?: boolean;
   onShowDrumLabelsChange?: (next: boolean) => void;
   pdfImportMode?: PdfImportMode;
@@ -1717,6 +1483,8 @@ export const SettingsModal: React.FC<{
   onBarsPerRowChange,
   cursorStep = "sixteenth",
   onCursorStepChange,
+  ghostNoteStyle = "small",
+  onGhostNoteStyleChange,
   showDrumLabels = false,
   onShowDrumLabelsChange,
   pdfImportMode = "ask",
@@ -1761,6 +1529,7 @@ export const SettingsModal: React.FC<{
   const [cliScanning, setCliScanning] = useState(false);
   const [aiError, setAiError] = useState("");
   const [aiSaved, setAiSaved] = useState(false);
+  const [aiDirty, setAiDirty] = useState(false);
 
   const [autoCheck, setAutoCheck] = useState(updateState.autoCheck !== false);
   const [autoDownload, setAutoDownload] = useState(updateState.autoDownload !== false);
@@ -1778,6 +1547,7 @@ export const SettingsModal: React.FC<{
     setApiKey(aiSettings.key);
     setAiError("");
     setAiSaved(false);
+    setAiDirty(false);
   }, [aiSettings]);
 
   useEffect(() => {
@@ -1845,22 +1615,20 @@ export const SettingsModal: React.FC<{
         }
         onSaveAIProvider?.("local-cli");
         setAiSaved(true);
+        setAiDirty(false);
         return;
       }
 
-      const url = new URL(endpoint.trim());
-      if (!["https:", "http:"].includes(url.protocol)) {
-        throw new Error(tPair(lang, "需要 HTTP(S) 接口地址", "HTTP(S) endpoint required"));
-      }
-      const next: AISettings = { endpoint: url.href, model: model.trim(), key: apiKey };
-      if (!next.model) throw new Error(tPair(lang, "请填写模型名称", "Model name required"));
+      const checked = validateOpenAiConfig(endpoint, model, lang);
+      if (!checked.ok) throw new Error(checked.error);
+      const next: AISettings = { endpoint: checked.endpoint, model: checked.model, key: apiKey };
       if (persistKey) {
         if (!bridge?.writeAISettings) {
           throw new Error(
             tPair(
               lang,
-              "请在桌面应用中保存密钥；浏览器模式可取消勾选仅本次会话使用。",
-              "Use the desktop app to save a key; uncheck for session-only browser testing.",
+              "请在桌面应用中保存密钥；浏览器模式可关闭该开关仅本次会话使用。",
+              "Use the desktop app to save a key; turn off OS encryption for session-only browser testing.",
             ),
           );
         }
@@ -1869,6 +1637,7 @@ export const SettingsModal: React.FC<{
       onSaveAISettings(next);
       onSaveAIProvider?.("api");
       setAiSaved(true);
+      setAiDirty(false);
     } catch (e) {
       setAiError(e instanceof Error ? e.message : String(e));
     }
@@ -2037,6 +1806,32 @@ export const SettingsModal: React.FC<{
                 </div>
               )}
 
+              {onGhostNoteStyleChange && (
+                <div className="wb-settings-row">
+                  <div>
+                    <strong>{tPair(lang, "鬼音显示风格", "Ghost Note Style")}</strong>
+                    <p className="wb-note">
+                      {tPair(
+                        lang,
+                        "切换鼓谱中鬼音的绘制方式：缩小黑符头（默认，与 Drumaio App 一致）、黑符头加括号，或灰色加括号",
+                        "Choose how ghost notes render: small black notehead (default, Drumaio App), black with parentheses, or gray with parentheses",
+                      )}
+                    </p>
+                  </div>
+                  <WheelSelect
+                    id="ghostNoteStyleSelect"
+                    ariaLabel={tPair(lang, "鬼音显示风格", "Ghost Note Style")}
+                    value={ghostNoteStyle}
+                    options={[
+                      { value: "small", label: tPair(lang, "缩小黑符头 (App)", "Small (Drumaio App)") },
+                      { value: "paren", label: tPair(lang, "黑符头 + 括号", "Black + parens") },
+                      { value: "paren-gray", label: tPair(lang, "灰色 + 括号", "Gray + parens") },
+                    ]}
+                    onChange={(v) => onGhostNoteStyleChange(v as GhostNoteStyle)}
+                  />
+                </div>
+              )}
+
               {onShowDrumLabelsChange && (
                 <div className="wb-settings-row">
                   <div>
@@ -2180,7 +1975,11 @@ export const SettingsModal: React.FC<{
                       type="text"
                       placeholder={cliPreset === "custom" ? "my-cli" : cliPreset}
                       value={cliCommand}
-                      onChange={(e) => setCliCommand(e.target.value)}
+                      onChange={(e) => {
+                        setCliCommand(e.target.value);
+                        setAiSaved(false);
+                        setAiDirty(true);
+                      }}
                     />
                   </label>
                   <label className="wb-form-label">
@@ -2189,60 +1988,54 @@ export const SettingsModal: React.FC<{
                       type="text"
                       placeholder="--img {{images}} -p {{prompt}}"
                       value={cliArgs}
-                      onChange={(e) => setCliArgs(e.target.value)}
+                      onChange={(e) => {
+                        setCliArgs(e.target.value);
+                        setAiSaved(false);
+                        setAiDirty(true);
+                      }}
                     />
                   </label>
                 </>
               ) : (
-                <>
-                  <p className="wb-note">
-                    {tPair(
-                      lang,
-                      "填写兼容 Chat Completions 的完整接口地址。密钥由系统加密保存在本机，不会写入鼓谱文件。",
-                      "Enter the complete Chat Completions endpoint URL. Keys are encrypted by the OS and never written into score documents.",
-                    )}
-                  </p>
-                  <label className="wb-form-label">
-                    Endpoint URL
-                    <Input
-                      type="url"
-                      placeholder="https://example.com/v1/chat/completions"
-                      value={endpoint}
-                      onChange={(e) => setEndpoint(e.target.value)}
-                    />
-                  </label>
-                  <label className="wb-form-label">
-                    Model
-                    <Input
-                      type="text"
-                      placeholder="vision-model"
-                      value={model}
-                      onChange={(e) => setModel(e.target.value)}
-                    />
-                  </label>
-                  <label className="wb-form-label">
-                    API Key
-                    <Input
-                      type="password"
-                      autoComplete="off"
-                      value={apiKey}
-                      onChange={(e) => setApiKey(e.target.value)}
-                    />
-                  </label>
-                  <label className="wb-form-check">
-                    <Switch
-                      checked={persistKey}
-                      onCheckedChange={setPersistKey}
-                    />
-                    {tPair(lang, "使用系统加密保存密钥", "Save key with OS encryption")}
-                  </label>
-                </>
+                <AIEndpointFields
+                  lang={lang}
+                  note={tPair(
+                    lang,
+                    "填写兼容 Chat Completions 的完整接口地址。密钥由系统加密保存在本机，不会写入鼓谱文件。",
+                    "Enter the complete Chat Completions endpoint URL. Keys are encrypted by the OS and never written into score documents.",
+                  )}
+                  endpoint={endpoint}
+                  model={model}
+                  apiKey={apiKey}
+                  persistKey={persistKey}
+                  onChangeEndpoint={(v) => {
+                    setEndpoint(v);
+                    setAiSaved(false);
+                    setAiDirty(true);
+                  }}
+                  onChangeModel={(v) => {
+                    setModel(v);
+                    setAiSaved(false);
+                    setAiDirty(true);
+                  }}
+                  onChangeApiKey={(v) => {
+                    setApiKey(v);
+                    setAiSaved(false);
+                    setAiDirty(true);
+                  }}
+                  onChangePersistKey={(v) => {
+                    setPersistKey(v);
+                    setAiSaved(false);
+                    setAiDirty(true);
+                  }}
+                />
               )}
               <div className="wb-toolbar-row" style={{ padding: 0 }}>
                 <Button variant="primary" onClick={() => void handleSaveAI()}>
                   {tr(lang, "save")}
                 </Button>
                 {aiSaved && <Badge variant="ok">{tr(lang, "saved")}</Badge>}
+                {aiDirty && !aiSaved && <Badge variant="warn">{tPair(lang, "未保存", "Unsaved")}</Badge>}
               </div>
               {aiError && <p className="wb-error">{aiError}</p>}
             </div>
@@ -2474,51 +2267,6 @@ export const SettingsModal: React.FC<{
   );
 };
 
-/* ---------- Drum Sounds Modal (Backwards-Compatible Wrapper) ---------- */
-export const DrumSoundsModal: React.FC<{
-  lang: Lang;
-  drums: string[];
-  drumKit?: DrumKitId;
-  drumVariants?: Record<string, string>;
-  onSelectDrumKit?: (kit: DrumKitId) => void;
-  onSelectVariant: (drum: string, variant: string) => void;
-  onPreviewDrum: (drum: string) => void;
-  onPreviewKitGroove?: () => void;
-  onClose: () => void;
-}> = ({
-  lang,
-  drums,
-  drumKit,
-  drumVariants,
-  onSelectDrumKit,
-  onSelectVariant,
-  onPreviewDrum,
-  onPreviewKitGroove,
-  onClose,
-}) => (
-  <ModalDialog
-    open
-    wide
-    onOpenChange={(next) => {
-      if (!next) onClose();
-    }}
-    title={tr(lang, "drumSounds")}
-    closeLabel={tr(lang, "close")}
-    footer={<Button onClick={onClose}>{tr(lang, "close")}</Button>}
-  >
-    <DrumSoundsPanel
-      lang={lang}
-      drums={drums}
-      drumKit={drumKit}
-      drumVariants={drumVariants}
-      onSelectDrumKit={onSelectDrumKit}
-      onSelectVariant={onSelectVariant}
-      onPreviewDrum={onPreviewDrum}
-      onPreviewKitGroove={onPreviewKitGroove}
-    />
-  </ModalDialog>
-);
-
 /* ---------- Full Source Score Modal ---------- */
 export const FullScoreModal: React.FC<{
   lang: Lang;
@@ -2543,57 +2291,5 @@ export const FullScoreModal: React.FC<{
     />
   </ModalDialog>
 );
-
-/* ---------- Score Info Metadata Modal ---------- */
-export const ScoreInfoModal: React.FC<{
-  lang: Lang;
-  title: string;
-  subtitle: string;
-  author: string;
-  onSave: (meta: { scoreTitle: string; subtitle: string; author: string }) => void;
-  onClose: () => void;
-}> = ({ lang, title, subtitle, author, onSave, onClose }) => {
-  const [scoreTitle, setScoreTitle] = useState(title);
-  const [sub, setSub] = useState(subtitle);
-  const [auth, setAuth] = useState(author);
-
-  return (
-    <ModalDialog
-      open
-      onOpenChange={(next) => {
-        if (!next) onClose();
-      }}
-      title={tr(lang, "scoreInfo")}
-      closeLabel={tr(lang, "close")}
-      footer={
-        <>
-          <Button onClick={onClose}>{tr(lang, "cancel")}</Button>
-          <Button
-            variant="primary"
-            onClick={() => {
-              onSave({ scoreTitle, subtitle: sub, author: auth });
-              onClose();
-            }}
-          >
-            {tr(lang, "save")}
-          </Button>
-        </>
-      }
-    >
-      <label className="wb-form-label">
-        {tPair(lang, "标题", "Title")}
-        <Input value={scoreTitle} onChange={(e) => setScoreTitle(e.target.value)} />
-      </label>
-      <label className="wb-form-label">
-        {tPair(lang, "副标题", "Subtitle")}
-        <Input value={sub} onChange={(e) => setSub(e.target.value)} />
-      </label>
-      <label className="wb-form-label">
-        {tPair(lang, "作者 / 制谱", "Author / Transcriber")}
-        <Input value={auth} onChange={(e) => setAuth(e.target.value)} />
-      </label>
-    </ModalDialog>
-  );
-};
 
 export { PerformanceModal } from "./PerformanceModal";

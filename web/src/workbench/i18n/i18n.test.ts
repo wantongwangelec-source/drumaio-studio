@@ -27,3 +27,13 @@ it("keeps groove feel dropdown labels compact without parenthetical hints", () =
   expect(tr("en", "feelStraight")).toBe("Straight");
   expect(tr("en", "feelShuffle8")).toBe("Shuffle");
 });
+
+it("avoids homograph collisions for Copied/Original/Drum/Stems across locales", async () => {
+  await Promise.all([ensureLocaleLoaded("zh-TW"), ensureLocaleLoaded("ja")]);
+  expect(tPair("zh-TW", "视觉复用", "Copied bar")).not.toBe(tPair("zh-TW", "已复制", "Copied"));
+  expect(tr("zh-TW", "fullScore")).not.toBe(tPair("zh-TW", "原音频", "Original audio"));
+  expect(tr("ja", "fullScore")).not.toBe(tPair("ja", "原音频", "Original audio"));
+  expect(tPair("zh-TW", "鼓", "Drums")).not.toBe(tPair("zh-TW", "鼓件编辑", "Drum"));
+  expect(tr("zh-TW", "separateStems")).not.toBe(tPair("zh-TW", "分轨多选", "Filter stems"));
+  expect(tr("zh", "agentDock")).toBe("Agent 工作台");
+});

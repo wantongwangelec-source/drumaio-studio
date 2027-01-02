@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import {
   CELL_NORMAL,
   CELL_OFF,
@@ -50,9 +50,11 @@ export interface DrumGridProps {
   sticking?: BarSticking;
   drumMix?: DrumMixMap;
   formatTechnique?: (technique: DrumTechnique) => string;
+  lang?: string;
   dynamics?: PatternDynamics[];
   playingCell?: number | null;
   cursorStep?: CursorStepMode;
+  registerCursorUpdater?: (fn: ((cell: number | null) => void) | null) => void;
   selectedCell?: { drum: number; cell: number } | null;
   marquee?: MarqueeRange | null;
   consensusMarks?: Record<string, "add" | "drop">;
@@ -95,9 +97,11 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
   sticking,
   drumMix,
   formatTechnique,
+  lang,
   dynamics = [],
   playingCell = null,
   cursorStep = "sixteenth",
+  registerCursorUpdater,
   selectedCell = null,
   marquee = null,
   consensusMarks,
@@ -115,6 +119,8 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
   onDrumLabelContextMenu,
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
+  const playheadRef = useRef<HTMLDivElement>(null);
+  const isZhGrid = typeof lang === "string" && lang.startsWith("zh");
   const lastHoverRef = useRef<{ c: number; d: number } | null>(null);
   const tupletDraggedRef = useRef(false);
   const dragOrigin = useRef<{
@@ -287,6 +293,23 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
       ? Math.floor(snapCursorCell(playingCell, cellsPerBeat, cursorStep, noteOnsets))
       : null;
 
+  const applyCursorCell = useCallback(
+    (live: number | null) => {
+      if (live === null || live < 0 || live >= realCells) return;
+      const snapped = Math.floor(snapCursorCell(live, cellsPerBeat, cursorStep, noteOnsets));
+      if (playheadRef.current) {
+        playheadRef.current.style.transform = `translateX(${snapped * 100}%)`;
+      }
+    },
+    [cellsPerBeat, cursorStep, noteOnsets, realCells],
+  );
+
+  useLayoutEffect(() => {
+    if (!registerCursorUpdater) return;
+    registerCursorUpdater(applyCursorCell);
+    return () => registerCursorUpdater(null);
+  }, [applyCursorCell, registerCursorUpdater]);
+
   const barDynamics = dynamics
     .map((d) => {
       const segStart = Math.max(barGlobalStart, d.start);
@@ -337,8 +360,9 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
     >
       {!hideDrumGutter && <div className="drum-grid-labels">
         {drums.map((drum, drumIdx) => (
-          <div
+          <button
             key={drum}
+            type="button"
             className="drum-grid-label"
             style={{ "--drum-color": getDrumColor(drumMix, drum) } as React.CSSProperties}
             title={drum}
@@ -355,7 +379,7 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
             }
           >
             <DrumIcon drum={drum} size={14} />
-          </div>
+          </button>
         ))}
       </div>}
 
@@ -370,13 +394,15 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
                 ? "&"
                 : "·";
             return (
-              <div
+              <button
                 key={cellIdx}
-                className={`drum-grid-beat-cell ${isBeat ? "beat-major" : ""} ${displayPlayingCell === cellIdx ? "playing" : ""}`}
+                type="button"
+                className={`drum-grid-beat-cell ${isBeat ? "beat-major" : ""}`}
+                aria-label={isZhGrid ? `跳到第 ${cellIdx + 1} 格` : `Seek to cell ${cellIdx + 1}`}
                 onClick={() => onSeekCell?.(cellIdx)}
               >
                 {label}
-              </div>
+              </button>
             );
           })}
           {Array.from({ length: paddingCells }, (_, i) => (
@@ -385,11 +411,16 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
         </div>
 
         <div className="drum-grid-rows">
-          {displayPlayingCell !== null && (
+          {(registerCursorUpdater || displayPlayingCell !== null) && (
             <div
+              ref={playheadRef}
               className="drum-grid-playhead"
               aria-hidden="true"
-              style={{ transform: `translateX(${displayPlayingCell * 100}%)` }}
+              style={
+                registerCursorUpdater
+                  ? undefined
+                  : { transform: `translateX(${displayPlayingCell! * 100}%)` }
+              }
             />
           )}
           {drums.map((drum, drumIdx) => {
@@ -474,7 +505,7 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
                               : r.start + Math.min(r.len - 1, Math.floor(((slot + 0.5) * r.len) / t.count));
                         const slotClass = [
                           "tuplet-slot",
-                          Math.floor(r.start / 4) % 2 === 1 && "alt-beat",
+                          Math.floor(r.start / cellsPerBeat) % 2 === 1 && "alt-beat",
                           kind === 1 && "active",
                           kind === 2 && "ghost",
                           isGrace && "grace",
@@ -492,7 +523,8 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
                             data-cell-idx={slotCell}
                             data-tuplet-idx={ti}
                             data-tuplet-slot={slot}
-                            title={`${drum} ${t.count}-tuplet #${slot + 1}${slotSticking ? ` · ${slotSticking}` : ""}`}
+                            aria-label={isZhGrid ? `${drum} ${t.count} 连音 #${slot + 1}` : `${drum} ${t.count}-tuplet #${slot + 1}`}
+                            title={`${drum} ${isZhGrid ? `${t.count}连音` : `${t.count}-tuplet`} #${slot + 1}${slotSticking ? ` · ${slotSticking}` : ""}`}
                             onPointerDown={(e) => {
                               if (e.button !== 0 && !e.shiftKey) return;
                               tupletDraggedRef.current = Boolean(e.shiftKey);
@@ -584,7 +616,7 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
                   id="marqueeActionBar"
                   className="wb-marquee-bar"
                   role="toolbar"
-                  aria-label="Selection tuplet & dynamics tools"
+                  aria-label={isZhGrid ? "选区连音与渐强弱工具" : "Selection tuplet & dynamics tools"}
                   style={{
                     left: `clamp(2px, calc(${(((activeMarquee.startCell + activeMarquee.endCell + 1) / 2) / cellsPerBar) * 100}% - 86px), max(2px, calc(100% - 174px)))`,
                     top: barTop,
@@ -600,7 +632,7 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
                         type="button"
                         data-action={t.id}
                         aria-pressed={isOn}
-                        title={`${t.count}-tuplet`}
+                        title={isZhGrid ? `${t.count}连音` : `${t.count}-tuplet`}
                         className={isOn ? "active" : undefined}
                         onClick={() => onApplyTuplet?.(t.count)}
                       >
@@ -616,7 +648,7 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
                     type="button"
                     data-action="cresc"
                     aria-pressed={activeMarqueeDyn === "cresc"}
-                    title="Crescendo (<)"
+                    title={isZhGrid ? "渐强 (<)" : "Crescendo (<)"}
                     className={activeMarqueeDyn === "cresc" ? "active" : undefined}
                     onClick={() => onApplyDynamics?.("cresc")}
                   >
@@ -628,7 +660,7 @@ export const DrumGrid: React.FC<DrumGridProps> = React.memo(function DrumGrid({
                     type="button"
                     data-action="dim"
                     aria-pressed={activeMarqueeDyn === "dim"}
-                    title="Diminuendo (>)"
+                    title={isZhGrid ? "渐弱 (>)" : "Diminuendo (>)"}
                     className={activeMarqueeDyn === "dim" ? "active" : undefined}
                     onClick={() => onApplyDynamics?.("dim")}
                   >

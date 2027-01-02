@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { studioApi, type LibraryRestorePreview } from "../../api/client";
 import { tPair, type Lang } from "../../i18n";
-import { Button, ModalDialog, Switch } from "../../ui";
+import { Button, Switch } from "../../ui";
 
 export function LibraryBackupPanel({ lang, preferences, onRestore, onClose }: {
   lang: Lang;
@@ -9,6 +9,7 @@ export function LibraryBackupPanel({ lang, preferences, onRestore, onClose }: {
   onRestore: (result: LibraryRestorePreview) => void;
   onClose?: () => void;
 }) {
+  const fileRef = useRef<HTMLInputElement>(null);
   const [source, setSource] = useState<File>();
   const [preview, setPreview] = useState<LibraryRestorePreview>();
   const [restorePreferences, setRestorePreferences] = useState(false);
@@ -33,19 +34,19 @@ export function LibraryBackupPanel({ lang, preferences, onRestore, onClose }: {
   };
   return (
     <div className="wb-practice-form">
-      <span>{label("备份包含曲库、媒体、个人采样和显示偏好。", "Backups contain the library, media, custom samples and display preferences.")}</span>
+      <span>{label("备份包含曲库、媒体、个人采样和显示偏好（.zip）。", "Backups contain the library, media, custom samples and display preferences (.zip).")}</span>
       <div className="wb-practice-row">
         <a className="ui-btn ui-btn-sm primary" data-variant="primary" href={studioApi.libraryBackupUrl(preferences)} download>
-          {label("下载曲库备份", "Download library backup")}
+          {label("下载曲库备份 (.zip)", "Download library backup (.zip)")}
         </a>
-        <label className="ui-btn ui-btn-sm">
+        <Button size="sm" disabled={busy} onClick={() => fileRef.current?.click()}>
           {label("检查备份文件", "Inspect backup file")}
-          <input hidden type="file" accept=".zip" disabled={busy} onChange={(e) => {
-            const file = e.target.files?.[0];
-            e.target.value = "";
-            if (file) { setSource(file); setPreview(undefined); void check(file, true); }
-          }} />
-        </label>
+        </Button>
+        <input ref={fileRef} hidden type="file" accept=".zip" disabled={busy} onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) { setSource(file); setPreview(undefined); void check(file, true); }
+        }} />
       </div>
       {preview && source && <>
         <p>{label(`${preview.songs.length} 首鼓谱 · ${preview.sampleCount} 个采样`,
@@ -66,20 +67,5 @@ export function LibraryBackupPanel({ lang, preferences, onRestore, onClose }: {
       {busy && <span role="status">{label("正在处理备份…", "Processing backup…")}</span>}
       {error && <p className="wb-error" role="alert">{error}</p>}
     </div>
-  );
-}
-
-export function LibraryBackupModal({ lang, preferences, onRestore, onClose }: {
-  lang: Lang;
-  preferences: Record<string, unknown>;
-  onRestore: (result: LibraryRestorePreview) => void;
-  onClose: () => void;
-}) {
-  const label = (zh: string, en: string) => tPair(lang, zh, en);
-  return (
-    <ModalDialog open title={label("曲库备份", "Library backup")} closeLabel={label("关闭", "Close")}
-      onOpenChange={(open) => { if (!open) onClose(); }}>
-      <LibraryBackupPanel lang={lang} preferences={preferences} onRestore={onRestore} onClose={onClose} />
-    </ModalDialog>
   );
 }

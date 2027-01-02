@@ -57,6 +57,25 @@ export interface RenderBarOptions {
   dynamics?: NotationDynamic[];
   inkColor?: string;
   spacingMode?: "grid" | "natural";
+  ghostNoteStyle?: GhostNoteStyle;
+}
+
+export type GhostNoteStyle = "paren-gray" | "paren" | "small";
+
+export function isGhostNoteStyle(value: unknown): value is GhostNoteStyle {
+  return value === "paren-gray" || value === "paren" || value === "small";
+}
+
+export function getActiveGhostNoteStyle(): GhostNoteStyle {
+  if (typeof document !== "undefined") {
+    const raw = document.documentElement?.dataset?.ghostNoteStyle;
+    if (isGhostNoteStyle(raw)) return raw;
+  }
+  return "small";
+}
+
+function ghostInkColor(style: GhostNoteStyle, ink: string): string {
+  return style === "paren-gray" ? GHOST_COLOR : ink;
 }
 
 export interface BarNotationAnchor {
@@ -437,6 +456,7 @@ function replaceRideBellNoteHeads(
   notes: StaveNote[],
   ink: string,
   ghostKeysByNote: Map<StaveNote, Set<string>>,
+  ghostStyle: GhostNoteStyle = getActiveGhostNoteStyle(),
 ) {
   if (!svg || !notes.some((note) => techniqueMarksByNote.has(note))) return;
   const headGroups = new Map(
@@ -501,7 +521,7 @@ function replaceRideBellNoteHeads(
       poly.setAttribute("data-x", cx.toFixed(2));
       poly.setAttribute("data-y", cy.toFixed(2));
       poly.setAttribute("points", pts);
-      poly.setAttribute("fill", isGhost ? GHOST_COLOR : ink);
+      poly.setAttribute("fill", isGhost ? ghostInkColor(ghostStyle, ink) : ink);
       poly.setAttribute("stroke", "none");
       poly.setAttribute("pointer-events", "none");
       if (group) {
@@ -571,21 +591,23 @@ function drawGhostParentheses(
   ghostKeysByNote: Map<StaveNote, Set<string>>,
   ink: string,
   left: number,
+  ghostStyle: GhostNoteStyle = getActiveGhostNoteStyle(),
 ) {
   if (!svg || !ghostKeysByNote.size) return;
   const heads = renderedHeadsMap(svg);
+  const stroke = ghostInkColor(ghostStyle, ink);
+  const drawParens = ghostStyle !== "small";
   for (const note of notes) {
     const ghostSet = ghostKeysByNote.get(note);
     if (!ghostSet?.size) continue;
-    const stroke = GHOST_COLOR;
     const stemX = (note as unknown as { getStemX?: () => number }).getStemX?.();
     note.getKeys().forEach((key, idx) => {
       if (!ghostSet.has(key)) return;
       const head = note.noteHeads[idx];
       const glyph = head && heads.get("vf-" + head.getAttribute("id"));
       if (!glyph) return;
-      glyph.setAttribute("fill", GHOST_COLOR);
-      glyph.setAttribute("stroke", GHOST_COLOR);
+      glyph.setAttribute("fill", stroke);
+      glyph.setAttribute("stroke", stroke);
       glyph.removeAttribute("fill-opacity");
       const code = (glyph.textContent ?? "").charCodeAt(0);
       const width = HEAD_WIDTH[code] ?? 11.4;
@@ -602,6 +624,7 @@ function drawGhostParentheses(
           `translate(${pivot}, ${gy}) scale(${GHOST_HEAD_SCALE}) translate(${-pivot}, ${-gy})`,
         );
       }
+      if (!drawParens) return;
       const scaledLeft = pivot + (gx - pivot) * GHOST_HEAD_SCALE;
       const scaledRight = pivot + (gx + width - pivot) * GHOST_HEAD_SCALE;
       const lx = Math.max(left + 0.8, scaledLeft - 1.7);
@@ -642,6 +665,7 @@ function drawAccents(
   bounds?: VerticalBounds,
   aboveTopByNote?: Map<StaveNote, number>,
   belowBottomByNote?: Map<StaveNote, number>,
+  ghostStyle: GhostNoteStyle = getActiveGhostNoteStyle(),
 ) {
   if (!svg || !accentNotes.size) return;
   const heads = renderedHeadsMap(svg);
@@ -681,7 +705,7 @@ function drawAccents(
       const compact = Math.min(prevGap, nextGap) < 12;
       const hw = compact ? 3.4 : 4.5;
       const hh = compact ? 2.2 : 2.6;
-      const stroke = item.meta.allGhost ? GHOST_COLOR : ink;
+      const stroke = item.meta.allGhost ? ghostInkColor(ghostStyle, ink) : ink;
       const marker = document.createElementNS("http://www.w3.org/2000/svg", "path");
       marker.setAttribute("class", "vf-accent-marker");
       marker.setAttribute("data-x", item.cx.toFixed(2));
@@ -790,6 +814,8 @@ function joinDrumStems(
   svg: SVGElement | null,
   notes: StaveNote[],
   ghostKeysByNote: Map<StaveNote, Set<string>>,
+  ink = "#1f1e1b",
+  ghostStyle: GhostNoteStyle = getActiveGhostNoteStyle(),
 ): void {
   if (!svg) return;
   const heads = renderedHeadsMap(svg);
@@ -830,8 +856,9 @@ function joinDrumStems(
 
       const isGhostHead = Boolean(ghostSet && noteKeys[idx] && ghostSet.has(noteKeys[idx]));
       if (isGhostHead) {
-        glyph.setAttribute("fill", GHOST_COLOR);
-        glyph.setAttribute("stroke", GHOST_COLOR);
+        const gColor = ghostInkColor(ghostStyle, ink);
+        glyph.setAttribute("fill", gColor);
+        glyph.setAttribute("stroke", gColor);
         glyph.removeAttribute("fill-opacity");
         if (!glyph.getAttribute("transform")) {
           const stemX = noteAny.getStemX?.();
@@ -907,6 +934,7 @@ function createVoiceNote(
   openHiHats: Set<StaveNote>,
   accentNotes: Map<StaveNote, AccentMeta>,
   tupletHit?: PatternTupletHit,
+  ghostStyle: GhostNoteStyle = getActiveGhostNoteStyle(),
 ): StaveNote {
   if (item.type === "rest" || !item.event) {
     const rest = new StaveNote({
@@ -964,7 +992,7 @@ function createVoiceNote(
     Dot.buildAndAttach([note], { all: true });
   }
 
-  const noteColor = allGhost ? GHOST_COLOR : inkColor;
+  const noteColor = allGhost ? ghostInkColor(ghostStyle, inkColor) : inkColor;
   note.setStyle({ fillStyle: noteColor, strokeStyle: noteColor });
 
   if (ev.kind === "accent" || ev.drums.some((d) => d.kind === "accent")) {
@@ -1144,7 +1172,7 @@ function measureUpperVisualTop(group: SVGElement, staffTopY: number): number {
 
 export function renderScoreSystem(
   container: HTMLElement, measures: ScoreMeasure[], drums: string[],
-  options: { width: number; height: number; spacingMode: "grid" | "natural"; omitInitialBarNumber?: boolean },
+  options: { width: number; height: number; spacingMode: "grid" | "natural"; omitInitialBarNumber?: boolean; ghostNoteStyle?: GhostNoteStyle },
 ): BarNotationMetrics[] {
   container.replaceChildren();
   const { ctx, svg } = createNotationSurface(container, options.width, options.height);
@@ -1167,6 +1195,7 @@ export function renderScoreSystem(
       timeSignature: bar.meter, tuplets: bar.tuplets, cellTechniques: bar.cellTechniques, sticking: bar.sticking,
       width: bar.width, height: options.height,
       spacingMode: options.spacingMode,
+      ghostNoteStyle: options.ghostNoteStyle,
     }, bounds, { startX: x, measureCount: bar.endBar - bar.startBar + 1 }, barNotes);
     drawHairpins(group, stave, metrics, bar.dynamics, undefined, bounds);
     maxStaffBottom = Math.max(maxStaffBottom, stave.getYForLine(4));
@@ -1303,9 +1332,16 @@ function drawSectionMark(group: SVGElement, text: string, x: number, y: number) 
   label.setAttribute("data-y", y.toFixed(2));
 }
 
-export function renderScoreLegend(container: HTMLElement, entries: ScoreLegendEntry[], width: number, height: number) {
+export function renderScoreLegend(
+  container: HTMLElement,
+  entries: ScoreLegendEntry[],
+  width: number,
+  height: number,
+  ghostNoteStyle?: GhostNoteStyle,
+) {
   container.replaceChildren();
   if (!entries.length) return;
+  const effectiveGhostStyle = ghostNoteStyle ?? getActiveGhostNoteStyle();
   const { ctx, svg } = createNotationSurface(container, width, height);
   if (!svg) return;
   const stave = new Stave(0, 0, width).setBegBarType(Barline.type.NONE).setEndBarType(Barline.type.NONE);
@@ -1322,7 +1358,7 @@ export function renderScoreLegend(container: HTMLElement, entries: ScoreLegendEn
       duration: { base: 4, dots: 0, units32: 8 },
       event: { subdivision: index * 4, subPosition: 0, is32nd: false, kind, drums: [hit],
         graceDrums: variant === "grace" ? [hit] : undefined } },
-    technique === "hihat-pedal" || DRUM_TO_VEXFLOW[drum]?.isLowerVoice === true, "#302f2b", ghosts, openHiHats, accentNotes);
+    technique === "hihat-pedal" || DRUM_TO_VEXFLOW[drum]?.isLowerVoice === true, "#302f2b", ghosts, openHiHats, accentNotes, undefined, effectiveGhostStyle);
     if (variant !== "accent" && variant !== "roll") note.getStem()?.setVisibility(false);
     return note;
   });
@@ -1337,13 +1373,13 @@ export function renderScoreLegend(container: HTMLElement, entries: ScoreLegendEn
   const bounds: VerticalBounds = { top: 0, bottom: height };
   const aboveTopByNote = new Map<StaveNote, number>();
   const belowBottomByNote = new Map<StaveNote, number>();
-  joinDrumStems(svg, notes, ghosts);
-  drawGhostParentheses(svg, notes, ghosts, "#302f2b", 1);
+  joinDrumStems(svg, notes, ghosts, "#302f2b", effectiveGhostStyle);
+  drawGhostParentheses(svg, notes, ghosts, "#302f2b", 1, effectiveGhostStyle);
   drawTechniqueMarks(svg, notes, "#302f2b", bounds, aboveTopByNote);
   drawOpenHiHats(svg, openHiHats, "#302f2b", bounds, aboveTopByNote);
-  drawAccents(svg, accentNotes, "#302f2b", bounds, aboveTopByNote, belowBottomByNote);
+  drawAccents(svg, accentNotes, "#302f2b", bounds, aboveTopByNote, belowBottomByNote, effectiveGhostStyle);
   drawGraceNotes(svg, notes, "#302f2b", 1, bounds);
-  replaceRideBellNoteHeads(svg, notes, "#302f2b", ghosts);
+  replaceRideBellNoteHeads(svg, notes, "#302f2b", ghosts, effectiveGhostStyle);
   fitNotationHeight(svg, width, height, bounds);
 }
 
@@ -1436,7 +1472,7 @@ function drawBarNotation(
           duration: durationString(item.duration.base, item.duration.dots, false),
         });
       }
-      const note = createVoiceNote(item, isLower, inkColor, ghostKeysByNote, openHiHats, accentNotes);
+      const note = createVoiceNote(item, isLower, inkColor, ghostKeysByNote, openHiHats, accentNotes, undefined, opts.ghostNoteStyle ?? getActiveGhostNoteStyle());
       renderedNotes.push(note);
       gridTargets.push({
         note,
@@ -1478,7 +1514,7 @@ function drawBarNotation(
             groups,
           });
           generated.forEach((b) => {
-            const beamColor = grp.every((n) => ghostAllByNote.get(n)) ? GHOST_COLOR : inkColor;
+            const beamColor = grp.every((n) => ghostAllByNote.get(n)) ? ghostInkColor(opts.ghostNoteStyle ?? getActiveGhostNoteStyle(), inkColor) : inkColor;
             b.setStyle({ fillStyle: beamColor, strokeStyle: beamColor });
             beams.push(b);
           });
@@ -1577,7 +1613,7 @@ function drawBarNotation(
         const note = createVoiceNote({
           type: event ? "note" : "rest", event, startUnits32: onset * 2,
           duration: { base, dots: 0, units32: 32 / base },
-        }, isLower, inkColor, ghostKeysByNote, openHiHats, accentNotes, tupletHit);
+        }, isLower, inkColor, ghostKeysByNote, openHiHats, accentNotes, tupletHit, opts.ghostNoteStyle ?? getActiveGhostNoteStyle());
         // A conventional hit at the same position remains visible over an overlay rest.
         if (!event && standard.some((entry) => entry.subdivision + entry.subPosition / 2 === onset)) {
           note.setStyle({ fillStyle: "transparent", strokeStyle: "transparent" });
@@ -1619,7 +1655,7 @@ function drawBarNotation(
       voices.push(voice);
       const beamNotes = tupletNotes.filter((note) => !note.isRest());
       if (base >= 8 && beamNotes.length >= 2) {
-        const beamColor = beamNotes.every((n) => ghostAllByNote.get(n)) ? GHOST_COLOR : inkColor;
+        const beamColor = beamNotes.every((n) => ghostAllByNote.get(n)) ? ghostInkColor(opts.ghostNoteStyle ?? getActiveGhostNoteStyle(), inkColor) : inkColor;
         for (const beam of Beam.generateBeams(beamNotes, {
           stemDirection: isLower ? Stem.DOWN : Stem.UP, flatBeams: false,
           groups: [new Fraction(range.len, 16)],
@@ -1679,7 +1715,7 @@ function drawBarNotation(
 
   const aboveTopByNote = new Map<StaveNote, number>();
   const belowBottomByNote = new Map<StaveNote, number>();
-  joinDrumStems(svgGroup, renderedNotes, ghostKeysByNote);
+  joinDrumStems(svgGroup, renderedNotes, ghostKeysByNote, inkColor, opts.ghostNoteStyle ?? getActiveGhostNoteStyle());
   // Record lower-voice stem/beam extents so dynamics hairpins always clear kick beams & stems.
   if (svgGroup) {
     const heads = renderedHeadsMap(svgGroup);
@@ -1692,10 +1728,10 @@ function drawBarNotation(
       }
     }
   }
-  drawGhostParentheses(svgGroup, renderedNotes, ghostKeysByNote, inkColor, stave.getX() + 1);
+  drawGhostParentheses(svgGroup, renderedNotes, ghostKeysByNote, inkColor, stave.getX() + 1, opts.ghostNoteStyle ?? getActiveGhostNoteStyle());
   drawTechniqueMarks(svgGroup, renderedNotes, inkColor, bounds, aboveTopByNote);
   drawOpenHiHats(svgGroup, openHiHats, inkColor, bounds, aboveTopByNote);
-  drawAccents(svgGroup, accentNotes, inkColor, bounds, aboveTopByNote, belowBottomByNote);
+  drawAccents(svgGroup, accentNotes, inkColor, bounds, aboveTopByNote, belowBottomByNote, opts.ghostNoteStyle ?? getActiveGhostNoteStyle());
 
   // Draw tuplets after open hi-hat / techniques / accents so brackets & numbers clear them cleanly.
   for (const { tuplet, isLower } of vfTuplets) {
@@ -1728,7 +1764,7 @@ function drawBarNotation(
   }
 
   drawGraceNotes(svgGroup, renderedNotes, inkColor, stave.getX() + 1, bounds);
-  replaceRideBellNoteHeads(svgGroup, renderedNotes, inkColor, ghostKeysByNote);
+  replaceRideBellNoteHeads(svgGroup, renderedNotes, inkColor, ghostKeysByNote, opts.ghostNoteStyle ?? getActiveGhostNoteStyle());
   if (renderedNotesOut) renderedNotesOut.push(...renderedNotes);
 
   const anchors: BarNotationAnchor[] = Array.from(anchorBuckets.entries())

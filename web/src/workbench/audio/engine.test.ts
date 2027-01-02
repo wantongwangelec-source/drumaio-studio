@@ -280,6 +280,25 @@ it("loops an audition within its bar and reschedules the backing audio", async (
   }
 });
 
+it("plays an audition bar once and stops at the end when playOnce is set", async () => {
+  const audio = audioHarness();
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([1]))));
+  const engine = new WorkbenchAudioEngine();
+  const onTick = vi.fn();
+  const onEnd = vi.fn();
+  try {
+    await engine.start(score({ hasAudio: true }), 0, 0, onTick, 0, { playOnce: true, onEnd });
+    expect(audio.buffers[0].start).toHaveBeenCalledWith(0.04, 0);
+    audio.clock.currentTime = 2.05;
+    audio.frames[0](2050);
+    expect(audio.buffers).toHaveLength(1);
+    expect(onEnd).toHaveBeenCalledTimes(1);
+    expect(onTick).toHaveBeenLastCalledWith({ playing: false, barIndex: 0, cellIndex: 0, auditionBar: null });
+  } finally {
+    engine.stop();
+  }
+});
+
 it("loops an inclusive bar range and resets stop to its first bar", async () => {
   const audio = audioHarness();
   vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 404 })));

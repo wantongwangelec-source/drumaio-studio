@@ -21,6 +21,6 @@ Use this skill whenever the user provides a Bilibili or YouTube link (or asks to
    - Do **not** spam `list_songs` every second, do **not** call `get_song` before `done === true`, and do **not** abandon an active job while `pct` or `stage` is advancing.
 4. **Post-Transcription Quality Check**:
    - Once `done === true` and `error === null`, call `open_song({ name })` and `get_song({ name })`.
-   - Run `check_score()`. Summarize bar count, BPM, suggested sections, unplayable bars, any `warnings` / `copiedBars` / `rhythmBroken` bars, and whether section tempo alignment (`barBpm`) was applied.
+   - Run `check_score()`. Summarize bar count, BPM, unplayable bars, any `warnings` / `copiedBars` / `rhythmBroken` bars, and whether section tempo alignment (`barBpm`) was applied. Do **not** apply suggested sections or `systemBreaks` (never pass `applySections: true`) unless the user explicitly asks.
    - If the user reports backing drift on a live or no-click recording, call `align_song_tempo({ name, apply: true })` and report the before/after max drift in milliseconds.
    - A finished job is a draft. If the user wants it corrected, continue with `drum-transcription-method`. Do not edit notes just to clear findings.

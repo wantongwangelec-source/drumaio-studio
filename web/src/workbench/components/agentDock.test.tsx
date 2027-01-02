@@ -384,7 +384,7 @@ describe("AgentDock", () => {
     // Configured AI settings start collapsed into a compact bar with a Configure button
     expect(screen.queryByLabelText("Provider")).not.toBeInTheDocument();
     expect(screen.getByText(/gpt-4o-mini/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Configure" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Configure AI/ })).toBeInTheDocument();
 
     // When uiState.revision === 0 && !safeMode, AI UI Overlay strip is hidden
     expect(screen.queryByText(/AI UI Overlay/)).not.toBeInTheDocument();
@@ -408,16 +408,16 @@ describe("AgentDock", () => {
     });
 
     // Starter prompt chips are visible before first message
-    expect(screen.getAllByRole("button").some((b) => /rhythm|layout|theme|tuplets/i.test(b.textContent || ""))).toBe(true);
+    expect(screen.getAllByRole("button").some((b) => /selected bar|whole song|playability/i.test(b.textContent || ""))).toBe(true);
 
     // Expand config -> takes over upper viewport cleanly without squishing transcript underneath
-    fireEvent.click(screen.getByRole("button", { name: "Configure" }));
+    fireEvent.click(screen.getByRole("button", { name: /Configure AI/ }));
     expect(document.querySelector(".wb-agent-config-drawer")).toBeInTheDocument();
     expect(document.querySelector(".wb-agent-transcript")).not.toBeInTheDocument();
 
     // Switch to local-cli and save settings
-    const providerSelect = screen.getByLabelText("Provider");
-    fireEvent.change(providerSelect, { target: { value: "local-cli" } });
+    fireEvent.click(screen.getByRole("button", { name: /Provider/ }));
+    fireEvent.click(await screen.findByRole("option", { name: /Local AI Tool/i }));
 
     // Only installed CLIs (claude, gemini) appear; uninstalled CLIs (codex, opencode) are hidden
     expect(screen.getAllByText("claude").length).toBeGreaterThanOrEqual(1);
@@ -433,7 +433,7 @@ describe("AgentDock", () => {
     fireEvent.click(screen.getByRole("button", { name: /Advanced/i }));
     expect(screen.getByLabelText(/Custom Command/i)).toBeInTheDocument();
 
-    const presetSelect = screen.getByLabelText("CLI Preset") as HTMLSelectElement;
+    const presetSelect = document.getElementById("agentDockCliPreset") as HTMLSelectElement;
     expect(Array.from(presetSelect.options).map((o) => o.value)).toEqual(["claude", "gemini", "custom"]);
     fireEvent.change(presetSelect, { target: { value: "gemini" } });
 
@@ -449,8 +449,9 @@ describe("AgentDock", () => {
     expect(document.querySelector(".wb-agent-transcript")).toBeInTheDocument();
 
     // Re-open config, switch back to openai-compatible
-    fireEvent.click(screen.getByRole("button", { name: "Configure" }));
-    fireEvent.change(screen.getByLabelText("Provider"), { target: { value: "openai-compatible" } });
+    fireEvent.click(screen.getByRole("button", { name: /Configure AI/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Provider/ }));
+    fireEvent.click(await screen.findByRole("option", { name: /AI API/i }));
     expect(
       screen.getByText(/API keys stay encrypted in Electron Main/i),
     ).toBeInTheDocument();
@@ -638,9 +639,9 @@ describe("AgentDock", () => {
 
     await screen.findByText(/rev #2/i);
 
-    // Quick AI UI prompt chip fills composer
+    // Quick AI prompt chip fills composer
     const quickChip = screen.getAllByRole("button").find((b) =>
-      /compact|theme|layout|rhythm|布局|配色|节奏/i.test(b.textContent || ""),
+      /playability|groove|meter|可演奏|律动|拍号/i.test(b.textContent || ""),
     );
     expect(quickChip).toBeInTheDocument();
     fireEvent.click(quickChip!);
@@ -648,7 +649,7 @@ describe("AgentDock", () => {
     expect(promptInput.value.trim().length).toBeGreaterThan(0);
 
     // Inline UI revision history: expand/inspect & rollback or reset
-    fireEvent.click(screen.getByRole("button", { name: /History|版本历史/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^(History|版本历史)$/ }));
     const rev1Row = (screen.getByText("Compact density").closest("li") ||
       screen.getByText("Compact density").parentElement!) as HTMLElement;
     fireEvent.click(within(rev1Row).getByRole("button", { name: "Rollback" }));
@@ -699,8 +700,9 @@ describe("AgentDock", () => {
     // Expand Advanced Permissions & Audit
     fireEvent.click(screen.getByRole("button", { name: /Advanced Permissions & Audit/i }));
     expect(container.querySelectorAll("select:not(.wb-wheel-native-proxy)")).toHaveLength(0);
-    const editorPolicySelect = screen.getByLabelText("editor.mutate");
-    fireEvent.change(editorPolicySelect, { target: { value: "allow" } });
+    const editorPolicyBtn = screen.getByRole("button", { name: /editor\.mutate/ });
+    fireEvent.click(editorPolicyBtn);
+    fireEvent.click(await screen.findByRole("option", { name: /Allow/i }));
 
     await waitFor(() => {
       expect(bridge.writeAgentPolicy).toHaveBeenCalledWith({
@@ -844,6 +846,7 @@ describe("AgentDock", () => {
       .getByRole("button", { name: "Blast Beat Check" })
       .closest(".wb-skill-item") as HTMLElement;
     fireEvent.click(within(createdRow).getByRole("button", { name: "Delete" }));
+    fireEvent.click(within(createdRow).getByRole("button", { name: "Confirm delete" }));
     await waitFor(() => {
       expect(bridge.deleteUserSkill).toHaveBeenCalledWith("blast-beat-check");
     });
@@ -915,7 +918,7 @@ describe("AgentDock", () => {
       expect(bridge.detectLocalClis).toHaveBeenCalled();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "配置" }));
+    fireEvent.click(screen.getByRole("button", { name: /配置 AI 服务/ }));
     expect(screen.getAllByText("agy").length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("qwen").length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("kimi").length).toBeGreaterThanOrEqual(1);
@@ -923,7 +926,7 @@ describe("AgentDock", () => {
     expect(screen.queryByText("codebuddy")).not.toBeInTheDocument();
     expect(screen.queryByText("未检测到")).not.toBeInTheDocument();
 
-    const presetSelect = screen.getByLabelText("CLI 预设") as HTMLSelectElement;
+    const presetSelect = document.getElementById("agentDockCliPreset") as HTMLSelectElement;
     expect(Array.from(presetSelect.options).map((o) => o.value)).toEqual(["agy", "qwen", "kimi", "custom"]);
 
     // When zero CLIs are installed, show clean hint and keep custom option
@@ -946,7 +949,7 @@ describe("AgentDock", () => {
     });
     render(<AgentDock lang="zh" bridge={bridge} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "配置" }));
+    fireEvent.click(await screen.findByRole("button", { name: /配置 AI 服务/ }));
     await waitFor(() => {
       expect(bridge.discoverCliModels).toHaveBeenCalledWith({
         preset: "codex",
@@ -955,13 +958,17 @@ describe("AgentDock", () => {
       });
     });
 
-    const modelSelect = await screen.findByLabelText("选择 CLI 模型") as HTMLSelectElement;
+    const modelSelect = await waitFor(() => {
+      const el = document.querySelector<HTMLSelectElement>('select[id$="ModelSelect"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
     await waitFor(() => {
       expect(Array.from(modelSelect.options).some((o) => o.value === "gpt-6.3-astra")).toBe(true);
     });
     fireEvent.change(modelSelect, { target: { value: "gpt-6.3-astra" } });
 
-    const effortSelect = screen.getByLabelText("思考强度") as HTMLSelectElement;
+    const effortSelect = document.querySelector<HTMLSelectElement>('select[id$="EffortSelect"]')!;
     expect(Array.from(effortSelect.options).map((o) => o.value)).toEqual(["", "low", "medium", "high"]);
     fireEvent.change(effortSelect, { target: { value: "high" } });
 
@@ -976,7 +983,7 @@ describe("AgentDock", () => {
         cliEffort: "high",
       });
     });
-    const pill = screen.getByRole("button", { name: "配置" });
+    const pill = screen.getByRole("button", { name: /配置 AI 服务/ });
     await waitFor(() => expect(pill).toHaveTextContent("GPT-6.3-Astra"));
     expect(pill.getAttribute("title")).toContain("Codex CLI");
     expect(pill.getAttribute("title")).toContain("gpt-6.3-astra");
@@ -1050,7 +1057,7 @@ describe("AgentDock", () => {
 
     // Config drawer starts collapsed by default even in web mode
     expect(container.querySelector(".wb-agent-config-drawer")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "配置" }));
+    fireEvent.click(screen.getByRole("button", { name: /配置 AI 服务/ }));
     expect(container.querySelector(".wb-agent-config-drawer")).toBeInTheDocument();
 
     const chips = Array.from(container.querySelectorAll(".wb-cli-chip"));
@@ -1061,7 +1068,7 @@ describe("AgentDock", () => {
     }
     expect(container.querySelectorAll("select:not(.wb-wheel-native-proxy)")).toHaveLength(0);
 
-    const presetSelect = screen.getByLabelText("CLI 预设") as HTMLSelectElement;
+    const presetSelect = document.getElementById("agentDockCliPreset") as HTMLSelectElement;
     expect(Array.from(presetSelect.options).map((o) => o.value)).toEqual([
       "claude",
       "codex",
@@ -1170,11 +1177,11 @@ describe("AgentDock", () => {
     const composerWrap = document.querySelector(".wb-agent-composer-wrap") as HTMLElement;
     expect(within(composerWrap).queryByLabelText("Agent 权限")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "配置" }));
+    fireEvent.click(screen.getByRole("button", { name: /配置 AI 服务/ }));
     const configDrawer = document.querySelector(".wb-agent-config-drawer") as HTMLElement;
     // Advanced CLI options start expanded by default
     expect(await within(configDrawer).findByText("自定义命令（可选）")).toBeInTheDocument();
-    const permSelect = await within(configDrawer).findByLabelText("Agent 权限");
+    const permSelect = configDrawer.querySelector(".wb-agent-perm-select select.wb-wheel-native-proxy") as HTMLSelectElement;
     // Default mock bridge has mixed rules (editor.mutate=ask, library.destructive=deny)
     await waitFor(() => expect((permSelect as HTMLSelectElement).value).toBe("custom"));
 
@@ -1368,5 +1375,47 @@ describe("Work started from the workbench", () => {
     await waitFor(() => expect(onTaskEnd).toHaveBeenCalledWith(task, false));
     expect(screen.getByText(/External MCP mode cannot start work here/)).toBeTruthy();
     expect(bridge.sendAgentMessage).not.toHaveBeenCalled();
+  });
+
+  it("offers skill-free starters, persists chat history sessions, and notifies on background completion/error", async () => {
+    localStorage.clear();
+    const showNotification = vi.fn(async (_payload: { title: string; body: string }) => true);
+    const { bridge, emitEvent } = createMockBridge();
+    bridge.showNotification = showNotification;
+    render(<AgentDock lang="zh" bridge={bridge} open rightDockMode="agent" onRightDockModeChange={vi.fn()} />);
+
+    // Checklist tab replaces Manual Review
+    expect(screen.getByRole("tab", { name: /校对清单/ })).toBeInTheDocument();
+
+    // Skill-free starter prompts
+    expect(screen.getByRole("button", { name: /校对当前小节有没有问题/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /校对整首曲子有没有问题/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /检查当前鼓谱可演奏性/ })).toBeInTheDocument();
+
+    // Send a message and let it finish while document is unfocused
+    const hasFocusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const box = screen.getByLabelText("Agent 提示词");
+    fireEvent.change(box, { target: { value: "第一轮会话标题" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(bridge.sendAgentMessage).toHaveBeenCalledTimes(1));
+    const runId = vi.mocked(bridge.sendAgentMessage!).mock.calls[0][0].runId!;
+    act(() => {
+      emitEvent({ runId, type: "assistant-message", text: "已完成检查" });
+      emitEvent({ runId, type: "done" });
+    });
+    await waitFor(() => expect(showNotification).toHaveBeenCalled());
+    expect(showNotification.mock.calls[0][0]).toMatchObject({ title: expect.stringContaining("完成") });
+    hasFocusSpy.mockRestore();
+
+    // Start new chat -> previous chat stays in history popover and can be restored or deleted
+    fireEvent.click(screen.getByRole("button", { name: "新对话" }));
+    expect(screen.queryByText("已完成检查")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "历史对话" }));
+    expect(await screen.findByText("第一轮会话标题")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("第一轮会话标题"));
+    expect(await screen.findByText("已完成检查")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "历史对话" }));
+    fireEvent.click(screen.getByRole("button", { name: /删除会话 第一轮会话标题/ }));
+    expect(screen.queryByText("第一轮会话标题")).not.toBeInTheDocument();
   });
 });
